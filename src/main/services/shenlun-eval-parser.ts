@@ -842,11 +842,31 @@ export function parseConstructedEvaluationMarkdown(
     dimensions.push({ name, score: dimScore, comment })
   }
 
+  // 前瞻里的「$」必须放在「\n\s*(…)」之外：综合反馈位于文末（其后无后续标题、也无结尾换行）时，
+  // 若「$」被包在「\n\s*」之后的分组内则会恒失配，摘要会退化为整篇原文
   const summarySection = cleaned.match(
-    /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{0,2})(?:综合反馈|综合评价|总体评价|总评|评估总结)(?:\*{0,2})[：:\s]*\n?([\s\S]*?)(?=\n\s*(?:#{1,4}\s|\*{0,2}(?:修改建议|改进建议|优化建议|提分建议|建议|参考思路)|$))/i
+    /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{0,2})(?:综合反馈|综合评价|总体评价|总评|评估总结)(?:\*{0,2})[：:\s]*\n?([\s\S]*?)(?=\n\s*(?:#{1,4}\s|\*{0,2}(?:修改建议|改进建议|优化建议|提分建议|建议|参考思路))|$)/i
   )
+  // Markdown 兜底里的「修改建议」区标题，冒号后允许再跟收尾的「**」（如「**修改建议：**」）：
+  // - 标题后换行（既有写法）；
+  // - 或与首条建议同行：明确的「修改建议」类标题须以冒号/空白与正文分隔，或紧跟列表标记；
+  // - 裸词「建议」歧义大（摘要中以「建议」开头的句子很常见），仅在标题后换行、或同行紧跟列表标记时才算标题；
+  // - 建议区在下一个「综合反馈」类标题前截止，避免把其后的段落吞进建议列表。
   const suggestionSection = cleaned.match(
-    /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{0,2})(?:修改建议|改进建议|优化建议|提分建议|建议)(?:\*{0,2})[：:\s]*\n([\s\S]*)$/i
+    new RegExp(
+      String.raw`(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{0,2})(?:` +
+        String.raw`(?:修改建议|改进建议|优化建议|提分建议)(?:\*{0,2})(?:` +
+        String.raw`[：:\s]*\*{0,2}[：:\s]*\n` +
+        String.raw`|(?:[ \t]+|[：:])[：: \t]*\*{0,2}[：: \t]*` +
+        String.raw`|\*{0,2}(?=[-•*]|\d{1,2}[.．、)）]|[①-⑳])` +
+        String.raw`)` +
+        String.raw`|建议(?:\*{0,2})(?:` +
+        String.raw`[：:\s]*\*{0,2}[：:\s]*\n` +
+        String.raw`|(?:[ \t]+|[：:])[：: \t]*\*{0,2}[：: \t]*(?=[-•*]|\d{1,2}[.．、)）]|[①-⑳])` +
+        String.raw`)` +
+        String.raw`)([\s\S]*?)(?=\n\s*(?:#{1,4}\s*)?(?:\*{0,2})(?:综合反馈|综合评价|总体评价|总评|评估总结)(?:\*{0,2})(?:\s*[：:])?|$)`,
+      'i'
+    )
   )
 
   const suggestions = suggestionSection?.[1]
@@ -855,9 +875,7 @@ export function parseConstructedEvaluationMarkdown(
 
   let summary = unescapeEvalText(summarySection?.[1]?.replace(/\*\*|__/g, '') ?? '').trim()
   if (!summary) {
-    summary = cleaned
-      .replace(/```[\s\S]*?```/g, '')
-      .replace(/\*\*|__/g, '')
+    summary = unescapeEvalText(cleaned.replace(/```[\s\S]*?```/g, '').replace(/\*\*|__/g, ''))
       .trim()
       .slice(0, 800)
   }

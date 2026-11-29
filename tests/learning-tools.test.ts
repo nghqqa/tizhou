@@ -110,6 +110,80 @@ describe('generateSpeedCalcDeck', () => {
     expect(divDeck.some((q) => q.explanation.includes('截 2 位'))).toBe(true)
     expect(divDeck.some((q) => q.explanation.includes('截 3 位'))).toBe(true)
   })
+
+  it('randomizes the numeric rank of the division answer instead of always placing it second-smallest', () => {
+    // 「截 3 位」与「截 2 位」两种模式分别统计：比正确答案数值小的干扰项有几个
+    const tightRanks = new Set<number>()
+    const wideRanks = new Set<number>()
+    for (let round = 0; round < 10; round += 1) {
+      for (const q of generateSpeedCalcDeck('division', 40)) {
+        const texts = q.options.map((o) => o.text)
+        expect(new Set(texts).size).toBe(4)
+        const values = texts.map(Number)
+        expect(values.every((value) => value > 1)).toBe(true)
+        // 正确答案必须仍是被除数 ÷ 除数四舍五入到一位小数
+        const match = /(\d+) ÷ (\d+)/.exec(q.prompt)
+        expect(match).not.toBeNull()
+        const answerText = q.options.find((o) => o.key === q.answerKey)?.text ?? ''
+        expect(answerText).toBe((Number(match![1]) / Number(match![2])).toFixed(1))
+        const smallerCount = values.filter((value) => value < Number(answerText)).length
+        const ranks = q.explanation.includes('截 3 位') ? tightRanks : wideRanks
+        ranks.add(smallerCount)
+      }
+    }
+    // 修复前干扰项恒为「1 小 2 大」，正确答案恒为数值第 2 小；修复后 0 到 3 都应出现
+    expect([...tightRanks].sort()).toEqual([0, 1, 2, 3])
+    expect([...wideRanks].sort()).toEqual([0, 1, 2, 3])
+  })
+
+  it('randomizes the numeric rank of the growth answer in both branches and keeps every option text unique', () => {
+    const increaseRanks = new Set<number>()
+    const decreaseRanks = new Set<number>()
+    for (let round = 0; round < 25; round += 1) {
+      for (const q of generateSpeedCalcDeck('growth', 40)) {
+        const texts = q.options.map((o) => o.text)
+        expect(new Set(texts).size).toBe(4)
+        const answerText = q.options.find((o) => o.key === q.answerKey)?.text ?? ''
+        // 正确答案必须仍等于 现期 ÷ (n + 1)（增长）或 现期 ÷ (n - 1)（下降），n 由题面百分数反推
+        const match = /现期值为 \*\*(\d+)\*\*，同比(?:增长率为|下降) \*\*(\d+(?:\.\d+)?)%/.exec(
+          q.prompt
+        )
+        expect(match).not.toBeNull()
+        const current = Number(match![1])
+        const n = Math.round(100 / Number(match![2]))
+        const isIncrease = q.prompt.includes('同比增长率')
+        expect(Number(answerText)).toBe(Math.round(current / (isIncrease ? n + 1 : n - 1)))
+        const smallerCount = texts.filter((text) => Number(text) < Number(answerText)).length
+        if (isIncrease) increaseRanks.add(smallerCount)
+        else decreaseRanks.add(smallerCount)
+      }
+    }
+    // 修复前增长分支只在「2 小 1 大」与「1 小 2 大」（两个偏小干扰项碰撞后由兜底项补到上方）之间摆动；
+    // 修复后不再碰撞，0 到 3 都应出现
+    expect([...increaseRanks].sort()).toEqual([0, 1, 2, 3])
+    // 修复前下降分支恒为「2 小 1 大」（正确答案恒为数值第 2 大），修复后 0 到 3 都应出现
+    expect([...decreaseRanks].sort()).toEqual([0, 1, 2, 3])
+  })
+
+  it('keeps four distinct option texts across large samples of every category', () => {
+    const categories: SpeedCalcCategory[] = [
+      'all',
+      'fraction',
+      'division',
+      'growth',
+      'compare',
+      'square'
+    ]
+    for (const cat of categories) {
+      for (let round = 0; round < 5; round += 1) {
+        for (const q of generateSpeedCalcDeck(cat, 40)) {
+          expect(q.options.map((o) => o.key)).toEqual(['A', 'B', 'C', 'D'])
+          expect(new Set(q.options.map((o) => o.text)).size).toBe(4)
+          expect(q.options.some((o) => o.key === q.answerKey)).toBe(true)
+        }
+      }
+    }
+  })
 })
 
 describe('flashcard-parser', () => {

@@ -370,6 +370,8 @@ export function Trainer({
       const targetEl = event.target as HTMLElement | null
       const isOptionButton = Boolean(targetEl?.closest('.option-button'))
       // 弹窗打开或输入控件聚焦时不拦截键盘
+      // 焦点在非选项按钮上时只让出 Enter / Space（交给按钮自身的原生激活），
+      // 其余按键（A-D、1-4、N、S、方向键等）照常生效，与 ExamRunPage 的守卫一致
       if (
         !current ||
         loading ||
@@ -379,7 +381,9 @@ export function Trainer({
         event.target instanceof HTMLInputElement ||
         event.target instanceof HTMLTextAreaElement ||
         event.target instanceof HTMLSelectElement ||
-        (event.target instanceof HTMLButtonElement && !isOptionButton)
+        (event.target instanceof HTMLButtonElement &&
+          !isOptionButton &&
+          (event.key === 'Enter' || event.key === ' '))
       )
         return
       if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'd') {
@@ -559,6 +563,8 @@ export function Trainer({
       setSimilar([])
       setAiExplanation('')
       setWrongCause('')
+      // 速查卡展开状态属于「本组」，新开一组时收起
+      setShowFormulaCard(false)
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : '选题失败'
       // 错题复习页 0 到期时展示干净空态，不再叠加多余的红条报错
@@ -774,6 +780,7 @@ export function Trainer({
       setSessionResults([])
       setEliminatedByQuestion({})
       setIndex(0)
+      setShowFormulaCard(false)
       return
     }
     await jumpTo(index + 1)
@@ -966,6 +973,7 @@ export function Trainer({
           setQuestions([])
           setSession(undefined)
           setSessionResults([])
+          setShowFormulaCard(false)
         }}
       />
     )
@@ -1122,6 +1130,8 @@ export function Trainer({
   const sharedMaterialKey =
     siblingIndices.length > 1 ? `mat-group:${questions[siblingIndices[0]!]!.id}` : `q:${current.id}`
   const canEditQuestion = Boolean(!vault?.isBuiltin && current.filePath)
+  // 速查卡是行测模块公式卡，对申论主观题无意义：申论题不展示入口与面板
+  const formulaCardAvailable = current.subject !== 'shenlun'
 
   return (
     <div className="question-shell">
@@ -1191,15 +1201,17 @@ export function Trainer({
             >
               {rapidMode ? '极速中' : '极速'}
             </Button>
-            <Button
-              size="small"
-              appearance={showFormulaCard ? 'secondary' : 'subtle'}
-              icon={<CalculatorIcon />}
-              title="展开/收起行测全模块公式与规律速查卡"
-              onClick={() => setShowFormulaCard((value) => !value)}
-            >
-              速查卡
-            </Button>
+            {formulaCardAvailable && (
+              <Button
+                size="small"
+                appearance={showFormulaCard ? 'secondary' : 'subtle'}
+                icon={<CalculatorIcon />}
+                title="展开/收起行测全模块公式与规律速查卡"
+                onClick={() => setShowFormulaCard((value) => !value)}
+              >
+                速查卡
+              </Button>
+            )}
             <Button
               size="small"
               appearance={showScratchpad ? 'secondary' : 'subtle'}
@@ -1244,7 +1256,9 @@ export function Trainer({
             />
           </div>
         </div>
-        {showFormulaCard && <FormulaCheatCard category={current.category} />}
+        {formulaCardAvailable && showFormulaCard && (
+          <FormulaCheatCard category={current.category} />
+        )}
         <div
           ref={reading.surfaceRef}
           className={`question-reading-surface${useSplit ? ' material-split-layout' : ''}`}

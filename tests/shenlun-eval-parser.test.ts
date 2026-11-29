@@ -227,4 +227,112 @@ describe('shenlun-eval-parser', () => {
     )
     expect(unescapeEvalText('普通中文与50%数字文本')).toBe('普通中文与50%数字文本')
   })
+
+  it('parseConstructedEvaluationMarkdown 解析位于文末的综合反馈、与首条同行的修改建议标题，并还原兜底摘要中的转义', () => {
+    // 1) 综合反馈位于文末且其后没有后续标题（也没有结尾换行）：修复前前瞻恒失配，摘要退化为整篇原文
+    const summaryAtEnd = `## 申论批改结果
+**总分：79/100**
+
+- **要点覆盖（80分）**：准确写出渐进式执法向现场严管升级的积极意义。
+- **结构组织（78分）**：采用辩证分析逻辑，衔接自然。
+- **表达规范（79分）**：语言较规范，字数贴近 300 字上限。
+
+### 综合反馈
+整体符合给定资料主旨，能够结合 655.2 万人次和 18% 事故占比佐证观点，但对市民意见评估的后续机制归纳不够到位。`
+    const rescuedEnd = parseConstructedEvaluationMarkdown(summaryAtEnd)
+    expect(rescuedEnd?.score).toBe(79)
+    expect(rescuedEnd?.summary).toBe(
+      '整体符合给定资料主旨，能够结合 655.2 万人次和 18% 事故占比佐证观点，但对市民意见评估的后续机制归纳不够到位。'
+    )
+    expect(rescuedEnd?.suggestions).toEqual([])
+
+    // 文末带结尾换行同样只取综合反馈正文
+    const rescuedEndNewline = parseConstructedEvaluationMarkdown(`${summaryAtEnd}\n`)
+    expect(rescuedEndNewline?.summary).toBe(rescuedEnd?.summary)
+
+    // 2) 「修改建议」标题与首条建议同行（加粗冒号 / 普通冒号两种写法）
+    const sameLineBold = `总分：76分
+- **要点覆盖（76分）**：抓住关键对策，【缺：群众反馈机制】。
+- **结构组织（78分）**：条理清晰。
+### 综合反馈
+整体结构合理，但核心措施概括还需更凝练。
+**修改建议：** 1. 补全群众监督表述。
+2. 压缩背景句长度。`
+    const rescuedSameLineBold = parseConstructedEvaluationMarkdown(sameLineBold)
+    expect(rescuedSameLineBold?.summary).toBe('整体结构合理，但核心措施概括还需更凝练。')
+    expect(rescuedSameLineBold?.suggestions).toEqual(['补全群众监督表述。', '压缩背景句长度。'])
+
+    const sameLinePlain = `总分：76分
+- **要点覆盖（76分）**：抓住关键对策。
+- **结构组织（78分）**：条理清晰。
+### 综合反馈
+整体结构合理，但核心措施概括还需更凝练。
+修改建议：1. 补全群众监督表述。
+2. 压缩背景句长度。`
+    expect(parseConstructedEvaluationMarkdown(sameLinePlain)?.suggestions).toEqual([
+      '补全群众监督表述。',
+      '压缩背景句长度。'
+    ])
+
+    // 2b) 加粗冒号后换行的既有写法同样可解析（修复前因「**」夹在冒号与换行之间而失配）
+    const boldColonNewline = `总分：76分
+- **要点覆盖（76分）**：抓住关键对策。
+### 综合反馈
+整体结构合理。
+**修改建议：**
+1. 补全群众监督表述。`
+    expect(parseConstructedEvaluationMarkdown(boldColonNewline)?.suggestions).toEqual([
+      '补全群众监督表述。'
+    ])
+
+    // 3) 无「综合反馈」标题时走兜底摘要：字面 \n 应被还原为真实换行
+    const fallbackEscaped = `总分：76分
+- **要点覆盖（76分）**：抓住关键对策。\\n补充说明：缺少群众参与机制。`
+    const rescuedFallback = parseConstructedEvaluationMarkdown(fallbackEscaped)
+    expect(rescuedFallback?.score).toBe(76)
+    expect(rescuedFallback?.summary).toContain('抓住关键对策。\n补充说明：缺少群众参与机制。')
+    expect(rescuedFallback?.summary).not.toContain('\\n')
+  })
+
+  it('parseConstructedEvaluationMarkdown 不把以「建议」开头的句子当建议区，且建议区在后续综合反馈段前截止', () => {
+    // 摘要里以裸词「建议」开头的句子不是标题：不得被劫持进 suggestions，也不得吞掉其后的综合反馈
+    const suggestionSentence = `总分：76分
+- **要点覆盖（76分）**：抓住关键对策。
+### 综合反馈
+整体结构合理，但核心措施概括还需更凝练。
+建议补充群众监督表述，并压缩背景句长度。`
+    const notHijacked = parseConstructedEvaluationMarkdown(suggestionSentence)
+    expect(notHijacked?.summary).toBe('整体结构合理，但核心措施概括还需更凝练。')
+    expect(notHijacked?.suggestions).toEqual([])
+
+    const colonSentenceBeforeSummary = `总分：76分
+- **要点覆盖（76分）**：抓住关键对策。
+建议：补充群众监督表述，并压缩背景句长度。
+### 综合反馈
+整体结构合理。`
+    const colonNotHijacked = parseConstructedEvaluationMarkdown(colonSentenceBeforeSummary)
+    expect(colonNotHijacked?.summary).toBe('整体结构合理。')
+    expect(colonNotHijacked?.suggestions).toEqual([])
+
+    // 「修改建议如下：」后紧跟正文文字：不算与首条同行，避免产出「如下：」垃圾项
+    const asFollows = `总分：76分
+- **要点覆盖（76分）**：抓住关键对策。
+### 综合反馈
+整体结构合理。
+修改建议如下：
+1. 补全群众监督表述。`
+    expect(parseConstructedEvaluationMarkdown(asFollows)?.suggestions).toEqual([])
+
+    // 建议区之后还有「综合反馈」段：建议列表在下一个综合反馈标题前截止，不吞入后续段落
+    const suggestionsBeforeSummary = `总分：76分
+- **要点覆盖（76分）**：抓住关键对策。
+### 修改建议
+1. 补全群众监督表述。
+2. 压缩背景句长度。
+### 综合反馈
+整体结构合理，但核心措施概括还需更凝练。`
+    const bounded = parseConstructedEvaluationMarkdown(suggestionsBeforeSummary)
+    expect(bounded?.suggestions).toEqual(['补全群众监督表述。', '压缩背景句长度。'])
+    expect(bounded?.summary).toBe('整体结构合理，但核心措施概括还需更凝练。')
+  })
 })

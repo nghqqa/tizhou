@@ -6,7 +6,20 @@ import { DatabaseService } from '../src/main/services/database'
 import { StudyService } from '../src/main/services/study'
 import { VaultService } from '../src/main/services/vault'
 import type { LearningPlan } from '../src/shared/contracts'
-import { computeReviewSchedule } from '../src/shared/study-constants'
+import {
+  XINGCE_MODULE_ORDER,
+  XINGCE_ORDER_PRESETS,
+  computeReviewSchedule,
+  formatAnswerPositionLabel,
+  isPaperDefaultSequence,
+  isPresetModuleOrderActive,
+  isSameModuleOrder,
+  mergePresetModuleOrder,
+  normalizeXingceModule,
+  resolveAnswerPosition,
+  resolveExamResumeIndex,
+  resolveModuleOrderJumpIndex
+} from '../src/shared/study-constants'
 
 describe('Exam, Review, Snippets & Plan Sync Features', () => {
   let directory: string
@@ -445,5 +458,201 @@ describe('Exam, Review, Snippets & Plan Sync Features', () => {
     expect(completedPlan?.items.find((i) => i.id === 'item-read')?.done).toBe(true)
     expect(completedPlan?.status).toBe('completed')
     expect(database.getActivePlan()).toBeUndefined()
+  })
+})
+
+describe('模考作答顺序预设与模块归一化纯函数', () => {
+  const presetById = (id: string) => {
+    const preset = XINGCE_ORDER_PRESETS.find((item) => item.id === id)
+    if (!preset) throw new Error(`缺少作答顺序预设 ${id}`)
+    return preset
+  }
+  const DEFAULT_PRESET = presetById('default')
+  const HIGH_ROI_PRESET = presetById('high-roi')
+  const VERBAL_FIRST_PRESET = presetById('verbal-first')
+
+  it('normalizeXingceModule 既有映射不变，并扩展细分题型与「行测-」等科目前缀兼容', () => {
+    // 既有映射抽查：归一结果不得变化
+    expect(normalizeXingceModule('言语理解')).toBe('言语理解与表达')
+    expect(normalizeXingceModule('逻辑填空')).toBe('言语理解与表达')
+    expect(normalizeXingceModule('政治理论')).toBe('常识判断')
+    expect(normalizeXingceModule('法律常识')).toBe('常识判断')
+    expect(normalizeXingceModule('数量关系-数学运算')).toBe('数量关系')
+    expect(normalizeXingceModule('数字推理')).toBe('数量关系')
+    expect(normalizeXingceModule('判断推理-逻辑判断')).toBe('判断推理')
+    expect(normalizeXingceModule('图形推理')).toBe('判断推理')
+    expect(normalizeXingceModule('资料分析-综合分析')).toBe('资料分析')
+    expect(normalizeXingceModule('表格资料')).toBe('资料分析')
+
+    // 新增细分题型：分析推理 / 一拖五归判断推理，中心理解 / 下文推断归言语理解
+    expect(normalizeXingceModule('分析推理')).toBe('判断推理')
+    expect(normalizeXingceModule('一拖五')).toBe('判断推理')
+    expect(normalizeXingceModule('中心理解题')).toBe('言语理解与表达')
+    expect(normalizeXingceModule('下文推断类')).toBe('言语理解与表达')
+
+    // 科目前缀兼容：前缀 + 可选分隔符
+    expect(normalizeXingceModule('行测-资料分析')).toBe('资料分析')
+    expect(normalizeXingceModule('行测-判断推理-逻辑判断')).toBe('判断推理')
+    expect(normalizeXingceModule('行测 言语理解与表达')).toBe('言语理解与表达')
+    expect(normalizeXingceModule('行政职业能力测验-数量关系-数学运算')).toBe('数量关系')
+    expect(normalizeXingceModule('职测：常识判断')).toBe('常识判断')
+    expect(normalizeXingceModule('行测-一拖五')).toBe('判断推理')
+
+    // 未知分类回退原字符串（含带前缀的未知分类与前缀剥离后为空的情况），空串返回「其他」
+    expect(normalizeXingceModule('行测-直导题库')).toBe('行测-直导题库')
+    expect(normalizeXingceModule('综合能力')).toBe('综合能力')
+    expect(normalizeXingceModule('行测')).toBe('行测')
+    expect(normalizeXingceModule('')).toBe('其他')
+    expect(normalizeXingceModule('   ')).toBe('其他')
+  })
+
+  it('预设高亮按本卷可见模块投影比对：试卷缺模块不再失效，含非标准模块不误判', () => {
+    // 完整五模块卷：沿用原有高亮判定
+    expect(isPresetModuleOrderActive(DEFAULT_PRESET.order, [...XINGCE_MODULE_ORDER])).toBe(true)
+    expect(isPresetModuleOrderActive(VERBAL_FIRST_PRESET.order, [...XINGCE_MODULE_ORDER])).toBe(
+      false
+    )
+    const verbalFirstVisible = ['言语理解与表达', '判断推理', '资料分析', '常识判断', '数量关系']
+    expect(isPresetModuleOrderActive(VERBAL_FIRST_PRESET.order, verbalFirstVisible)).toBe(true)
+    expect(isPresetModuleOrderActive(DEFAULT_PRESET.order, verbalFirstVisible)).toBe(false)
+
+    // 试卷缺「数量关系」：文字热身投影为 言语 → 判断 → 资料 → 常识，仍应高亮
+    const partialVisible = ['言语理解与表达', '判断推理', '资料分析', '常识判断']
+    expect(isPresetModuleOrderActive(VERBAL_FIRST_PRESET.order, partialVisible)).toBe(true)
+    expect(isPresetModuleOrderActive(DEFAULT_PRESET.order, partialVisible)).toBe(false)
+
+    // 预设外的非标准模块被挪到最前：标准模块仍是卷面默认相对顺序，只有「卷面默认」高亮
+    const extraFirstVisible = ['综合分析', '常识判断', '言语理解与表达', '资料分析']
+    expect(isPresetModuleOrderActive(DEFAULT_PRESET.order, extraFirstVisible)).toBe(true)
+    expect(isPresetModuleOrderActive(HIGH_ROI_PRESET.order, extraFirstVisible)).toBe(false)
+    expect(isPresetModuleOrderActive(VERBAL_FIRST_PRESET.order, extraFirstVisible)).toBe(false)
+
+    // 可见模块相对顺序与预设不同（仅常识与言语互换）时不得误高亮
+    const swappedVisible = ['言语理解与表达', '常识判断', '判断推理', '资料分析']
+    expect(isPresetModuleOrderActive(DEFAULT_PRESET.order, swappedVisible)).toBe(false)
+
+    // 预设中的模块在本卷一个都没出现：不高亮
+    expect(isPresetModuleOrderActive(DEFAULT_PRESET.order, ['综合分析'])).toBe(false)
+    expect(isPresetModuleOrderActive(DEFAULT_PRESET.order, [])).toBe(false)
+  })
+
+  it('点击预设合并顺序：保留当前顺序中不在预设内的尾随非标准模块', () => {
+    // 修复前直接覆盖为 preset.order，尾随的「综合分析」会被丢弃
+    const currentWithExtra = [
+      '言语理解与表达',
+      '判断推理',
+      '资料分析',
+      '常识判断',
+      '数量关系',
+      '综合分析'
+    ]
+    expect(mergePresetModuleOrder(DEFAULT_PRESET.order, currentWithExtra)).toEqual([
+      '常识判断',
+      '言语理解与表达',
+      '数量关系',
+      '判断推理',
+      '资料分析',
+      '综合分析'
+    ])
+
+    // 多个非标准模块保持原有相对顺序并去重
+    const twoExtras = [
+      '资料分析',
+      '判断推理',
+      '综合分析',
+      '常识判断',
+      '言语理解与表达',
+      '数量关系',
+      '速算技巧',
+      '速算技巧'
+    ]
+    expect(mergePresetModuleOrder(VERBAL_FIRST_PRESET.order, twoExtras)).toEqual([
+      '言语理解与表达',
+      '判断推理',
+      '资料分析',
+      '常识判断',
+      '数量关系',
+      '综合分析',
+      '速算技巧'
+    ])
+
+    // 无非标准模块时与直接采用预设等价，且不修改入参
+    expect(mergePresetModuleOrder(HIGH_ROI_PRESET.order, [...XINGCE_MODULE_ORDER])).toEqual([
+      ...HIGH_ROI_PRESET.order
+    ])
+    const input = [...XINGCE_MODULE_ORDER]
+    mergePresetModuleOrder(DEFAULT_PRESET.order, input)
+    expect(input).toEqual([...XINGCE_MODULE_ORDER])
+  })
+
+  it('切换作答顺序：未作答时入口题跳到新顺序首模块第 1 题，已有作答或顺序未变则不跳题', () => {
+    // 卷面：常识 2 题（0、1）→ 言语 2 题（2、3）→ 资料 2 题（4、5）；
+    // 切到「资料 → 言语 → 常识」后的作答全序列为 [4, 5, 2, 3, 0, 1]
+    const nextOrderedIndices = [4, 5, 2, 3, 0, 1]
+    // 修复前仍停在 index 0（新顺序里是第 5 位），按「下一题」会整段跳过前面的资料与言语
+    expect(
+      resolveModuleOrderJumpIndex(nextOrderedIndices, { answeredCount: 0, orderChanged: true })
+    ).toBe(4)
+    // 已有作答：保持当前题不动
+    expect(
+      resolveModuleOrderJumpIndex(nextOrderedIndices, { answeredCount: 1, orderChanged: true })
+    ).toBeNull()
+    // 顺序未变化（重复点击当前预设、已是默认序时重置）：不跳题
+    expect(
+      resolveModuleOrderJumpIndex(nextOrderedIndices, { answeredCount: 0, orderChanged: false })
+    ).toBeNull()
+    // 空试卷兜底回退 0
+    expect(resolveModuleOrderJumpIndex([], { answeredCount: 0, orderChanged: true })).toBe(0)
+
+    // 顺序等价判定：逐项比较，忽略数组引用
+    expect(isSameModuleOrder([...XINGCE_MODULE_ORDER], [...XINGCE_MODULE_ORDER])).toBe(true)
+    expect(isSameModuleOrder([...XINGCE_MODULE_ORDER], VERBAL_FIRST_PRESET.order)).toBe(false)
+    expect(isSameModuleOrder(['资料分析'], ['资料分析', '资料分析'])).toBe(false)
+    expect(
+      isSameModuleOrder(
+        [...DEFAULT_PRESET.order],
+        mergePresetModuleOrder(DEFAULT_PRESET.order, [...XINGCE_MODULE_ORDER])
+      )
+    ).toBe(true)
+  })
+
+  it('断点恢复按作答顺序定位首个未答题，全部已答则落回首模块第 1 题', () => {
+    // 自定义顺序：资料（4、5）→ 言语（2、3）→ 常识（0、1）
+    const orderedIndices = [4, 5, 2, 3, 0, 1]
+    // 资料两题与言语第 1 题已答 → 定位到言语第 2 题（卷面 index 3）；修复前恒落回首模块第 1 题（index 4）
+    expect(resolveExamResumeIndex(orderedIndices, (idx) => [4, 5, 2].includes(idx))).toBe(3)
+    // 首题即未答 → 首模块第 1 题
+    expect(resolveExamResumeIndex(orderedIndices, () => false)).toBe(4)
+    // 全部已答 → 首模块第 1 题
+    expect(resolveExamResumeIndex(orderedIndices, () => true)).toBe(4)
+    // 默认顺序：首个未答即卷面顺序首个未答；空序列回退 0
+    expect(resolveExamResumeIndex([0, 1, 2, 3], (idx) => idx < 2)).toBe(2)
+    expect(resolveExamResumeIndex([], () => false)).toBe(0)
+  })
+
+  it('非默认作答顺序下计算顺位与卷面原题号，默认顺序判定为卷面原序', () => {
+    const orderedIndices = [4, 5, 2, 3, 0, 1]
+    expect(isPaperDefaultSequence(orderedIndices)).toBe(false)
+    expect(isPaperDefaultSequence([0, 1, 2, 3, 4, 5])).toBe(true)
+    expect(isPaperDefaultSequence([])).toBe(true)
+
+    // 新顺序首题是卷面第 5 题 → 顺位 1；卷面第 1 题在新顺序里是第 5 位
+    expect(resolveAnswerPosition(orderedIndices, 4)).toEqual({
+      position: 1,
+      total: 6,
+      paperNumber: 5
+    })
+    expect(resolveAnswerPosition(orderedIndices, 0)).toEqual({
+      position: 5,
+      total: 6,
+      paperNumber: 1
+    })
+    expect(formatAnswerPositionLabel(resolveAnswerPosition(orderedIndices, 0))).toBe(
+      '顺位 5 / 6（卷面第 1 题）'
+    )
+    // 默认顺序：顺位等于卷面题号，界面保持原展示
+    expect(resolveAnswerPosition([0, 1, 2], 2)).toEqual({ position: 3, total: 3, paperNumber: 3 })
+    // 题目不在作答序列中时顺位回退为卷面题号
+    expect(resolveAnswerPosition([0, 1, 2], 7)).toEqual({ position: 8, total: 3, paperNumber: 8 })
   })
 })

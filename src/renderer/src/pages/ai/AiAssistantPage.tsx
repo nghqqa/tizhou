@@ -20,6 +20,7 @@ import type {
   Question
 } from '@shared/contracts'
 import { composeChatPrompt } from '@shared/prompts'
+import { resolveChatFallbackQuery } from '@shared/study-methods'
 import { formatDate, invoke } from '../../api'
 import { cancelAgentRun, runAgentChat } from '../../services/agent-stream'
 import { streamAiAsk } from '../../services/ai-stream'
@@ -431,13 +432,18 @@ export function AiPage(): React.JSX.Element {
         setActiveConvId(saved.id)
         setConversations((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)])
       } else {
+        // 纯问答未带题时：本轮未命中模块词则回退到最近一条命中模块的历史提问，
+        // 避免第 2 轮起系统提示退化为通用 chat 而丢掉已命中的模块协议
+        const protocolQuery = contextQuestion
+          ? content
+          : (resolveChatFallbackQuery(next) ?? content)
         const systemMessages: AiMessage[] = [
           {
             role: 'system',
             content: composeChatPrompt({
               subject: contextQuestion?.subject,
               category: contextQuestion?.category,
-              query: content
+              query: protocolQuery
             })
           }
         ]

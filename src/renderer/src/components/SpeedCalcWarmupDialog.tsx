@@ -102,16 +102,18 @@ export function SpeedCalcWarmupDialog({
   useEffect(() => {
     if (!open || finished) return
     const timer = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          setFinished(true)
-          return 0
-        }
-        return prev - 1
-      })
+      setSecondsLeft((prev) => Math.max(0, prev - 1))
     }, 1000)
     return () => window.clearInterval(timer)
   }, [open, finished])
+
+  // 倒计时归零在独立 effect 中收尾（不在 setState updater 里触发副作用），
+  // 并同步清掉可能挂起的自动跳题定时器，避免结束后仍推进题目
+  useEffect(() => {
+    if (!open || finished || secondsLeft > 0) return
+    clearAutoAdvance()
+    setFinished(true)
+  }, [open, finished, secondsLeft])
 
   useEffect(() => {
     if (finished && correctCount > bestCorrect) {
@@ -218,7 +220,12 @@ export function SpeedCalcWarmupDialog({
               key={mode.key}
               type="button"
               className={`doc-filter-chip${category === mode.key ? ' is-active' : ''}`}
-              onClick={() => restart(mode.key)}
+              onClick={(event) => {
+                restart(mode.key)
+                // 切换后释放焦点：焦点滞留在模式 chip 上时，答题用的 Enter / Space 会再次触发点击，
+                // 把刚开始的整轮进度重置
+                event.currentTarget.blur()
+              }}
             >
               {mode.label}
             </button>

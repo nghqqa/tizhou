@@ -32,13 +32,13 @@ export const METHOD_GUIDES: readonly MethodGuideEntry[] = [
   {
     topic: 'data-analysis',
     title: '资料分析解题与速算规范',
-    aliases: ['资料', '资料分析', '速算', '百化分', '截位', '份数法', '假设分配', '综合分析'],
+    aliases: ['资料分析', '速算', '百化分', '截位', '份数法', '假设分配', '资料综合分析'],
     summary:
       '核心围绕基期/现期/增长率/增长量四要素，先看选项差距定截位，优先用百化分份数法与假设分配提速，严查时间与单位陷阱。',
     promptAddon: [
       '1. **题型与要素定位**：先点明题干关键词对应的考点（基期、现期、增长率、增长量、比重、平均数、倍数或综合分析），明确四要素关系。',
       '2. **看选项定截位**：必须在计算前先观察选项差距——首位不同分母一般截 2 位；首位相同、次位不同截 3 位；先估算量级再比首两位，避免无谓精算。',
-      '3. **速算过程必显式**：除法展示截位直除步骤；遇到常见百分数优先用百化分（$r \\approx 1/n$ 时增长量 $\\approx \\text{现期}/(n+1)$、减少量 $\\approx \\text{现期}/(n-1)$）或假设分配；比较大小可用直除/化同/差分法。',
+      '3. **速算过程必显式**：除法展示截位直除步骤；遇到常见百分数优先用百化分（当增长率 r ≈ 1/n 时，增长量 ≈ 现期 / (n + 1)、减少量 ≈ 现期 / (n - 1)）或假设分配；比较大小可用直除/化同/差分法。',
       '4. **常见陷阱核查**：结尾提醒检查时间点（基期/现期/累计）、同比 vs 环比、单位换算（亿元/万元、%/‰）及“不足/超过”“上升/下降”。'
     ].join('\n'),
     coreSteps: [
@@ -185,7 +185,21 @@ export const METHOD_GUIDES: readonly MethodGuideEntry[] = [
   {
     topic: 'shenlun',
     title: '申论审题找点与分题型结构规范',
-    aliases: ['申论', '大作文', '公文', '贯彻执行', '归纳概括', '提出对策', '综合分析', '单一题'],
+    aliases: [
+      '申论',
+      '大作文',
+      '公文',
+      '贯彻执行',
+      '归纳概括',
+      '提出对策',
+      '综合分析',
+      '单一题',
+      '应用文',
+      '作文题',
+      '申发论述',
+      '综合题',
+      '公文题'
+    ],
     summary:
       '坚持“材料为王、原词优先、分条归并”；在非批改的问答场景下讨论大作文写作时，只给立意框架、分论点与论证路径，不直接代写整篇范文。',
     promptAddon: [
@@ -406,10 +420,22 @@ const CATEGORY_TOPIC_RULES: ReadonlyArray<{ topic: MethodGuideTopic; pattern: Re
 ]
 
 const QUERY_TOPIC_RULES: ReadonlyArray<{ topic: MethodGuideTopic; pattern: RegExp }> = [
+  // 前两组是显式科目词 / 强意图，必须排在 reasoning 的泛用词（加强|削弱）之前，
+  // 否则「申论…加强」「…削弱…做题顺序」会被 reasoning 抢走。
+  // 显式申论词保持在 strategy 强意图之前（沿用原相对顺序）：strategy 指南是行测考场策略，
+  // 「大作文写作顺序」「申论时间分配」这类提问仍须归申论，保住大作文防代写边界
+  {
+    topic: 'shenlun',
+    pattern: /申论|大作文|公文写作/
+  },
+  {
+    topic: 'strategy',
+    pattern: /做题顺序|答题顺序|时间分配|考场策略|套题复盘|模块配速/
+  },
   {
     topic: 'data-analysis',
     pattern:
-      /资料分析|截位直除|百化分|份数法|415|假设分配|增长量|增长率|现期|基期|两期比重|混合增长率|间隔增长率/
+      /资料分析|截位直除|百化分|份数法|415份数法|415法|假设分配|增长量|增长率|现期|基期|两期比重|混合增长率|间隔增长率/
   },
   {
     topic: 'quantity',
@@ -427,15 +453,15 @@ const QUERY_TOPIC_RULES: ReadonlyArray<{ topic: MethodGuideTopic; pattern: RegEx
   },
   {
     topic: 'shenlun',
-    pattern: /申论|大作文|公文写作|归纳概括|提出对策|综合分析|贯彻执行|单一题/
+    pattern: /归纳概括|提出对策|综合分析|贯彻执行|单一题/
   },
   {
     topic: 'common-sense',
-    pattern: /常识判断|时政热点|常识题/
+    pattern: /政治理论|常识|时政热点|常识题/
   },
   {
     topic: 'strategy',
-    pattern: /做题顺序|答题顺序|时间分配|涂卡|套题复盘|备考计划|考场策略|模块配速|全蒙|取舍/
+    pattern: /涂卡|备考计划|全蒙|取舍/
   }
 ]
 
@@ -443,26 +469,48 @@ const TOPIC_MAP = new Map<MethodGuideTopic, MethodGuideEntry>(
   METHOD_GUIDES.map((entry) => [entry.topic, entry])
 )
 
+// lookupMethodGuide 的特异度比较候选词：别名 ∪ 该模块在 CATEGORY_TOPIC_RULES 中正则的各分支
+// （这些正则都是纯「|」交替，可按分支拆分）；strategy 无 category 规则，只用别名
+const GUIDE_MATCH_TERMS = new Map<MethodGuideTopic, readonly string[]>(
+  METHOD_GUIDES.map((entry) => {
+    const categoryRule = CATEGORY_TOPIC_RULES.find((rule) => rule.topic === entry.topic)
+    const categoryTerms = categoryRule ? categoryRule.pattern.source.split('|') : []
+    return [entry.topic, [...new Set([...entry.aliases, ...categoryTerms])]]
+  })
+)
+
+// 申论科目下只有带这些明确的考场策略强意图时才切到 strategy，否则一律归申论
+const SHENLUN_STRATEGY_INTENT_PATTERN =
+  /做题顺序|答题顺序|时间分配|套题复盘|备考计划|考场策略|模块配速/
+
 export function resolveMethodGuideTopic(input: {
   subject?: string
   category?: string
   query?: string
 }): MethodGuideTopic | null {
   const category = String(input.category ?? '').trim()
-  if (category) {
-    for (const rule of CATEGORY_TOPIC_RULES) {
-      if (rule.pattern.test(category)) return rule.topic
-    }
-  }
   const query = String(input.query ?? '').trim()
+
+  // 申论科目：不扫行测的 category / query 规则，避免「言语理解」「加强」等词把申论提问抢到行测模块
   if (input.subject === 'shenlun') {
-    if (query && /做题顺序|答题顺序|时间分配|套题复盘|备考计划|考场策略/.test(query)) {
+    if (query && SHENLUN_STRATEGY_INTENT_PATTERN.test(query)) {
       return 'strategy'
     }
     return 'shenlun'
   }
+
+  // 行测科目：跳过申论规则；「综合分析」在行测里属于资料分析题型而非申论
+  const isXingce = input.subject === 'xingce'
+  if (category) {
+    for (const rule of CATEGORY_TOPIC_RULES) {
+      if (isXingce && rule.topic === 'shenlun') continue
+      if (rule.pattern.test(category)) return rule.topic
+    }
+    if (isXingce && category.includes('综合分析')) return 'data-analysis'
+  }
   if (query) {
     for (const rule of QUERY_TOPIC_RULES) {
+      if (isXingce && rule.topic === 'shenlun') continue
       if (rule.pattern.test(query)) return rule.topic
     }
   }
@@ -483,6 +531,23 @@ export function buildModuleExplainAddon(input: {
   const entry = TOPIC_MAP.get(topic)
   if (!entry) return ''
   return `# 模块专项解题规范（${entry.title}）\n${entry.promptAddon}`
+}
+
+/**
+ * 纯问答多轮追问的模块协议回退解析：从最近一条 user 消息倒序扫描，
+ * 返回首条能解析出模块主题的提问内容，供调用方作为 query 组合系统提示。
+ * 当前轮消息排在末位，因此天然优先；历史全部无法解析时返回 null，调用方保持通用 chat。
+ */
+export function resolveChatFallbackQuery(
+  messages: ReadonlyArray<{ role: string; content: string }>
+): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (!message || message.role !== 'user') continue
+    const content = message.content.trim()
+    if (content && resolveMethodGuideTopic({ query: content })) return content
+  }
+  return null
 }
 
 export function lookupMethodGuide(topicOrQuery?: string):
@@ -513,17 +578,42 @@ export function lookupMethodGuide(topicOrQuery?: string):
   }
 
   const lower = raw.toLowerCase()
-  const directMatch = METHOD_GUIDES.find(
-    (entry) =>
-      entry.topic === lower ||
-      entry.title.toLowerCase().includes(lower) ||
-      entry.aliases.some(
-        (alias) => alias.toLowerCase() === lower || lower.includes(alias.toLowerCase())
-      )
-  )
+  // ① 精确相等：topic / 别名 / 标题
+  const findExact = (): MethodGuideEntry | undefined =>
+    METHOD_GUIDES.find(
+      (entry) =>
+        entry.topic === lower ||
+        entry.title.toLowerCase() === lower ||
+        entry.aliases.some((alias) => alias.toLowerCase() === lower)
+    )
+  // ② 最特异匹配：命中候选词最长者胜出，长度并列时取 METHOD_GUIDES 中靠前的 entry，
+  //    避免「常识判断」「意图判断」被 reasoning 的 2 字别名「判断」这类短词劫持
+  const findMostSpecific = (): MethodGuideEntry | undefined => {
+    let best: MethodGuideEntry | undefined
+    let bestLength = 0
+    for (const entry of METHOD_GUIDES) {
+      for (const term of GUIDE_MATCH_TERMS.get(entry.topic) ?? []) {
+        const termLower = term.toLowerCase()
+        if (termLower.length > bestLength && lower.includes(termLower)) {
+          best = entry
+          bestLength = termLower.length
+        }
+      }
+    }
+    return best
+  }
+  // ③ 标题包含：兜住已从别名移除的宽泛词（如「资料」仍应命中「资料分析解题与速算规范」）
+  const findByTitle = (): MethodGuideEntry | undefined =>
+    lower.length >= 2
+      ? METHOD_GUIDES.find((entry) => entry.title.toLowerCase().includes(lower))
+      : undefined
+
   const resolved =
-    directMatch ??
+    findExact() ??
+    findMostSpecific() ??
+    findByTitle() ??
     (() => {
+      // ④ 兜底：沿用模块主题解析规则
       const topic = resolveMethodGuideTopic({ category: raw, query: raw })
       return topic ? TOPIC_MAP.get(topic) : undefined
     })()

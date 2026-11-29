@@ -52,9 +52,12 @@ const RUBRIC_WEIGHTS: Record<ShenlunQuestionType, ShenlunRubricWeights> = {
 
 const DOC_FORMAT_EXEMPT_RE =
   /不考虑格式|不必拘泥于?格式|格式不限|无需考虑格式|不要求格式|不写抬头|不用写格式|只写正文/
+// 弱格式词表只收文种表达：裸词「要点」极易命中作答要求，「方案」「报道」「评论」极易命中背景，均须带限定语
 const DOC_FORMAT_TITLE_ONLY_RE =
-  /提纲|纲要|要点|编者按|短评|微评|评论|导语|简报|情况说明|备忘录|调研报告|调查报告|考察报告|新闻稿|报道|推介(?!词)|工作方案|方案|摘要|综述/
-const DOC_FORMAT_SEMI_RE = /讲话稿|发言稿|演讲稿|致辞|开幕词|闭幕词|讲解词|解说词|推介词|主持词/
+  /提纲|纲要|编者按|短评|微评|时评|评论文章|导语|简报|情况说明|备忘录|调研报告|调查报告|考察报告|新闻稿|新闻报道|专题报道|深度报道|报道稿|推介(?!词)|摘要|综述|(?:工作|实施|整改|治理|活动|应急)方案/
+// 「讲话稿/发言稿/演讲稿 + 提纲」是提纲类弱格式，不得被半格式抢判
+const DOC_FORMAT_SEMI_RE =
+  /(?:讲话稿|发言稿|演讲稿)(?!提纲|纲要)|致辞|开幕词|闭幕词|讲解词|解说词|推介词|主持词/
 const DOC_FORMAT_FULL_RE =
   /倡议书|公开信|感谢信|回信|慰问信|通知|通告|通报|请示|函|建议书|承诺书|号召书/
 
@@ -78,6 +81,14 @@ const FLUFF_PHRASE_RE =
 const STOP_SEGMENTS_RE =
   /我们|你们|他们|它们|这里|那里|这个|那个|这些|那些|什么|怎么|如何|因此|所以|但是|而且|以及|或者|如果|虽然|因为|由于|通过|根据|按照|围绕|关于|对于|针对|为了|进行|开展|加强|推进|提升|促进|实现|推动|建设|发展|工作|问题|对策|建议|措施|材料|给定资料|要求|情况|方面|主要|相关|进一步|切实|不断/g
 
+const SIGN_OFF_DATE_RE =
+  /(?:\d{4}年\d{1,2}月(?:\d{1,2}日)?|\d{1,2}月\d{1,2}日|[X×〇○]{2,4}年[X×〇○]{1,2}月(?:[X×〇○]{1,2}日)?)$/
+// 小标题行（「（一）」「(1)」「①」「一、」「1.」「第一，」等），不得当作落款
+const SUBHEADING_LINE_RE =
+  /^(?:[#*\s]*(?:[（(]\s*(?:[一二三四五六七八九十]+|\d+)\s*[)）]|[①-⑳]|[一二三四五六七八九十]+[、.．]|\d+[、.．)）]|第[一二三四五六七八九十\d]+[、，,．]))/
+// 发言/讲话类致谢结语（「谢谢大家」「敬请批评指正」「我的发言完毕」等），不得当作落款
+const COURTESY_CLOSING_RE = /谢谢|感谢|敬请|恳请|指正|谅解|完毕|预祝/
+
 function clampScore(value: number, min = 0, max = 100): number {
   return Math.min(max, Math.max(min, value))
 }
@@ -96,7 +107,8 @@ export function unescapeEvalText(text: string): string {
 export function extractWordLimit(stem: string): EssayWordLimit | null {
   if (!stem) return null
   const compact = stem.replace(/\s+/g, '')
-  const rangeMatch = compact.match(/(\d{2,4})[—–\-~～至到](\d{2,4})字/)
+  // 区间：连接符可为单/双破折号（800——1000字）或「至/到」，首数字后可带「字」（800字至1000字）
+  const rangeMatch = compact.match(/(\d{2,4})字?[—–\-~～至到]{1,2}(\d{2,4})字/)
   if (rangeMatch) {
     const a = Number(rangeMatch[1])
     const b = Number(rangeMatch[2])
@@ -104,9 +116,10 @@ export function extractWordLimit(stem: string): EssayWordLimit | null {
   }
   const minMatch =
     compact.match(/(?:不少于|不低于|至少)(\d{2,4})字/) ?? compact.match(/(\d{2,4})字以上/)
+  // 「字数在1000字以上」「字数在800字至1000字」中的数字是下限/区间起点，不得当作上限
   const maxMatch =
     compact.match(
-      /(?:不超过|不高于|(?<!不)少于|控制在|限于|字数(?:控制)?在)(\d{2,4})字(?:以内|以下)?/
+      /(?:不超过|不高于|(?<!不)少于|控制在|限于|字数(?:控制)?在)(\d{2,4})字(?!(?:以上|至|到|[-—–~～]))(?:以内|以下)?/
     ) ?? compact.match(/(\d{2,4})字(?:以内|以下)/)
   const min = minMatch ? Number(minMatch[1]) : 0
   const max = maxMatch ? Number(maxMatch[1]) : 0
@@ -134,8 +147,13 @@ export function extractReferencePoints(answer: string[], explanation: string): s
   const seen = new Set<string>()
   const points: string[] = []
   const addPoint = (raw: string): void => {
+    // 数字编号必须带成对括号或后置标点，避免吃掉「2025年…」「15分钟…」「5G…」「100%…」等开头真实数字；
+    // 「数字.」后紧跟数字视为小数（18.5%）而非编号
     const clean = raw
-      .replace(/^(?:[一二三四五六七八九十]+[、.．)]|\d+[、.．)]|[（(]?\d+[)）]?|[•·\-*])\s*/, '')
+      .replace(
+        /^(?:[一二三四五六七八九十]+[、.．)]|[（(]\d+[)）]|\d+(?:[、．)]|\.(?!\d))|[•·\-*])\s*/,
+        ''
+      )
       .replace(/\*\*([^*]+)\*\*/g, '$1')
       .trim()
     if (clean.length < 3 || clean.length > 260) return
@@ -167,16 +185,11 @@ function resolveDocFormat(compactStem: string): {
   level: DocFormatLevel
   hint: string
 } {
+  // 判定顺序：先免格式，再明确的全/半格式文种，最后弱格式；避免弱格式词抢先命中作答要求或背景词
   if (DOC_FORMAT_EXEMPT_RE.test(compactStem)) {
     return {
       level: 'none',
       hint: '题干已豁免格式（格式不限/不写抬头落款），仅评估正文要点与层次，不因缺称谓或落款扣分'
-    }
-  }
-  if (DOC_FORMAT_TITLE_ONLY_RE.test(compactStem)) {
-    return {
-      level: 'title-only',
-      hint: '弱格式/标题正文类（提纲/报告/短评/编者按等）：需具备标题与分层正文，不强求称谓与落款'
     }
   }
   if (DOC_FORMAT_SEMI_RE.test(compactStem)) {
@@ -189,6 +202,12 @@ function resolveDocFormat(compactStem: string): {
     return {
       level: 'full',
       hint: '全格式公文（倡议书/公开信/通知/函等）：需完整具备标题、顶格称谓/主送机关、正文、落款与日期'
+    }
+  }
+  if (DOC_FORMAT_TITLE_ONLY_RE.test(compactStem)) {
+    return {
+      level: 'title-only',
+      hint: '弱格式/标题正文类（提纲/报告/短评/编者按等）：需具备标题与分层正文，不强求称谓与落款'
     }
   }
   return {
@@ -318,8 +337,9 @@ export function inspectShenlunAnswerMetrics(
       (() => {
         const cleanFirst = normalizeTitleCompare(firstLine)
         const cleanRequired = normalizeTitleCompare(rubric.requiredTitle)
+        // 指定标题仅 2 至 3 字时长度下限同步放宽到其自身长度；不少于 4 字时仍要求首行至少 4 字
         return (
-          cleanFirst.length >= 4 &&
+          cleanFirst.length >= Math.min(4, cleanRequired.length) &&
           (cleanFirst.includes(cleanRequired) || cleanRequired.includes(cleanFirst))
         )
       })()
@@ -338,13 +358,12 @@ export function inspectShenlunAnswerMetrics(
     .slice(tailStart)
     .some(
       (line) =>
-        /(?:\d{4}年\d{1,2}月(?:\d{1,2}日)?|\d{1,2}月\d{1,2}日|[X×〇○]{2,4}年[X×〇○]{1,2}月(?:[X×〇○]{1,2}日)?)$/.test(
-          line
-        ) ||
+        SIGN_OFF_DATE_RE.test(line) ||
         (line.length >= 2 &&
           line.length <= 20 &&
           !/[。！？；…]$/.test(line) &&
-          !/^(?:[一二三四五六七八九十]+[、.．]|\d+[、.．])/.test(line))
+          !SUBHEADING_LINE_RE.test(line) &&
+          !COURTESY_CLOSING_RE.test(line))
     )
 
   const hasListStructure = LIST_STRUCTURE_RE.test(content)
@@ -353,13 +372,15 @@ export function inspectShenlunAnswerMetrics(
   const residualEssay = rubric.questionType === '作文题' && wordCount < essayFloor
 
   const hardPenalties: string[] = []
+  // 下限判定与答题卡占格、本地评分（evaluateShenlunLocally 的 effectiveLen）同口径：采用实考占格数
+  const limitCellCount = sheetCellCount || wordCount
   if (residualEssay) {
     hardPenalties.push(
       `作文字数严重不足（${wordCount} 字），按真考标准判为残文，最高降入三类下/四类文`
     )
-  } else if (rubric.wordLimit?.min && wordCount < rubric.wordLimit.min) {
+  } else if (rubric.wordLimit?.min && limitCellCount < rubric.wordLimit.min) {
     hardPenalties.push(
-      `字数低于下限（${wordCount}/${rubric.wordLimit.min} 字），真考按差额每约 50 字折合扣分`
+      `字数低于下限（实写 ${wordCount} 字 · 占格 ${limitCellCount} 格，低于 ${rubric.wordLimit.min} 字下限），真考按差额每约 50 字折合扣分`
     )
   }
   if (rubric.wordLimit?.max && sheetCellCount > rubric.wordLimit.max) {
@@ -456,7 +477,8 @@ export function calibrateConstructedEvaluation<T extends CalibratableEvaluation>
   rubric: ShenlunStemRubric,
   metrics: ShenlunAnswerMetrics
 ): T & { rubricMeta: ConstructedEvaluationMeta } {
-  let score = clampScore(Math.round(evaluation.score))
+  const initialScore = clampScore(Math.round(evaluation.score))
+  let score = initialScore
   let dimensions = evaluation.dimensions.map((d) => ({
     ...d,
     score: clampScore(Math.round(d.score))
@@ -513,13 +535,15 @@ export function calibrateConstructedEvaluation<T extends CalibratableEvaluation>
   }
 
   const rubricMeta = buildEvaluationMeta(score, rubric, metrics)
-  if (
-    rubricMeta.fullScore !== undefined &&
-    rubricMeta.convertedScore !== undefined &&
-    !new RegExp(`/${rubricMeta.fullScore}(?:\\s*分)?`).test(summary)
-  ) {
-    const scoreSuffix = `（折合题面约 ${rubricMeta.convertedScore}/${rubricMeta.fullScore} 分 · ${rubricMeta.tierLabel}）`
-    summary = summary ? `${summary} ${scoreSuffix}` : scoreSuffix
+  if (rubricMeta.fullScore !== undefined && rubricMeta.convertedScore !== undefined) {
+    if (!new RegExp(`/${rubricMeta.fullScore}(?:\\s*分)?`).test(summary)) {
+      const scoreSuffix = `（折合题面约 ${rubricMeta.convertedScore}/${rubricMeta.fullScore} 分 · ${rubricMeta.tierLabel}）`
+      summary = summary ? `${summary} ${scoreSuffix}` : scoreSuffix
+    } else if (score !== initialScore) {
+      // 硬封顶或大幅纠偏已改变总分：原 summary 里的旧折算分随之失效，追加校准后的真实折算分与档位
+      const recalibratedSuffix = `（校准后折合题面约 ${rubricMeta.convertedScore}/${rubricMeta.fullScore} 分 · ${rubricMeta.tierLabel}）`
+      summary = `${summary} ${recalibratedSuffix}`
+    }
   }
 
   return {

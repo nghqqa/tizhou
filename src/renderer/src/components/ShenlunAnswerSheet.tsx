@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   SHENLUN_SHEET_COLS,
   buildShenlunSheetGrid,
+  clampShenlunSheetCaretState,
   type ShenlunSheetCell,
   type ShenlunSheetRow
 } from '@shared/shenlun'
@@ -37,6 +38,8 @@ export function ShenlunAnswerSheet({
   })
   const draggingRef = useRef(false)
   const dragAnchorRef = useRef(value.length)
+  // 最近一次已经过下方同步逻辑确认的 value（组件自己发起的改写会提前登记）
+  const syncedValueRef = useRef(value)
 
   // 中文输入法组合态：在选字上屏前不把拼音字母拆进方格，而是显示在光标处悬浮预览条中
   const [composing, setComposing] = useState(false)
@@ -104,6 +107,8 @@ export function ShenlunAnswerSheet({
     const end = el ? (el.selectionEnd ?? start) : selection.end
     const indent = '\u3000\u3000'
     const next = value.slice(0, start) + indent + value.slice(end)
+    // 本次改写由组件自己发起，光标由下方 focusAt 精确定位：提前登记，避免下方同步逻辑按 DOM 选区把光标拉到文末
+    syncedValueRef.current = next
     onChange(next)
     focusAt(start + indent.length, next.length)
   }
@@ -135,6 +140,29 @@ export function ShenlunAnswerSheet({
 
   const caretLeftPct = Math.min(92, (grid.caretCol / SHENLUN_SHEET_COLS) * 100)
   const hasRangeSelection = !composing && selection.end > selection.start
+
+  // 外部 value 被程序改写（模考切题、材料摘录、插入金句）后，textarea 的原生选区会随之重置，
+  // 而 caretIndex / selection / dragAnchorRef 仍停在旧位置。非输入法组合态下以 DOM 实际选区为准重新同步，
+  // 再按新 value 长度把三者裁剪到合法范围（字符下标 ∈ [0, value.length]）。
+  // 用户输入路径的状态已由 onChange 等处理器按 DOM 同步，这里读到相同值即不触发重渲染。
+  useLayoutEffect(() => {
+    if (composing || syncedValueRef.current === value) return
+    syncedValueRef.current = value
+    const el = textareaRef.current
+    const maxLen = value.length
+    const domStart = el?.selectionStart ?? maxLen
+    const domEnd = el?.selectionEnd ?? domStart
+    const next = clampShenlunSheetCaretState(maxLen, {
+      caretIndex: domEnd,
+      selection: { start: domStart, end: domEnd },
+      dragAnchor: dragAnchorRef.current
+    })
+    dragAnchorRef.current = next.dragAnchor
+    setCaretIndex((prev) => (prev === next.caretIndex ? prev : next.caretIndex))
+    setSelection((prev) =>
+      prev.start === next.selection.start && prev.end === next.selection.end ? prev : next.selection
+    )
+  }, [value, composing])
 
   useLayoutEffect(() => {
     const body = bodyRef.current

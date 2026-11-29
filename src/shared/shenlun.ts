@@ -892,7 +892,8 @@ export function buildShenlunSheetGrid(
       // 行首避头：自动换行后第 1 格，先将引出点号（：/，）挤入上一行末格，前引号落在本行第 1 格
       if (col === 0 && autoWrappedPrevRow && row > 0) {
         const prevCell = cellMap.get(`${row - 1}:${cols - 1}`)
-        if (prevCell && !prevCell.squeezedPunct) {
+        // 末格已是双标点合占（如 。”）时不再挤入第 3 个标点，走下方「无法挤压」的常规排布
+        if (prevCell && !prevCell.squeezedPunct && !prevCell.isPunctPair) {
           prevCell.squeezedPunct = token.first
           prevCell.charEndIndex = token.start + 1
           lineEndIndex.set(row - 1, token.start + 1)
@@ -963,7 +964,8 @@ export function buildShenlunSheetGrid(
     // 行首避头点：上一行写满自动换行且新行首为禁现标点（含合占标点如 。”）时，挤入上一行末格右下角
     if (token.allowSqueeze && col === 0 && autoWrappedPrevRow && row > 0) {
       const prevCell = cellMap.get(`${row - 1}:${cols - 1}`)
-      if (prevCell && !prevCell.squeezedPunct) {
+      // 末格已是双标点合占（如 。”）时不再挤入第 3 个标点，按「无法挤压」常规落格
+      if (prevCell && !prevCell.squeezedPunct && !prevCell.isPunctPair) {
         prevCell.squeezedPunct = token.text
         prevCell.charEndIndex = token.end
         lineEndIndex.set(row - 1, token.end)
@@ -975,7 +977,9 @@ export function buildShenlunSheetGrid(
             subOffset: 0.6 + ((idx - token.start) / span) * 0.35
           }
         }
-        autoWrappedPrevRow = false
+        // 挤入后新行仍是「刚自动换行、尚未落字」状态，故保持 autoWrappedPrevRow = true：
+        // 紧随其后的显式 \n 由 newline 分支按满行换行吞掉，不会多出一条 25 格的幽灵空行；
+        // 防止二次挤压已由上方 !prevCell.squeezedPunct 保证。
         continue
       }
     }
@@ -1059,5 +1063,41 @@ export function buildShenlunSheetGrid(
     filledCellCount,
     lastFilledCellNumber,
     charCoordMap
+  }
+}
+
+/** 申论方格答题卡的选区：以 value 的字符下标表示，start === end 表示无选区 */
+export interface ShenlunSheetSelection {
+  start: number
+  end: number
+}
+
+/** 答题卡中以 value 的字符下标表示的光标 / 选区 / 拖选锚点，合法范围为 [0, value.length] */
+export interface ShenlunSheetCaretState {
+  caretIndex: number
+  selection: ShenlunSheetSelection
+  /** 拖选与 Shift+单击的锚点字符下标 */
+  dragAnchor: number
+}
+
+/**
+ * 把以字符下标表示的光标状态裁剪到 [0, valueLength]：
+ * 外部 value 被程序改写（模考切题、材料摘录、插入金句）后，越界的光标 / 锚点收缩到边界，
+ * 选区只保留落在范围内的部分（起止倒置时交换，整体越界则折叠为空选区）。
+ */
+export function clampShenlunSheetCaretState(
+  valueLength: number,
+  state: ShenlunSheetCaretState
+): ShenlunSheetCaretState {
+  const max = Number.isFinite(valueLength) ? Math.max(0, Math.floor(valueLength)) : 0
+  // 与 buildShenlunSheetGrid 对光标下标的截断口径一致：NaN 落到末尾，±Infinity 收缩到最近边界
+  const clamp = (raw: number): number =>
+    Number.isNaN(raw) ? max : Math.min(Math.max(0, Math.trunc(raw)), max)
+  const start = clamp(state.selection.start)
+  const end = clamp(state.selection.end)
+  return {
+    caretIndex: clamp(state.caretIndex),
+    selection: { start: Math.min(start, end), end: Math.max(start, end) },
+    dragAnchor: clamp(state.dragAnchor)
   }
 }

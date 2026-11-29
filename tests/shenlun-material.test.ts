@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest'
 import {
   CJK_RADICAL_SUPPLEMENT_MAP,
   buildShenlunSheetGrid,
+  clampShenlunSheetCaretState,
   formatShenlunMaterialParagraphs,
   inspectShenlunMaterialQuality,
   normalizeShenlunText,
   recommendShenlunMaterialIndices,
   splitShenlunMaterialBlocks
 } from '../src/shared/shenlun'
+import { inspectShenlunAnswerMetrics, parseShenlunStemRubric } from '../src/shared/shenlun-rubric'
 import {
   analyzeShenlunBatch,
   runShenlunPreImportGate,
@@ -432,5 +434,160 @@ describe('shenlun normalization, quality inspection & cross-paper stitching', ()
     const parenThenOpen = buildShenlunSheetGrid('（注）“正文”', 200, 0)
     expect(parenThenOpen.rows[0]?.cells[2]?.char).toBe('）')
     expect(parenThenOpen.rows[0]?.cells[3]?.char).toBe('“')
+  })
+
+  it('buildShenlunSheetGrid swallows the explicit newline right after a line-start punctuation squeezed into the previous full row', () => {
+    const fullRow = '字'.repeat(25)
+    // 25 格满行 + 行首避头句号（挤入上一行末格）+ 显式换行：换行不应再另起一行，否则多出 25 格幽灵空行
+    const singleGrid = buildShenlunSheetGrid(`${fullRow}。\n下`, 200, 28)
+    expect(singleGrid.rows[0]?.cells[24]?.squeezedPunct).toBe('。')
+    expect(singleGrid.rows[1]?.cells[0]?.char).toBe('下')
+    expect(singleGrid.rows[1]?.cells[1]?.char).toBe('')
+    expect(singleGrid.filledCellCount).toBe(26)
+    expect(singleGrid.lastFilledCellNumber).toBe(26)
+    expect(singleGrid.caretRow).toBe(1)
+    expect(singleGrid.caretCol).toBe(1)
+
+    // 合占标点（。”）被挤入上一行末格后同理
+    const pairGrid = buildShenlunSheetGrid(`${fullRow}。”\n下`, 200, 29)
+    expect(pairGrid.rows[0]?.cells[24]?.squeezedPunct).toBe('。”')
+    expect(pairGrid.rows[0]?.cells[24]?.charEndIndex).toBe(27)
+    expect(pairGrid.rows[1]?.cells[0]?.char).toBe('下')
+    expect(pairGrid.rows[1]?.cells[1]?.char).toBe('')
+    expect(pairGrid.filledCellCount).toBe(26)
+    expect(pairGrid.lastFilledCellNumber).toBe(26)
+
+    // 挤入后连续两个换行仍只构成一条真正的段落空行
+    const blankLineGrid = buildShenlunSheetGrid(`${fullRow}。\n\n下`, 200, 29)
+    expect(blankLineGrid.rows[1]?.cells[0]?.char).toBe('')
+    expect(blankLineGrid.rows[2]?.cells[0]?.char).toBe('下')
+    expect(blankLineGrid.filledCellCount).toBe(26)
+    expect(blankLineGrid.lastFilledCellNumber).toBe(51)
+
+    // 评估入参 sheetCellCount 的口径与真实占格一致，不再虚增 25
+    const metrics = inspectShenlunAnswerMetrics(`${fullRow}。\n下`, parseShenlunStemRubric(''))
+    expect(metrics.sheetCellCount).toBe(26)
+    expect(metrics.sheetCellCount).toBe(singleGrid.lastFilledCellNumber)
+  })
+
+  it('buildShenlunSheetGrid never squeezes a third punctuation into a cell already holding a punctuation pair', () => {
+    const head = '字'.repeat(24)
+    // 合占格（。”）落在上一行末格时，行首避头标点不再挤入，而是按「无法挤压」分支落在下一行行首
+    const closingGrid = buildShenlunSheetGrid(`${head}。”）下`, 200, 0)
+    expect(closingGrid.rows[0]?.cells[24]?.char).toBe('。”')
+    expect(closingGrid.rows[0]?.cells[24]?.isPunctPair).toBe(true)
+    expect(closingGrid.rows[0]?.cells[24]?.squeezedPunct).toBeUndefined()
+    expect(closingGrid.rows[0]?.cells[24]?.charEndIndex).toBe(26)
+    expect(closingGrid.rows[1]?.cells[0]?.char).toBe('）')
+    expect(closingGrid.rows[1]?.cells[1]?.char).toBe('下')
+    expect(closingGrid.filledCellCount).toBe(27)
+    expect(closingGrid.lastFilledCellNumber).toBe(27)
+
+    // 引出点号 + 前引号（：“）同理：不再把冒号挤入合占格，整体合占落在下一行行首
+    const introGrid = buildShenlunSheetGrid(`${head}。”：“好`, 200, 0)
+    expect(introGrid.rows[0]?.cells[24]?.char).toBe('。”')
+    expect(introGrid.rows[0]?.cells[24]?.squeezedPunct).toBeUndefined()
+    expect(introGrid.rows[0]?.cells[24]?.charEndIndex).toBe(26)
+    expect(introGrid.rows[1]?.cells[0]?.char).toBe('：“')
+    expect(introGrid.rows[1]?.cells[0]?.isPunctPair).toBe(true)
+    expect(introGrid.rows[1]?.cells[1]?.char).toBe('好')
+    expect(introGrid.filledCellCount).toBe(27)
+    expect(introGrid.lastFilledCellNumber).toBe(27)
+
+    // 对照：上一行末格不是合占格时仍照常把引出点号挤入末格
+    const plainGrid = buildShenlunSheetGrid(`${'字'.repeat(25)}：“好`, 200, 0)
+    expect(plainGrid.rows[0]?.cells[24]?.squeezedPunct).toBe('：')
+    expect(plainGrid.rows[0]?.cells[24]?.isPunctPair).toBeUndefined()
+    expect(plainGrid.rows[1]?.cells[0]?.char).toBe('“')
+    expect(plainGrid.rows[1]?.cells[1]?.char).toBe('好')
+    expect(plainGrid.filledCellCount).toBe(27)
+  })
+
+  it('clampShenlunSheetCaretState clamps caret, selection and drag anchor into the new value range', () => {
+    // 全部越界：收缩到末尾，选区折叠为空，不再残留高亮
+    expect(
+      clampShenlunSheetCaretState(10, {
+        caretIndex: 30,
+        selection: { start: 20, end: 40 },
+        dragAnchor: 35
+      })
+    ).toEqual({ caretIndex: 10, selection: { start: 10, end: 10 }, dragAnchor: 10 })
+
+    // 选区部分越界：只保留落在范围内的部分，光标与锚点各自裁剪
+    expect(
+      clampShenlunSheetCaretState(10, {
+        caretIndex: 12,
+        selection: { start: 5, end: 40 },
+        dragAnchor: 8
+      })
+    ).toEqual({ caretIndex: 10, selection: { start: 5, end: 10 }, dragAnchor: 8 })
+
+    // 负数裁到 0；起止倒置时交换为 start <= end
+    expect(
+      clampShenlunSheetCaretState(10, {
+        caretIndex: -1,
+        selection: { start: 9, end: -4 },
+        dragAnchor: -2
+      })
+    ).toEqual({ caretIndex: 0, selection: { start: 0, end: 9 }, dragAnchor: 0 })
+
+    // 已合法：取值原样保留
+    const valid = { caretIndex: 4, selection: { start: 2, end: 7 }, dragAnchor: 2 }
+    expect(clampShenlunSheetCaretState(10, valid)).toEqual(valid)
+
+    // value 被清空：全部归零
+    expect(
+      clampShenlunSheetCaretState(0, {
+        caretIndex: 7,
+        selection: { start: 0, end: 7 },
+        dragAnchor: 7
+      })
+    ).toEqual({ caretIndex: 0, selection: { start: 0, end: 0 }, dragAnchor: 0 })
+
+    // 非整数向下取整；NaN 与 +Infinity 收缩到末尾，-Infinity 收缩到 0（不污染状态）
+    expect(
+      clampShenlunSheetCaretState(10, {
+        caretIndex: Number.NaN,
+        selection: { start: 3.9, end: 12.5 },
+        dragAnchor: Number.POSITIVE_INFINITY
+      })
+    ).toEqual({ caretIndex: 10, selection: { start: 3, end: 10 }, dragAnchor: 10 })
+    expect(
+      clampShenlunSheetCaretState(10, {
+        caretIndex: 2,
+        selection: { start: 2, end: 2 },
+        dragAnchor: Number.NEGATIVE_INFINITY
+      })
+    ).toEqual({ caretIndex: 2, selection: { start: 2, end: 2 }, dragAnchor: 0 })
+  })
+
+  it('clamped caret state lands on a rendered cell position of the rebuilt grid', () => {
+    // 外部 value 从 40 字被改写为 12 字后，仍指向旧位置的光标状态
+    const stale = { caretIndex: 40, selection: { start: 30, end: 40 }, dragAnchor: 30 }
+    const clamped = clampShenlunSheetCaretState(12, stale)
+    expect(clamped).toEqual({ caretIndex: 12, selection: { start: 12, end: 12 }, dragAnchor: 12 })
+
+    const grid = buildShenlunSheetGrid('字'.repeat(12), 200, clamped.caretIndex)
+    expect(grid.caretRow).toBe(0)
+    expect(grid.caretCol).toBe(12)
+
+    // 部分越界的选区只高亮新文本中真实存在的格子（12 字 -> 下标 0..11）
+    const partial = clampShenlunSheetCaretState(12, {
+      caretIndex: 18,
+      selection: { start: 8, end: 18 },
+      dragAnchor: 8
+    })
+    const partialGrid = buildShenlunSheetGrid('字'.repeat(12), 200, partial.caretIndex)
+    const selected = partialGrid.rows
+      .flatMap((row) => row.cells)
+      .filter(
+        (cell) =>
+          cell.charIndex !== null &&
+          cell.charEndIndex !== null &&
+          cell.charIndex < partial.selection.end &&
+          cell.charEndIndex > partial.selection.start
+      )
+      .map((cell) => cell.col)
+    expect(selected).toEqual([8, 9, 10, 11])
   })
 })

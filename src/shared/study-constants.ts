@@ -122,42 +122,51 @@ export const XINGCE_ORDER_PRESETS: readonly XingceOrderPreset[] = [
   }
 ]
 
-/** 将不同题库的模块及细分题型名称归并到行测五大核心模块 */
+/** 行测题库分类名的科目前缀（如「行测-资料分析」「行政职业能力测验 判断推理」）：归一前剥离，分隔符可有可无 */
+const XINGCE_CATEGORY_PREFIX_PATTERN =
+  /^(?:行政职业能力测验|行测|职测)[\s\-_/:\uFF0D\u2014\u2013\u00B7\uFF1A]*/
+
+/** 将不同题库的模块及细分题型名称归并到行测五大核心模块；
+ *  兼容「行测-」「行政职业能力测验-」「职测」等科目前缀，剥离后仍无法归类的分类原样返回 */
 export function normalizeXingceModule(category: string): string {
   const raw = String(category ?? '').trim()
   if (!raw) return '其他'
+  // 科目前缀剥离后为空（如仅写「行测」）时沿用原字符串，避免把未知分类归成空串
+  const name = raw.replace(XINGCE_CATEGORY_PREFIX_PATTERN, '') || raw
   if (
-    raw === '言语理解' ||
-    raw.startsWith('言语理解') ||
-    /^(?:逻辑填空|选词填空|片段阅读|语句表达|阅读理解|篇章阅读|主旨概括|意图判断|细节判断|语句排序|语句衔接)/.test(
-      raw
+    name === '言语理解' ||
+    name.startsWith('言语理解') ||
+    /^(?:逻辑填空|选词填空|片段阅读|语句表达|阅读理解|篇章阅读|主旨概括|意图判断|细节判断|语句排序|语句衔接|中心理解|下文推断)/.test(
+      name
     )
   ) {
     return '言语理解与表达'
   }
   if (
-    raw === '政治理论' ||
-    raw === '常识判断' ||
+    name === '政治理论' ||
+    name === '常识判断' ||
     /^(?:常识|政治常识|法律常识|经济常识|科技常识|人文常识|地理常识|历史常识|管理常识|公文常识|时事政治|马克思主义|习近平)/.test(
-      raw
+      name
     )
   ) {
     return '常识判断'
   }
-  if (raw === '数量关系' || raw.startsWith('数量关系') || /^(?:数学运算|数字推理)/.test(raw)) {
+  if (name === '数量关系' || name.startsWith('数量关系') || /^(?:数学运算|数字推理)/.test(name)) {
     return '数量关系'
   }
   if (
-    raw === '判断推理' ||
-    raw.startsWith('判断推理') ||
-    /^(?:图形推理|定义判断|类比推理|逻辑判断|削弱加强|翻译推理|真假推理|科学推理)/.test(raw)
+    name === '判断推理' ||
+    name.startsWith('判断推理') ||
+    /^(?:图形推理|定义判断|类比推理|逻辑判断|削弱加强|翻译推理|真假推理|科学推理|分析推理|一拖五)/.test(
+      name
+    )
   ) {
     return '判断推理'
   }
   if (
-    raw === '资料分析' ||
-    raw.startsWith('资料分析') ||
-    /^(?:文字资料|表格资料|图形资料|综合资料)/.test(raw)
+    name === '资料分析' ||
+    name.startsWith('资料分析') ||
+    /^(?:文字资料|表格资料|图形资料|综合资料)/.test(name)
   ) {
     return '资料分析'
   }
@@ -192,6 +201,102 @@ export function suggestedModuleSeconds(category: string, questionCount: number):
   const perQuestion =
     XINGCE_PACE_SECONDS_PER_QUESTION[category] ?? XINGCE_PACE_SECONDS_PER_QUESTION[normalized] ?? 55
   return Math.max(60, Math.round(perQuestion * questionCount))
+}
+
+// ---- 模考作答顺序预设与顺位计算的纯函数（供答题卡导航与模考作答页调用） ----
+
+/** 判断两份模块顺序是否等价（逐项比较，忽略数组引用差异） */
+export function isSameModuleOrder(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name, idx) => name === b[idx])
+}
+
+/** 点击预设后的新模块顺序：预设顺序在前，并保留当前顺序中不在预设内的尾随非标准模块（保持原有相对顺序），
+ *  避免试卷里的非标准模块因切换预设而被丢弃 */
+export function mergePresetModuleOrder(
+  presetOrder: readonly string[],
+  currentOrder: readonly string[]
+): string[] {
+  const merged: string[] = []
+  const seen = new Set<string>()
+  for (const name of [...presetOrder, ...currentOrder]) {
+    if (seen.has(name)) continue
+    seen.add(name)
+    merged.push(name)
+  }
+  return merged
+}
+
+/** 预设是否为当前生效顺序：按「当前试卷实际可见模块」投影比对，只比较预设内且本卷出现的模块。
+ *  visibleModules 须为当前试卷可见模块且按当前生效顺序排列；本卷缺少预设中的模块时不会永不高亮，
+ *  试卷含预设外的非标准模块时也不会因此误判 */
+export function isPresetModuleOrderActive(
+  presetOrder: readonly string[],
+  visibleModules: readonly string[]
+): boolean {
+  const visible = new Set(visibleModules)
+  const presetVisible = presetOrder.filter(
+    (name, idx) => visible.has(name) && presetOrder.indexOf(name) === idx
+  )
+  if (presetVisible.length === 0) return false
+  const tracked = new Set(presetVisible)
+  const current = visibleModules.filter((name) => tracked.has(name))
+  return (
+    current.length === presetVisible.length &&
+    current.every((name, idx) => presetVisible[idx] === name)
+  )
+}
+
+/** 切换作答顺序后的当前题定位（返回 null 表示保持当前题不动）：
+ *  - 尚未作答且顺序确实变化：跳到新顺序首模块第 1 题（取不到回退 0），避免停在原题号而整段跳过前面的题
+ *  - 已有作答或顺序未变化：不跳题 */
+export function resolveModuleOrderJumpIndex(
+  nextOrderedIndices: readonly number[],
+  options: { answeredCount: number; orderChanged: boolean }
+): number | null {
+  if (options.answeredCount > 0 || !options.orderChanged) return null
+  return nextOrderedIndices[0] ?? 0
+}
+
+/** 模考断点恢复时的当前题定位：按作答顺序全序列定位「首个未答题」，全部已答则落回首模块第 1 题 */
+export function resolveExamResumeIndex(
+  orderedIndices: readonly number[],
+  isAnswered: (questionIndex: number) => boolean
+): number {
+  return (
+    orderedIndices.find((questionIndex) => !isAnswered(questionIndex)) ?? orderedIndices[0] ?? 0
+  )
+}
+
+/** 作答顺序是否即卷面原序（逐位一致时顺位与卷面题号相同，界面保持原展示） */
+export function isPaperDefaultSequence(orderedIndices: readonly number[]): boolean {
+  return orderedIndices.every((questionIndex, position) => questionIndex === position)
+}
+
+export interface AnswerPosition {
+  /** 作答顺位：该题在作答顺序全序列中的位置（1 起） */
+  position: number
+  /** 总题数 */
+  total: number
+  /** 卷面原题号：在试卷 questions 中的原始下标 + 1 */
+  paperNumber: number
+}
+
+/** 计算当前题的作答顺位与卷面原题号；题目不在作答序列中时顺位回退为卷面题号 */
+export function resolveAnswerPosition(
+  orderedIndices: readonly number[],
+  questionIndex: number
+): AnswerPosition {
+  const orderPos = orderedIndices.indexOf(questionIndex)
+  return {
+    position: orderPos >= 0 ? orderPos + 1 : questionIndex + 1,
+    total: orderedIndices.length,
+    paperNumber: questionIndex + 1
+  }
+}
+
+/** 非默认作答顺序下的顺位文案：顺位 X / N（卷面第 Y 题） */
+export function formatAnswerPositionLabel(answerPosition: AnswerPosition): string {
+  return `顺位 ${answerPosition.position} / ${answerPosition.total}（卷面第 ${answerPosition.paperNumber} 题）`
 }
 
 export interface ExamPreset {

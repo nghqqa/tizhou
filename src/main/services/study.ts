@@ -302,6 +302,14 @@ function selectEvaluationMaterial(
   return `${selected.slice(0, maxCompactChars)}\n\n[注：原始给定资料过长已按精简模式截断，请仅依据上述已呈现材料要点评分]`
 }
 
+/**
+ * 仅去除首尾 ASCII 空白与换行，保留中文段首全角空格（\u3000\u3000）等版式字符：
+ * String.prototype.trim 会连全角空格一并吞掉，导致占格数比答题卡少 2、历史记录「载入修改」丢失空两格。
+ */
+function stripEdgeAsciiWhitespace(text: string): string {
+  return text.replace(/^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g, '')
+}
+
 function isNonRetryableAiError(message: string): boolean {
   return /API Key|无法解密|\b401\b|\b403\b|invalid_api_key|authentication|unauthorized|forbidden|insufficient_quota|quota|余额不足|私有或保留地址|私有网络|有效 URL|必须使用 HTTPS/i.test(
     message
@@ -570,8 +578,12 @@ export class StudyService {
     },
     options?: { onChunk?: (delta: string) => void; onReset?: () => void }
   ): Promise<ConstructedEvaluation> {
-    const content = input.content.trim()
-    if (content.length < 20) throw new Error('作答内容过短，至少输入 20 个字符后再评估')
+    // 评估入参、占格统计、落盘与喂给 AI 的作答文本统一使用同一份 content：保留段首全角空格，
+    // 与答题卡「占 N 格」口径一致；非空校验仍按去除全部空白后的长度判断
+    const content = stripEdgeAsciiWhitespace(input.content)
+    if (content.trim().length < 20) {
+      throw new Error('作答内容过短，至少输入 20 个字符后再评估')
+    }
     const prompt = this.database.getQuestion(input.promptId)
     const config = this.ai.getConfig()
     const stemText = prompt?.stem ?? input.title

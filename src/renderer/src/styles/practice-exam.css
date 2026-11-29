@@ -1260,9 +1260,13 @@ mark.tz-hl-red {
   font-size: 11px;
   cursor: pointer;
 }
-.module-nav-reset-btn:hover {
+.module-nav-reset-btn:hover:not(:disabled) {
   border-color: var(--tz-border-strong);
   color: var(--tz-ink);
+}
+.module-nav-reset-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 .module-nav-preset-row {
   display: flex;
@@ -1282,9 +1286,13 @@ mark.tz-hl-red {
     color 0.15s,
     background 0.15s;
 }
-.module-nav-preset-btn:hover {
+.module-nav-preset-btn:hover:not(:disabled) {
   border-color: var(--tz-border-strong);
   color: var(--tz-ink);
+}
+.module-nav-preset-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 .module-nav-preset-btn.is-active {
   border-color: var(--tz-vermillion-border);

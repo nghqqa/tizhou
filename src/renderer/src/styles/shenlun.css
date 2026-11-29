@@ -147,6 +147,12 @@
   aspect-ratio: 1 / 1;
   min-height: 20px;
   max-height: 28px;
+  /* 方格不得宽于所在网格轨道：min-height 会经 aspect-ratio 传递为 20px 最小宽度，窄栏下格子相互重叠、末格越出行尾 */
+  max-width: 100%;
+  /* 格内内容一律裁剪在格线内，不越界遮挡相邻主字；用 clip 而非 hidden，避免每个方格都变成滚动容器 */
+  overflow: clip;
+  /* 以方格自身内容宽作为容器查询单位（cqi）的基准，供下方窄格字号收缩使用 */
+  container-type: inline-size;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -187,8 +193,26 @@
   padding-left: 0.14em;
   white-space: nowrap;
 }
+/* ── 窄格收缩：双栏布局下方格内宽不足时，格内字号按格宽（cqi = 方格内容宽的 1%）等比缩小，宽格仍取原字号上限 ──
+   字号与字距写在字符 span 上：容器无法查询自身，且字距用 em 才能随缩小后的字号等比变化 */
+.shenlun-sheet-cell.is-compact-2 .shenlun-sheet-char {
+  font-size: min(11.5px, 68cqi);
+  letter-spacing: -0.04em;
+}
+.shenlun-sheet-cell.is-compact-3 .shenlun-sheet-char {
+  font-size: min(10px, 50cqi);
+  letter-spacing: -0.06em;
+}
+.shenlun-sheet-cell.is-punct-pair .shenlun-sheet-char {
+  font-size: min(12px, 68cqi);
+  letter-spacing: -0.18em;
+}
+.shenlun-sheet.is-official-doc .shenlun-sheet-cell.is-punct-pair .shenlun-sheet-char {
+  font-size: min(13.5px, 68cqi);
+}
 .shenlun-sheet-cell.is-squeezed .shenlun-sheet-char {
-  transform: translate(-1.5px, -1px);
+  /* 窄格内同步收小左上让位幅度，避免主字左缘被格线裁掉；内容宽 ≥ 25px 时仍为 -1.5px */
+  transform: translate(max(-1.5px, -6cqi), -1px);
 }
 .shenlun-sheet-squeeze {
   position: absolute;
@@ -200,8 +224,10 @@
   pointer-events: none;
 }
 .shenlun-sheet-squeeze.is-pair {
-  font-size: 8.5px;
+  font-size: min(8.5px, 46cqi);
   letter-spacing: -0.22em;
+  /* 末字负字距与引号出格会让墨迹超出自身盒子约 0.3em，补回等量右内边距使墨迹落在格线内侧 */
+  padding-right: 0.3em;
   white-space: nowrap;
 }
 .shenlun-sheet-cell.is-limit-boundary {

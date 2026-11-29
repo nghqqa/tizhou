@@ -15,6 +15,7 @@ import {
 } from '../src/main/services/study'
 import { DatabaseService } from '../src/main/services/database'
 import { VaultService } from '../src/main/services/vault'
+import { buildShenlunSheetGrid } from '../src/shared/shenlun'
 import type { Question } from '../src/shared/contracts'
 
 function question(
@@ -818,5 +819,94 @@ describe('判断推理「一拖五」防拆散、残题/污染组拦截与自定
       'da-2',
       'da-3'
     ])
+  })
+})
+
+describe('StudyService.evaluateConstructed（评估与落盘保留段首全角空格）', () => {
+  let directory: string
+  let database: DatabaseService
+  let study: StudyService
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'tizhou-study-evaluate-'))
+    database = new DatabaseService(
+      join(directory, 'workbench.sqlite'),
+      directory,
+      join(directory, 'backups')
+    )
+    new VaultService(database).ensureBuiltinVault()
+    // 未配置 API Key：evaluateConstructed 走本地规则评分，不依赖网络
+    study = new StudyService(database, {
+      getConfig: () => ({ provider: 'openai', hasApiKey: false })
+    } as never)
+  })
+
+  afterEach(() => {
+    database.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+
+  it('作答以全角空格空两格开头时，落盘 content 保留前导全角空格且 sheetCellCount 与答题卡占格一致', async () => {
+    const body =
+      '坚持以人民为中心的发展思想，持续保障和改善民生，让发展成果更多更公平地惠及全体人民，不断增强人民群众的获得感、幸福感、安全感。'
+    const content = `\u3000\u3000${body}`
+    const evaluation = await study.evaluateConstructed({
+      promptId: 'p-fullwidth-indent',
+      title: '申论归纳概括',
+      content
+    })
+
+    // 落盘内容原样保留段首空两格，历史记录「载入修改」不会丢失
+    const records = database.listConstructedAttempts({ promptId: 'p-fullwidth-indent' })
+    expect(records).toHaveLength(1)
+    expect(records[0]?.content.startsWith('\u3000\u3000')).toBe(true)
+    expect(records[0]?.content).toBe(content)
+
+    // 占格数 = 用原始 content 调方格排版函数的末格号（与前端答题卡「占 N 格」同口径）
+    const expectedCells = buildShenlunSheetGrid(content, null, content.length).lastFilledCellNumber
+    expect(evaluation.rubricMeta?.sheetCellCount).toBe(expectedCells)
+    // 修复前 .trim() 吞掉空两格后按正文排版，占格数与保留空两格时不同
+    const bodyCells = buildShenlunSheetGrid(body, null, body.length).lastFilledCellNumber
+    expect(bodyCells).not.toBe(expectedCells)
+
+    // 字数统计口径不变：全角空格不计入字数
+    expect(evaluation.rubricMeta?.wordCount).toBe(body.length)
+
+    // 不跨行的短正文：段首空两格实打实多占 2 格
+    const shortBody = '坚持人民至上，增进民生福祉，推动共同富裕。'
+    const shortEvaluation = await study.evaluateConstructed({
+      promptId: 'p-fullwidth-indent-short',
+      title: '申论归纳概括',
+      content: `\u3000\u3000${shortBody}`
+    })
+    expect(shortEvaluation.rubricMeta?.sheetCellCount).toBe(shortBody.length + 2)
+    expect(
+      database.listConstructedAttempts({ promptId: 'p-fullwidth-indent-short' })[0]?.content
+    ).toBe(`\u3000\u3000${shortBody}`)
+  })
+
+  it('仍会去除首尾 ASCII 空白与换行，并按去空白后的长度做非空校验', async () => {
+    const body =
+      '坚持以人民为中心的发展思想，持续保障和改善民生，让发展成果更多更公平地惠及全体人民，不断增强人民群众的获得感。'
+    const evaluation = await study.evaluateConstructed({
+      promptId: 'p-edge-ascii',
+      title: '申论归纳概括',
+      content: `\n  \t\u3000\u3000${body}  \n`
+    })
+    const records = database.listConstructedAttempts({ promptId: 'p-edge-ascii' })
+    expect(records[0]?.content).toBe(`\u3000\u3000${body}`)
+    expect(evaluation.rubricMeta?.sheetCellCount).toBe(
+      buildShenlunSheetGrid(`\u3000\u3000${body}`, null, body.length + 2).lastFilledCellNumber
+    )
+
+    // 全角空格不计入字数：空两格 + 不足 20 字的正文仍判为过短
+    await expect(
+      study.evaluateConstructed({
+        promptId: 'p-too-short',
+        title: '申论归纳概括',
+        content: '\u3000\u3000内容过短的作答'
+      })
+    ).rejects.toThrow('作答内容过短')
+    expect(database.listConstructedAttempts({ promptId: 'p-too-short' })).toHaveLength(0)
   })
 })

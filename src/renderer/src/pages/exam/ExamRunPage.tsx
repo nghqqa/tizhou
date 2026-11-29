@@ -16,7 +16,13 @@ import type { ExamSession, Question } from '@shared/contracts'
 import { formatShenlunMaterialParagraphs, splitShenlunMaterialBlocks } from '@shared/shenlun'
 import {
   XINGCE_MODULE_ORDER,
+  formatAnswerPositionLabel,
+  isPaperDefaultSequence,
+  isSameModuleOrder,
   normalizeXingceModule,
+  resolveAnswerPosition,
+  resolveExamResumeIndex,
+  resolveModuleOrderJumpIndex,
   suggestedModuleSeconds
 } from '@shared/study-constants'
 import { formatDate, invoke } from '../../api'
@@ -217,8 +223,20 @@ export function ExamRunPage(): React.JSX.Element {
         setQuestions(loadedQuestions)
         if (active.subject === 'xingce') {
           const orderedGroups = buildOrderedModuleIndices(loadedQuestions, moduleOrder)
-          if (orderedGroups.length > 1 && orderedGroups[0]?.indices[0] !== undefined) {
-            setIndex(orderedGroups[0].indices[0])
+          if (orderedGroups.length > 1) {
+            // 断点续答：按个人作答顺序定位到首个未答题，全部已答则落回首模块第 1 题
+            setIndex(
+              resolveExamResumeIndex(
+                orderedGroups.flatMap((group) => group.indices),
+                (questionIdx) => {
+                  const question = loadedQuestions[questionIdx]
+                  return Boolean(
+                    question &&
+                    (active.answers[question.id]?.answer ?? []).some((value) => value.trim())
+                  )
+                }
+              )
+            )
           }
         }
       })
@@ -301,6 +319,23 @@ export function ExamRunPage(): React.JSX.Element {
     currentOrderPos >= 0 && currentOrderPos + 1 < orderedIndices.length
       ? orderedIndices[currentOrderPos + 1]!
       : -1
+  // 非默认作答顺序下顺位与卷面题号不一致，需同时展示两者；默认顺序下保持原展示
+  const showAnswerPosition = hasMultipleModules && !isPaperDefaultSequence(orderedIndices)
+  const answerPositionLabel = showAnswerPosition
+    ? formatAnswerPositionLabel(resolveAnswerPosition(orderedIndices, index))
+    : ''
+
+  /** 切换作答顺序预设 / 重置默认序 / 上移下移的统一入口：
+   *  尚未作答且顺序确实变化时，当前题跳到新顺序首模块第 1 题，避免停在原题号而整段跳过前面的题；
+   *  已有作答时保持当前题不动 */
+  function handleModuleOrderChange(nextOrder: string[]): void {
+    const jumpTarget = resolveModuleOrderJumpIndex(
+      buildOrderedModuleIndices(questions, nextOrder).flatMap((group) => group.indices),
+      { answeredCount: answered, orderChanged: !isSameModuleOrder(moduleOrder, nextOrder) }
+    )
+    setModuleOrder(nextOrder)
+    if (jumpTarget !== null) setIndex(jumpTarget)
+  }
 
   function toggleUncertain(): void {
     if (!exam || !current) return
@@ -655,8 +690,17 @@ export function ExamRunPage(): React.JSX.Element {
               {Math.round(activeModuleSuggestedSeconds / 60)}分
             </span>
           )}
-          <span className="muted">
-            第 {index + 1} / {questions.length} 题 · 已答 {answered} 题
+          <span
+            className="muted"
+            title={
+              showAnswerPosition
+                ? '顺位为个人作答顺序中的位置，卷面第 N 题为试卷原始题号'
+                : undefined
+            }
+          >
+            {showAnswerPosition
+              ? `${answerPositionLabel} · 已答 ${answered} 题`
+              : `第 ${index + 1} / ${questions.length} 题 · 已答 ${answered} 题`}
           </span>
         </div>
         <div className="exam-sticky-right">
@@ -763,7 +807,9 @@ export function ExamRunPage(): React.JSX.Element {
         <Section className="question-card">
           <div className="progress-text">
             <span>
-              第 {index + 1} 题 / 共 {questions.length} 题
+              {showAnswerPosition
+                ? answerPositionLabel
+                : `第 ${index + 1} 题 / 共 ${questions.length} 题`}
             </span>
             <span>已答 {answered} 题</span>
           </div>
@@ -1011,8 +1057,8 @@ export function ExamRunPage(): React.JSX.Element {
             currentIndex={index}
             mode={hasMultipleModules ? 'grouped' : 'flat'}
             moduleOrder={moduleOrder}
-            onModuleOrderChange={setModuleOrder}
-            onResetModuleOrder={() => setModuleOrder([...XINGCE_MODULE_ORDER])}
+            onModuleOrderChange={handleModuleOrderChange}
+            onResetModuleOrder={() => handleModuleOrderChange([...XINGCE_MODULE_ORDER])}
             getStatus={(q) => ({
               answered: (exam.answers[q.id]?.answer ?? []).some((v) => v.trim().length > 0),
               uncertain: uncertainIds.includes(q.id),

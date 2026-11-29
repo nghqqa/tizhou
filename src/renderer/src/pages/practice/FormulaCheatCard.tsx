@@ -37,7 +37,12 @@ export function FormulaCheatCard({ category }: FormulaCheatCardProps): React.JSX
             role="tab"
             aria-selected={activeTab === mod.key}
             className={`formula-cheat-tab${activeTab === mod.key ? ' is-active' : ''}`}
-            onClick={() => setActiveTab(mod.key)}
+            onClick={(event) => {
+              setActiveTab(mod.key)
+              // 指针点击后释放焦点：焦点滞留在 Tab 按钮上会让刷题全局快捷键失效；
+              // 键盘触发（detail 为 0）时保留焦点，避免键盘用户丢失定位
+              if (event.detail > 0) event.currentTarget.blur()
+            }}
           >
             {mod.label}
           </button>

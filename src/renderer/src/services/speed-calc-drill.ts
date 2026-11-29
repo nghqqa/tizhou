@@ -45,6 +45,29 @@ function shuffleArray<T>(items: T[]): T[] {
   return out
 }
 
+/** 「低于正确值的干扰项个数」的取值：0 到 3 等概率，使正确答案的数值排位不再固定 */
+const LOWER_COUNT_CHOICES = [0, 1, 2, 3] as const
+
+/**
+ * 从「低于正确值」「高于正确值」两个候选池中取满 3 个干扰项（池内越靠前越优先取用）：
+ * 先剔除与正确值相同或互相重复的文本，再随机决定上下两侧各取几个；
+ * 某一侧候选不足时由另一侧补足，仍不足 3 个时交由 buildOptions 兜底填充。
+ */
+function pickDistractorsAround(
+  correctText: string,
+  lowerCandidates: ReadonlyArray<string>,
+  upperCandidates: ReadonlyArray<string>
+): string[] {
+  const dedupe = (candidates: ReadonlyArray<string>): string[] =>
+    candidates.filter((text, i) => text !== correctText && candidates.indexOf(text) === i)
+  const lower = dedupe(lowerCandidates)
+  const upper = dedupe(upperCandidates)
+  const lowerCount = pickRandom(LOWER_COUNT_CHOICES)
+  const takeUpper = Math.min(3 - Math.min(lowerCount, lower.length), upper.length)
+  const takeLower = Math.min(3 - takeUpper, lower.length)
+  return [...lower.slice(0, takeLower), ...upper.slice(0, takeUpper)]
+}
+
 function buildOptions(
   correctText: string,
   distractors: string[]
@@ -111,6 +134,18 @@ function makeFractionQuestion(index: number): SpeedCalcQuestion {
   }
 }
 
+/** 截位直除干扰项：以正确值为锚点按步长等距向两侧各外扩 4 档（不大于 1 的舍弃），再随机配比上下两侧 */
+function pickDivisionDistractors(rounded: number, step: number): string[] {
+  const lowerCandidates: string[] = []
+  const upperCandidates: string[] = []
+  for (let k = 1; k <= 4; k += 1) {
+    const lower = rounded - step * k
+    if (lower > 1) lowerCandidates.push(lower.toFixed(1))
+    upperCandidates.push((rounded + step * k).toFixed(1))
+  }
+  return pickDistractorsAround(rounded.toFixed(1), lowerCandidates, upperCandidates)
+}
+
 function makeDivisionQuestion(index: number): SpeedCalcQuestion {
   // 交替训练「选项首位不同（远距截 2 位）」与「首位同次位不同（近距截 3 位）」
   const tightOptions = index % 2 === 0
@@ -128,21 +163,12 @@ function makeDivisionQuestion(index: number): SpeedCalcQuestion {
   let explanation: string
   if (tightOptions) {
     const leadStep = Math.max(0.8, Math.round(rounded * 0.032 * 10) / 10)
-    const rawPool = [
-      rounded - leadStep,
-      rounded + leadStep,
-      rounded + leadStep * 2,
-      rounded + leadStep * 3
-    ].filter((val) => val > 1 && val.toFixed(1) !== correctText)
-    distractors = rawPool.slice(0, 3).map((val) => val.toFixed(1))
+    distractors = pickDivisionDistractors(rounded, leadStep)
     const trunc3 = Math.round(divisor / 10) * 10
     explanation = `观察选项首位接近、次位不同（选项差距较小），分母截 3 位按 \`${trunc3}\` 估算更稳妥：\`${dividend} ÷ ${divisor} ≈ ${exact.toFixed(2)}\`，最接近 **${correctText}**。`
   } else {
     const step = Math.max(10, Math.round(rounded * 0.28))
-    const rawPool = [rounded - step, rounded + step, rounded + step * 2, rounded + step * 3].filter(
-      (val) => val > 1 && val.toFixed(1) !== correctText
-    )
-    distractors = rawPool.slice(0, 3).map((val) => val.toFixed(1))
+    distractors = pickDivisionDistractors(rounded, step)
     const trunc2 = Math.round(divisor / 100) * 100
     explanation = `观察选项首位不同（差距较大），分母四舍五入截 2 位按 \`${trunc2}\` 估商即可：\`${dividend} ÷ ${divisor} ≈ ${exact.toFixed(1)}\`，最接近 **${correctText}**。`
   }
@@ -169,11 +195,26 @@ function makeGrowthQuestion(index: number): SpeedCalcQuestion {
     const current = (n - 1) * (20 + Math.floor(Math.random() * 60))
     const exact = current / (n - 1)
     const correctText = `${Math.round(exact)}`
-    const { options, answerKey } = buildOptions(correctText, [
-      `${Math.max(1, Math.round(current / (n + 1)))}`,
-      `${Math.max(1, Math.round(current / n))}`,
-      `${Math.max(1, Math.round(exact * 1.18))}`
-    ])
+    // 与增长分支对称随机化排位：下侧为误用「现期 ÷ n」「现期 ÷ (n + 1)」与偏小估算，上侧为误用「现期 ÷ (n - 2)」与偏大估算
+    const { options, answerKey } = buildOptions(
+      correctText,
+      pickDistractorsAround(
+        correctText,
+        [
+          `${Math.max(1, Math.round(current / (n + 1)))}`,
+          `${Math.max(1, Math.round(current / n))}`,
+          `${Math.max(1, Math.round(exact * 0.84))}`,
+          `${Math.max(1, Math.round(exact * 0.9))}`,
+          `${Math.max(1, Math.round(exact * 0.7))}`
+        ],
+        [
+          `${Math.max(1, Math.round(current / (n - 2)))}`,
+          `${Math.max(1, Math.round(exact * 1.18))}`,
+          `${Math.max(1, Math.round(exact * 1.3))}`,
+          `${Math.max(1, Math.round(exact * 1.5))}`
+        ]
+      )
+    )
     return {
       id: `sc-grow-${index}-${Date.now()}`,
       category: 'growth',
@@ -188,11 +229,28 @@ function makeGrowthQuestion(index: number): SpeedCalcQuestion {
   const current = (n + 1) * (18 + Math.floor(Math.random() * 65))
   const exact = current / (n + 1)
   const correctText = `${Math.round(exact)}`
-  const { options, answerKey } = buildOptions(correctText, [
-    `${Math.max(1, Math.round(current / n))}`,
-    `${Math.max(1, Math.round(current / (n + 2)))}`,
-    `${Math.max(1, Math.round(exact * 0.84))}`
-  ])
+  // 下侧：误用「现期 ÷ (n + 2)」与若干偏小估算；上侧：误用「现期 ÷ n」「现期 ÷ (n - 1)」与若干偏大估算。
+  // n = 4 ~ 6 时「现期 ÷ (n + 2)」与「×0.84」对部分现期值四舍五入后会相等，故每侧在公式型候选后
+  // 各备 3 个比例系数两两相隔足够远的通用候选，保证任何 (n, 现期) 下每侧都凑得出 3 个互不相同的干扰项
+  const { options, answerKey } = buildOptions(
+    correctText,
+    pickDistractorsAround(
+      correctText,
+      [
+        `${Math.max(1, Math.round(current / (n + 2)))}`,
+        `${Math.max(1, Math.round(exact * 0.84))}`,
+        `${Math.max(1, Math.round(exact * 0.9))}`,
+        `${Math.max(1, Math.round(exact * 0.7))}`
+      ],
+      [
+        `${Math.max(1, Math.round(current / n))}`,
+        `${Math.max(1, Math.round(current / (n - 1)))}`,
+        `${Math.max(1, Math.round(exact * 1.18))}`,
+        `${Math.max(1, Math.round(exact * 1.3))}`,
+        `${Math.max(1, Math.round(exact * 1.5))}`
+      ]
+    )
+  )
   return {
     id: `sc-grow-${index}-${Date.now()}`,
     category: 'growth',

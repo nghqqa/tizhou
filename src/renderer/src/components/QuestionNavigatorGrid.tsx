@@ -5,6 +5,8 @@ import type { Question } from '@shared/contracts'
 import {
   XINGCE_MODULE_ORDER,
   XINGCE_ORDER_PRESETS,
+  isPresetModuleOrderActive,
+  mergePresetModuleOrder,
   normalizeXingceModule,
   suggestedModuleSeconds
 } from '@shared/study-constants'
@@ -136,6 +138,11 @@ export function QuestionNavigatorGrid({
     onModuleOrderChange(baseOrder)
   }
 
+  // 当前生效的模块顺序与「本卷实际可见模块」（按生效顺序排列），供预设高亮与合并使用
+  const effectiveModuleOrder =
+    moduleOrder && moduleOrder.length > 0 ? moduleOrder : XINGCE_MODULE_ORDER
+  const visibleModules = groupedSections.map((section) => section.moduleName)
+
   return (
     <div className="module-nav-groups">
       {onModuleOrderChange && (
@@ -143,26 +150,30 @@ export function QuestionNavigatorGrid({
           <div className="module-nav-order-hint">
             <span>按个人习惯调整模块顺序</span>
             {onResetModuleOrder && (
-              <button type="button" className="module-nav-reset-btn" onClick={onResetModuleOrder}>
+              <button
+                type="button"
+                className="module-nav-reset-btn"
+                disabled={disabled}
+                onClick={onResetModuleOrder}
+              >
                 <ArrowsClockwiseIcon size={12} /> 默认序
               </button>
             )}
           </div>
           <div className="module-nav-preset-row" role="group" aria-label="推荐作答顺序预设">
             {XINGCE_ORDER_PRESETS.map((preset) => {
-              const currentTop = (
-                moduleOrder && moduleOrder.length > 0 ? moduleOrder : XINGCE_MODULE_ORDER
-              ).slice(0, preset.order.length)
-              const active =
-                currentTop.length === preset.order.length &&
-                preset.order.every((name, idx) => currentTop[idx] === name)
+              // 按本卷实际可见模块投影比对，试卷缺模块或含非标准模块时也能正确高亮
+              const active = isPresetModuleOrderActive(preset.order, visibleModules)
               return (
                 <button
                   key={preset.id}
                   type="button"
                   title={preset.description}
                   className={`module-nav-preset-btn${active ? ' is-active' : ''}`}
-                  onClick={() => onModuleOrderChange([...preset.order])}
+                  disabled={disabled}
+                  onClick={() =>
+                    onModuleOrderChange(mergePresetModuleOrder(preset.order, effectiveModuleOrder))
+                  }
                 >
                   {preset.label}
                 </button>
@@ -208,7 +219,7 @@ export function QuestionNavigatorGrid({
                       type="button"
                       className="module-move-btn"
                       aria-label={`上移 ${section.moduleName}`}
-                      disabled={sectionIdx === 0}
+                      disabled={disabled || sectionIdx === 0}
                       onClick={() => moveModule(sectionIdx, -1)}
                     >
                       <ArrowUpIcon size={11} />
@@ -217,7 +228,7 @@ export function QuestionNavigatorGrid({
                       type="button"
                       className="module-move-btn"
                       aria-label={`下移 ${section.moduleName}`}
-                      disabled={sectionIdx === groupedSections.length - 1}
+                      disabled={disabled || sectionIdx === groupedSections.length - 1}
                       onClick={() => moveModule(sectionIdx, 1)}
                     >
                       <ArrowDownIcon size={11} />
