@@ -15,7 +15,8 @@ export const STRUCTURED_PACKAGE = 'rapid-doc==0.9.10'
 
 // OCR worker 预处理/过滤策略版本：修改渲染 DPI、去水印预处理或页眉剔除策略时递增，
 // 让旧转换缓存自然失效，避免已导过的 PDF 重导时命中旧结果
-export const OCR_WORKER_POLICY_VERSION = 'p6'
+// p7：页图渲染尺寸上限、页眉小图剔除的路径边界、文字层快路径门槛与行内选项拆分规则变更
+export const OCR_WORKER_POLICY_VERSION = 'p7'
 
 // 文字通道切出的可用题少于此数时，"题号+图片页充足"的文件才按纯图推题本走保留通道；
 // 行测整卷有大量图表页但文字题健康，不能因此整文件放弃结构化

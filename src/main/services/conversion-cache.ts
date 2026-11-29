@@ -23,7 +23,8 @@ import type {
 export interface CachedConversion {
   markdownPath: string
   ocrQuality?: OcrQualityReport
-  /** 结构解析结果的图片归档目录（缓存内）；命中时由调用方复制回任务 raw/images */
+  /** 转换结果的归档目录（缓存内）：含图片与 _pages.json / _regions.json 等 sidecar；
+   *  逐页 OCR 的归档可能只有页清单。命中时由调用方复制回任务内该源文件自己的 raw/<sourceId>/images */
   imagesDir?: string
 }
 
@@ -175,6 +176,11 @@ export class ConversionCache {
           }
           return undefined
         }
+        return { markdownPath, ocrQuality: meta.ocrQuality, imagesDir: imagesArchive }
+      }
+      // 逐页 OCR 的归档目录里只有 _pages.json 页清单（没有图片）：命中时同样带回，
+      // 否则任务目录 raw/images 缺页清单，「行 → 页」映射与来源页证据随缓存命中而丢失
+      if (converter.startsWith('ocr@') && existsSync(imagesArchive)) {
         return { markdownPath, ocrQuality: meta.ocrQuality, imagesDir: imagesArchive }
       }
       return { markdownPath, ocrQuality: meta.ocrQuality }

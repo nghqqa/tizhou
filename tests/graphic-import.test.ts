@@ -1,7 +1,9 @@
 // 图形推理图片优先通道：版面聚类 + 选项绑定 + 置信度 + 门禁
+import matter from 'gray-matter'
 import { describe, expect, it } from 'vitest'
 import {
   bindGraphicOptionsByGeometry,
+  buildGraphicPreservation,
   extractGraphicQuestions,
   isGraphicCandidate,
   mergeGraphicQuestions
@@ -127,6 +129,67 @@ describe('extractGraphicQuestions', () => {
     const result = extractGraphicQuestions({ pages: 10, regions })
     expect(result.stemImageGroups).toBe(2)
     expect(result.unboundImages).toBe(1)
+  })
+
+  it('【例题N】形态：题号后的题干文字保留，不再被正则分组丢弃', () => {
+    const regions: RegionBlock[] = [
+      text(
+        0,
+        137,
+        '【例题12】从所给的四个选项中，选择最合适的一个填入问号处，使之呈现一定的规律性：'
+      ),
+      image(0, 20, 300, 200, 200, 'images/a.png'),
+      image(0, 260, 300, 200, 200, 'images/b.png'),
+      image(0, 500, 300, 200, 200, 'images/c.png'),
+      image(0, 740, 300, 200, 200, 'images/d.png')
+    ]
+    const result = extractGraphicQuestions({ pages: 1, regions })
+    expect(result.questions).toHaveLength(1)
+    expect(result.questions[0]!.stem).toBe(
+      '从所给的四个选项中，选择最合适的一个填入问号处，使之呈现一定的规律性：'
+    )
+  })
+
+  it('【例题N】带标题前缀与页面正文时：题干 = 题号后文字 + 非噪声正文；N. 形态不受影响', () => {
+    const example: RegionBlock[] = [
+      text(0, 137, '# 【例题 5】从所给图形中选出最合适的一项：'),
+      text(0, 200, '观察图形的封闭区域数量变化。'),
+      image(0, 180, 220, 810, 700, 'images/whole.png')
+    ]
+    const exampleResult = extractGraphicQuestions({ pages: 1, regions: example })
+    expect(exampleResult.questions[0]!.stem.split('\n')).toEqual([
+      '从所给图形中选出最合适的一项：',
+      '观察图形的封闭区域数量变化。',
+      '![](images/whole.png)'
+    ])
+    const numbered: RegionBlock[] = [
+      text(0, 137, STEMS[0]!),
+      image(0, 180, 220, 810, 700, 'images/whole.png')
+    ]
+    const numberedResult = extractGraphicQuestions({ pages: 1, regions: numbered })
+    expect(numberedResult.questions[0]!.stem.split('\n')).toEqual([
+      '（25国考）从所给的四个选项中，选择最合适的一个填入问号处，使之呈现一定的规律性：',
+      '![](images/whole.png)'
+    ])
+  })
+})
+
+describe('buildGraphicPreservation', () => {
+  it('保留页产物的 frontmatter 带 id（与产物 id 一致），供审核页编辑与 VLM 精校确认身份', () => {
+    const regions: RegionBlock[] = [
+      text(0, 137, STEMS[0]!),
+      image(0, 180, 220, 810, 700, 'images/whole.png')
+    ]
+    const [page] = buildGraphicPreservation({ pages: 1, regions }, '图推700题.pdf')
+    expect(page).toBeDefined()
+    expect(page!.markdown.startsWith('---\n')).toBe(true)
+    const parsed = matter(page!.markdown)
+    expect(parsed.data.id).toBe(page!.id)
+    expect(parsed.data.id).toMatch(/^kb-p[0-9a-f]{19}$/)
+    expect(parsed.data.kind).toBe('document')
+    // 同一来源同一页的 id 稳定：重试不产生第二份保留页产物
+    const [again] = buildGraphicPreservation({ pages: 1, regions }, '图推700题.pdf')
+    expect(again!.id).toBe(page!.id)
   })
 })
 
@@ -670,5 +733,168 @@ describe('bindGraphicOptionsByGeometry（混合卷图推小题几何绑定）', 
     expect(list[1]!.stem).toContain('images/g1.png')
     expect(list[1]!.stem).toContain('images/g2.png')
     expect(list[1]!.stem).not.toContain('lecture-after.png')
+  })
+
+  it('题干里的选项标签残片按原判定剔除，长标签串不再回溯爆炸（ReDoS）', () => {
+    // 回溯爆炸诱饵：原写法对 "A.B" 重复串的内层可选项与外层循环可多重切分，40 组即分钟级
+    const bomb = `${'A.B'.repeat(40)}X`
+    const debris = [
+      'A',
+      'D',
+      'B.B',
+      'A.A B.B C.C D.D',
+      'ABCD',
+      'A.B.C.D',
+      'A.',
+      'AB.',
+      'Ａ.Ｂ Ｃ.Ｄ',
+      'A.BC.D'
+    ]
+    const kept = [
+      '从所给的四个选项中，选择最合适的一个填入问号处：',
+      'A. 正经选项文字',
+      'ABE',
+      'A..B',
+      'A-B',
+      '1.2',
+      '答案：A',
+      'A、B两项正确',
+      // 含 A-D 以外字母的标签串不是残片
+      'A.BC.DE',
+      bomb
+    ]
+    const list: ParsedQuestion[] = [
+      {
+        set: 1,
+        num: 1,
+        stem: [kept[0]!, ...debris, ...kept.slice(1)].join('\n'),
+        options: [
+          { key: 'A', text: 'A' },
+          { key: 'B', text: 'B' }
+        ]
+      }
+    ]
+    const regions: RegionBlock[] = [
+      text(0, 100, '1.从所给的四个选项中'),
+      image(0, 100, 200, 150, 150, 'images/fig.png')
+    ]
+    const started = Date.now()
+    const summary = bindGraphicOptionsByGeometry(list, { pages: 1, regions })
+    expect(Date.now() - started).toBeLessThan(5_000)
+    // 标签残片全部剔除；含其它字符的行（含超长标签串）按原判定保留
+    expect(list[0]!.stem.split('\n')).toEqual([...kept, '![](images/fig.png)'])
+    expect(summary.partial).toBe(1)
+  })
+
+  // 一页一套的图推题页：题 1 图推（题干 5 图 + 2×2 选项网格 + A-D 标签），其后是文字题题号
+  function graphicPage(page: number, prefix: string, textQuestionStems: string[]): RegionBlock[] {
+    return [
+      text(page, 100, '1.从所给的四个选项中，选择最合适的一个填入问号处，使之呈现一定的规律性：'),
+      ...[0, 1, 2, 3, 4].map((i) =>
+        image(page, 60 + i * 150, 170, 120, 100, `images/${prefix}stem-${i}.png`)
+      ),
+      image(page, 100, 300, 150, 150, `images/${prefix}opt-a.png`),
+      image(page, 400, 300, 150, 150, `images/${prefix}opt-b.png`),
+      image(page, 100, 520, 150, 150, `images/${prefix}opt-c.png`),
+      image(page, 400, 520, 150, 150, `images/${prefix}opt-d.png`),
+      { type: 'text', page, bbox: [165, 460, 185, 480], imgPath: '', text: 'A' },
+      { type: 'text', page, bbox: [465, 460, 485, 480], imgPath: '', text: 'B' },
+      { type: 'text', page, bbox: [165, 680, 185, 700], imgPath: '', text: 'C' },
+      { type: 'text', page, bbox: [465, 680, 485, 700], imgPath: '', text: 'D' },
+      ...textQuestionStems.map((stem, index) =>
+        text(page, 780 + index * 50, `${index + 2}.${stem}`)
+      )
+    ]
+  }
+
+  const NOTICE_PAGE: RegionBlock[] = [
+    text(0, 100, '1.考试时限为120分钟，满分100分。'),
+    text(0, 300, '2.请仔细阅读题目，在答题卡上作答。'),
+    text(0, 500, '3.考试结束后，请将试卷和答题卡一并交回。')
+  ]
+
+  function graphicList(sets: number[], questionCount: number): ParsedQuestion[] {
+    return sets.flatMap((set) =>
+      Array.from({ length: questionCount }, (_, index) => ({
+        set,
+        num: index + 1,
+        stem:
+          index === 0
+            ? '从所给的四个选项中，选择最合适的一个填入问号处，使之呈现一定的规律性：'
+            : `文字题题干${index + 1}`,
+        options:
+          index === 0
+            ? [
+                { key: 'A', text: 'A' },
+                { key: 'B', text: 'B' }
+              ]
+            : [{ key: 'A', text: '文字选项' }]
+      }))
+    )
+  }
+
+  it('封面 / 答题须知的「1., 2.」编号不再把后续图推题的锚点锁死', () => {
+    const regions: RegionBlock[] = [
+      ...NOTICE_PAGE,
+      ...graphicPage(1, '', ['下列关于货币的说法正确的是：', '文字题题干3', '文字题题干4'])
+    ]
+    const list = graphicList([1], 4)
+    const summary = bindGraphicOptionsByGeometry(list, { pages: 2, regions })
+    // 修复前：第一套被对齐到须知伪卷段，题 1 落在须知「1.」上、跨度内无图片 → skipped
+    expect(summary.skipped).toBe(0)
+    expect(summary.bound).toBe(1)
+    expect(list[0]!.options.map((option) => option.image)).toEqual([
+      'images/opt-a.png',
+      'images/opt-b.png',
+      'images/opt-c.png',
+      'images/opt-d.png'
+    ])
+    expect(list[0]!.stem.match(/images\/stem-\d\.png/g)).toHaveLength(5)
+    expect(summary.notes.get('1-1')?.[0]).toContain('几何匹配')
+  })
+
+  it('须知伪卷段之后的两套题各自对齐本套卷段（第二套不再被挤到第一套的版面上）', () => {
+    const regions: RegionBlock[] = [
+      ...NOTICE_PAGE,
+      ...graphicPage(1, 's1-', ['文字题题干2', '文字题题干3', '文字题题干4']),
+      ...graphicPage(2, 's2-', ['文字题题干2', '文字题题干3', '文字题题干4'])
+    ]
+    const list = graphicList([1, 2], 4)
+    const summary = bindGraphicOptionsByGeometry(list, { pages: 3, regions })
+    expect(summary.bound).toBe(2)
+    expect(summary.skipped).toBe(0)
+    expect(list[0]!.options.map((option) => option.image)).toEqual([
+      'images/s1-opt-a.png',
+      'images/s1-opt-b.png',
+      'images/s1-opt-c.png',
+      'images/s1-opt-d.png'
+    ])
+    expect(list[4]!.options.map((option) => option.image)).toEqual([
+      'images/s2-opt-a.png',
+      'images/s2-opt-b.png',
+      'images/s2-opt-c.png',
+      'images/s2-opt-d.png'
+    ])
+    expect(list[0]!.stem).not.toContain('s2-')
+    expect(list[4]!.stem).not.toContain('s1-')
+  })
+
+  it('多出的尾段（书尾编号）不是伪卷段：首段覆盖不弱于下一段时保持原对齐', () => {
+    const regions: RegionBlock[] = [
+      ...graphicPage(0, '', ['文字题题干2', '文字题题干3']),
+      // 书尾附录的编号在正文之后形成额外卷段
+      text(1, 100, '1.参考答案速查'),
+      text(1, 300, '2.备注说明')
+    ]
+    const list = graphicList([1], 3)
+    const summary = bindGraphicOptionsByGeometry(list, { pages: 2, regions })
+    expect(summary.bound).toBe(1)
+    expect(summary.skipped).toBe(0)
+    expect(list[0]!.options.map((option) => option.image)).toEqual([
+      'images/opt-a.png',
+      'images/opt-b.png',
+      'images/opt-c.png',
+      'images/opt-d.png'
+    ])
   })
 })

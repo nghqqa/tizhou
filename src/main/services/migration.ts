@@ -52,6 +52,224 @@ export function validateVaultName(rawName: unknown): string {
   return name
 }
 
+/** 被迁移知识库的题目引用重映射规则：题号 id 前缀与题库根目录路径 */
+interface QuestionRefContext {
+  /** 旧题库 id 候选（路径哈希与登记表里的实际 id），均已排除与新 id 相同者 */
+  readonly oldIds: readonly string[]
+  readonly newId: string
+  /**
+   * 与 questions / documents 表同一条规则：位于旧题库根目录下的路径改写为新题库下的同一相对位置；
+   * 不在旧根目录下返回 undefined（保持原值）
+   */
+  readonly rewriteFilePath: (rawPath: string) => string | undefined
+}
+
+type JsonObject = Record<string, unknown>
+
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 迁移包数据库按不可信输入处理：不是合法 JSON 文本时返回 undefined，调用方保持原值 */
+function parseJsonColumn(value: unknown): unknown {
+  if (typeof value !== 'string') return undefined
+  try {
+    return JSON.parse(value) as unknown
+  } catch {
+    return undefined
+  }
+}
+
+/** 题目与文档 id 形如 `<vaultId>:<suffix>`：仅当以旧题库 id 前缀开头才改写，返回 undefined 表示不属于被迁移题库 */
+function remapQuestionId(value: unknown, context: QuestionRefContext): string | undefined {
+  if (typeof value !== 'string') return undefined
+  for (const oldId of context.oldIds) {
+    const oldPrefix = `${oldId}:`
+    if (value.startsWith(oldPrefix)) return `${context.newId}:${value.slice(oldPrefix.length)}`
+  }
+  return undefined
+}
+
+/** 以题目 id 为元素的数组：question_ids_json / uncertain_ids_json / questionIds / uncertainIds */
+function remapQuestionIdList(parsed: unknown, context: QuestionRefContext): unknown[] | undefined {
+  if (!Array.isArray(parsed)) return undefined
+  let changed = false
+  const result = parsed.map((item) => {
+    const next = remapQuestionId(item, context)
+    if (next === undefined) return item
+    changed = true
+    return next
+  })
+  return changed ? result : undefined
+}
+
+/**
+ * 键为题目 id 的映射：question_snapshots_json / questionSnapshots / answers_json。
+ * 键按旧前缀改写并保持原有顺序；值交给 remapValue 处理（返回 undefined 表示保持原值）。
+ */
+function remapQuestionIdMap(
+  parsed: unknown,
+  context: QuestionRefContext,
+  remapValue: (value: unknown, keyRemapped: boolean) => unknown
+): JsonObject | undefined {
+  if (!isJsonObject(parsed)) return undefined
+  let changed = false
+  const entries = Object.entries(parsed).map(([key, value]): [string, unknown] => {
+    const nextKey = remapQuestionId(key, context)
+    const nextValue = remapValue(value, nextKey !== undefined)
+    if (nextKey !== undefined || nextValue !== undefined) changed = true
+    return [nextKey ?? key, nextValue ?? value]
+  })
+  return changed ? Object.fromEntries(entries) : undefined
+}
+
+/**
+ * 单个题目快照（Question 形状）。keyRemapped 表示快照所在映射的键已按旧前缀改写。
+ * 只有键、id 或 vaultId 命中旧题库，才能确认快照属于被迁移题库，这时才改写 filePath；返回 undefined 表示无需改动。
+ */
+function remapQuestionSnapshot(
+  snapshot: JsonObject,
+  keyRemapped: boolean,
+  context: QuestionRefContext
+): JsonObject | undefined {
+  const nextId = remapQuestionId(snapshot.id, context)
+  const nextVaultId =
+    typeof snapshot.vaultId === 'string' && context.oldIds.includes(snapshot.vaultId)
+      ? context.newId
+      : undefined
+  if (!keyRemapped && nextId === undefined && nextVaultId === undefined) return undefined
+  const next: JsonObject = { ...snapshot }
+  if (nextId !== undefined) next.id = nextId
+  if (nextVaultId !== undefined) next.vaultId = nextVaultId
+  if (typeof next.filePath === 'string') {
+    const filePath = context.rewriteFilePath(next.filePath)
+    if (filePath !== undefined) next.filePath = filePath
+  }
+  return next
+}
+
+const remapSnapshotMap = (parsed: unknown, context: QuestionRefContext): JsonObject | undefined =>
+  remapQuestionIdMap(parsed, context, (value, keyRemapped) =>
+    isJsonObject(value) ? remapQuestionSnapshot(value, keyRemapped, context) : undefined
+  )
+
+/** answers_json 的单条作答（ExamAnswer 形状）：只有 questionId 是题目引用 */
+const remapAnswerMap = (parsed: unknown, context: QuestionRefContext): JsonObject | undefined =>
+  remapQuestionIdMap(parsed, context, (value) => {
+    if (!isJsonObject(value)) return undefined
+    const nextQuestionId = remapQuestionId(value.questionId, context)
+    return nextQuestionId === undefined ? undefined : { ...value, questionId: nextQuestionId }
+  })
+
+/** learning_sessions.metadata_json（PracticeSession 形状）：只改三个题目引用键，会话自身的 id 等字段不动 */
+const remapSessionMetadata = (
+  parsed: unknown,
+  context: QuestionRefContext
+): JsonObject | undefined => {
+  if (!isJsonObject(parsed)) return undefined
+  const questionIds = remapQuestionIdList(parsed.questionIds, context)
+  const questionSnapshots = remapSnapshotMap(parsed.questionSnapshots, context)
+  const uncertainIds = remapQuestionIdList(parsed.uncertainIds, context)
+  if (questionIds === undefined && questionSnapshots === undefined && uncertainIds === undefined)
+    return undefined
+  return {
+    ...parsed,
+    ...(questionIds === undefined ? {} : { questionIds }),
+    ...(questionSnapshots === undefined ? {} : { questionSnapshots }),
+    ...(uncertainIds === undefined ? {} : { uncertainIds })
+  }
+}
+
+/** attempts.question_snapshot_json：单个题目快照对象 */
+const remapAttemptSnapshot = (
+  parsed: unknown,
+  context: QuestionRefContext
+): JsonObject | undefined =>
+  isJsonObject(parsed) ? remapQuestionSnapshot(parsed, false, context) : undefined
+
+/** 以 JSON 内嵌方式保存题目引用的列 → 该列的改写函数（入参为已解析的 JSON，返回 undefined 表示保持原值） */
+const EMBEDDED_QUESTION_REF_COLUMNS: ReadonlyArray<{
+  readonly table: string
+  readonly columns: ReadonlyArray<{
+    readonly name: string
+    readonly remap: (parsed: unknown, context: QuestionRefContext) => unknown
+  }>
+}> = [
+  {
+    table: 'exam_sessions',
+    columns: [
+      { name: 'question_ids_json', remap: remapQuestionIdList },
+      { name: 'question_snapshots_json', remap: remapSnapshotMap },
+      { name: 'answers_json', remap: remapAnswerMap },
+      { name: 'uncertain_ids_json', remap: remapQuestionIdList }
+    ]
+  },
+  { table: 'learning_sessions', columns: [{ name: 'metadata_json', remap: remapSessionMetadata }] },
+  {
+    table: 'attempts',
+    columns: [{ name: 'question_snapshot_json', remap: remapAttemptSnapshot }]
+  }
+]
+
+/** JSON 列按 rowid 分批读取的行数：模考与训练会话的快照体积大，不整表载入内存（导出仅供测试构造多批数据） */
+export const EMBEDDED_REF_BATCH_ROWS = 200
+
+/**
+ * 重映射以 JSON 内嵌方式保存的题目引用（模考、训练会话、作答快照），与列重映射同事务、同新旧 id 映射。
+ * 每列独立处理：解析失败、形状不符或未命中旧题库前缀的列保持原值，只有确实改写过的列才回写；
+ * 表或列不存在（旧版本迁移包）时跳过。
+ */
+function remapEmbeddedQuestionReferences(
+  db: DatabaseSync,
+  columnsOf: (table: string) => Set<string>,
+  contexts: ReadonlyArray<QuestionRefContext>
+): void {
+  if (contexts.length === 0) return
+  const oldIdCandidates = contexts.flatMap(({ oldIds }) => oldIds)
+  for (const { table, columns } of EMBEDDED_QUESTION_REF_COLUMNS) {
+    const present = columns.filter(({ name }) => columnsOf(table).has(name))
+    if (present.length === 0) continue
+    const columnList = present.map(({ name }) => name).join(', ')
+    const select = db.prepare(
+      `SELECT rowid AS __rowid, ${columnList} FROM ${table}` +
+        ` WHERE rowid > ? ORDER BY rowid LIMIT ${EMBEDDED_REF_BATCH_ROWS}`
+    )
+    // 只回写被改写的列，未改写的列（含 NULL 等非文本值）不重新写入
+    const updates = new Map(
+      present.map(({ name }) => [
+        name,
+        db.prepare(`UPDATE ${table} SET ${name} = ? WHERE rowid = ?`)
+      ])
+    )
+    let lastRowId = 0
+    let rows: Array<{ __rowid: number | bigint } & Record<string, unknown>>
+    do {
+      rows = select.all(lastRowId) as typeof rows
+      for (const row of rows) {
+        lastRowId = Number(row.__rowid)
+        const rewritten = new Map<string, string>()
+        for (const { name, remap } of present) {
+          const original = row[name]
+          // 快速跳过完全不含旧题库 id 的列，免去 JSON 解析
+          if (typeof original !== 'string') continue
+          if (!oldIdCandidates.some((oldId) => original.includes(oldId))) continue
+          let parsed = parseJsonColumn(original)
+          if (parsed === undefined) continue
+          let changed = false
+          for (const context of contexts) {
+            const next = remap(parsed, context)
+            if (next === undefined) continue
+            parsed = next
+            changed = true
+          }
+          if (changed) rewritten.set(name, JSON.stringify(parsed))
+        }
+        for (const [name, text] of rewritten) updates.get(name)?.run(text, lastRowId)
+      }
+    } while (rows.length === EMBEDDED_REF_BATCH_ROWS)
+  }
+}
+
 export class MigrationService {
   constructor(
     private readonly database: DatabaseService,
@@ -168,6 +386,8 @@ export class MigrationService {
 
       db.exec('PRAGMA foreign_keys = OFF')
       db.exec('BEGIN')
+      // 各被迁移知识库的题目引用重映射规则，库表重映射后在同一事务内套用到 JSON 内嵌引用
+      const questionRefContexts: QuestionRefContext[] = []
       try {
         for (const vault of manifest.vaults) {
           const newPath = join(vaultRoot, vault.name)
@@ -218,6 +438,20 @@ export class MigrationService {
 
           const oldBase = vault.path.replace(/[/\\]+$/, '')
           const oldBaseLower = oldBase.toLowerCase()
+          // 题库根目录下的绝对路径改写为新题库下的同一相对位置（大小写与分隔符不敏感）；
+          // 不在旧根目录下返回 undefined（保持原值）。questions / documents 表与 JSON 内嵌快照共用这条规则
+          const rewriteFilePath = (rawPath: string): string | undefined => {
+            const fpLower = rawPath.toLowerCase()
+            if (
+              fpLower === oldBaseLower ||
+              fpLower.startsWith(`${oldBaseLower}/`) ||
+              fpLower.startsWith(`${oldBaseLower}\\`)
+            ) {
+              const suffix = rawPath.slice(oldBase.length).replace(/^[/\\]+/, '')
+              return suffix ? join(newPath, suffix) : newPath
+            }
+            return undefined
+          }
           for (const table of ['questions', 'documents'] as const) {
             if (!columnsOf(table).has('file_path')) continue
             const rows = db
@@ -227,19 +461,16 @@ export class MigrationService {
               .all(newId) as Array<{ id: string; file_path: string }>
             const updateFilePath = db.prepare(`UPDATE ${table} SET file_path = ? WHERE id = ?`)
             for (const row of rows) {
-              const fp = String(row.file_path)
-              const fpLower = fp.toLowerCase()
-              if (
-                fpLower === oldBaseLower ||
-                fpLower.startsWith(`${oldBaseLower}/`) ||
-                fpLower.startsWith(`${oldBaseLower}\\`)
-              ) {
-                const suffix = fp.slice(oldBase.length).replace(/^[/\\]+/, '')
-                updateFilePath.run(suffix ? join(newPath, suffix) : newPath, row.id)
-              }
+              const rewritten = rewriteFilePath(String(row.file_path))
+              if (rewritten !== undefined) updateFilePath.run(rewritten, row.id)
             }
           }
+
+          const staleOldIds = [...oldIds].filter((candidate) => candidate !== newId)
+          if (staleOldIds.length > 0)
+            questionRefContexts.push({ oldIds: staleOldIds, newId, rewriteFilePath })
         }
+        remapEmbeddedQuestionReferences(db, columnsOf, questionRefContexts)
         db.exec('COMMIT')
       } catch (transactionError) {
         try {

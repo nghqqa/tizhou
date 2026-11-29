@@ -8,7 +8,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ConversionCache } from '../src/main/services/conversion-cache'
 import {
@@ -188,6 +188,54 @@ describe('conversion cache', () => {
     await expect(cache.fetch(join(work, 'old.src'), 'c1')).resolves.toBeUndefined()
     const kept = await cache.fetch(join(work, 'new.src'), 'c2')
     expect(kept).toBeDefined()
+  })
+
+  it('ocr@ 命中时归档目录存在即返回 imagesDir（即使只有 _pages.json 页清单）；其它缓存键行为不变', async () => {
+    const cacheDirectory = temporaryDirectory('tizhou-ccache-ocr-pages-')
+    const sourceDirectory = temporaryDirectory('tizhou-ccache-ocr-pages-src-')
+    const rawDirectory = temporaryDirectory('tizhou-ccache-ocr-pages-raw-')
+    const imagesDirectory = temporaryDirectory('tizhou-ccache-ocr-pages-img-')
+    const markdownPath = join(rawDirectory, 'raw.md')
+    const quality = {
+      totalPages: 2,
+      textLayerPages: 2,
+      ocrPages: 0,
+      emptyPages: 0,
+      ocrLineCount: 0,
+      lowConfidenceLines: 0,
+      removedPageNumbers: 0,
+      warnings: []
+    }
+    writeFileSync(markdownPath, 'OCR 转换结果', 'utf8')
+    // 逐页 OCR 只写 _pages.json 页清单（行 → 页映射的来源），目录里没有任何图片文件
+    writeFileSync(
+      join(imagesDirectory, '_pages.json'),
+      JSON.stringify({ pages: [{ pageNumber: 1, lines: ['第一页文字'] }] }),
+      'utf8'
+    )
+    const cache = new ConversionCache(cacheDirectory)
+
+    const ocrSource = join(sourceDirectory, '扫描题本.pdf')
+    writeFileSync(ocrSource, 'PDF-OCR')
+    await cache.store(ocrSource, 'ocr@rapidocr==3.9.2', markdownPath, quality, imagesDirectory)
+    const hit = await cache.fetch(ocrSource, 'ocr@rapidocr==3.9.2')
+    expect(hit?.imagesDir).toBe(
+      join(cacheDirectory, `${basename(hit!.markdownPath, '.md')}-images`)
+    )
+    expect(existsSync(join(hit!.imagesDir!, '_pages.json'))).toBe(true)
+    expect(hit?.ocrQuality?.totalPages).toBe(2)
+
+    // 没有归档目录的 ocr@ 条目：照旧不返回 imagesDir
+    const plainSource = join(sourceDirectory, '纯文字题本.pdf')
+    writeFileSync(plainSource, 'PDF-PLAIN')
+    await cache.store(plainSource, 'ocr@rapidocr==3.9.2', markdownPath, quality)
+    expect((await cache.fetch(plainSource, 'ocr@rapidocr==3.9.2'))?.imagesDir).toBeUndefined()
+
+    // markitdown@ 即使带了归档目录也不返回 imagesDir（既有行为）
+    const markdownSource = join(sourceDirectory, '讲义.docx')
+    writeFileSync(markdownSource, 'DOCX')
+    await cache.store(markdownSource, 'markitdown@0.1.6', markdownPath, undefined, imagesDirectory)
+    expect((await cache.fetch(markdownSource, 'markitdown@0.1.6'))?.imagesDir).toBeUndefined()
   })
 })
 

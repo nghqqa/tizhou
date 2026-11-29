@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import matter from 'gray-matter'
 import { DatabaseService } from '../src/main/services/database'
 import {
   KnowledgeBuilderService,
@@ -12,6 +13,7 @@ import {
   partitionByPublishGate,
   VLM_REVIEW_WARNING
 } from '../src/main/services/knowledge-builder'
+import { syncFrontmatterFromBody } from '../src/main/services/knowledge-builder/markdown-helpers'
 import {
   AiService,
   MAX_VISION_IMAGES_PER_REQUEST,
@@ -1209,6 +1211,205 @@ describe('VLM 修订端到端闭环（发布入库后可验证）', () => {
     expect(stats.applied).toBe(1)
     expect(stats.uncoveredArtifacts).toBe(1)
     expect(artifacts[1]!.markdown).not.toContain('修订后的共享页正文。')
+  })
+})
+
+describe('VLM 预精校分组与共享材料区块边界', () => {
+  const MATERIAL_A = '2023年全国社会消费品零售总额 471495 亿元，比上年增长7.2%。'
+  const MATERIAL_B = '2024年某省固定资产投资 601234 亿元，比上年下降3.6%。'
+
+  function payload(correctedBody: string): string {
+    return JSON.stringify({
+      correctedBody,
+      changes: ['修正 1 处数字，依据表格末列'],
+      uncertainItems: [],
+      summary: '修正 1 处数字，其余一致'
+    })
+  }
+
+  function visionAi(
+    answer: (request: { messages: AiMessage[] }) => string
+  ): AiService & { askVision: ReturnType<typeof vi.fn> } {
+    return {
+      getVlmConfig: () => ({ enabled: true, mode: 'reuse-main' }),
+      askVision: vi.fn(async (request: { messages: AiMessage[] }) => ({
+        content: answer(request),
+        provider: 'test',
+        model: 'vl'
+      }))
+    } as unknown as AiService & { askVision: ReturnType<typeof vi.fn> }
+  }
+
+  function internals(service: KnowledgeBuilderService) {
+    return service as unknown as {
+      loadJob: (id: string) => unknown
+      loadArtifact: (
+        job: unknown,
+        id: string
+      ) => { id: string; markdown: string; warnings: string[] }
+      autoVlmPreproofread: (
+        job: unknown,
+        artifacts: Array<{ markdown: string; warnings: string[] }>
+      ) => Promise<{
+        pages: number
+        calls: number
+        applied: number
+        skippedPages: number
+        failedPages: number
+        uncoveredArtifacts: number
+      }>
+    }
+  }
+
+  it('同一页上两则不同的共享材料分别精校，互不覆盖', async () => {
+    const data = temporaryDirectory('tizhou-vlm-kb-twomaterial-')
+    const ids = ['kb-9a1b2c3d401', 'kb-9a1b2c3d402']
+    const { jobId } = writeJobFixture(data, [
+      { id: ids[0], markdown: questionMarkdown(), capability: 'table-review' },
+      {
+        id: ids[1],
+        markdown: questionMarkdown().replaceAll(MATERIAL_A, MATERIAL_B),
+        capability: 'table-review'
+      }
+    ])
+    const ai = visionAi((request) => {
+      // 按实际送审的那则材料分别修订（各改末位数字）
+      const sent = JSON.stringify(request.messages)
+      return payload(
+        sent.includes('471495')
+          ? MATERIAL_A.replace('471495', '471496')
+          : MATERIAL_B.replace('601234', '601235')
+      )
+    })
+    const service = new KnowledgeBuilderService(data, process.cwd(), ai, fakeVaults())
+    mockEngine(service)
+    mockRenderedPages(service, [{ sourceId: SOURCE_ID, pageNumber: 3 }])
+    const internal = internals(service)
+    const job = internal.loadJob(jobId)
+    const artifacts = ids.map((id) => internal.loadArtifact(job, id))
+
+    const stats = await internal.autoVlmPreproofread(job, artifacts)
+
+    // 两则材料在同一页：各调一次 VLM（同页只渲染一次），各自采纳各自的修订
+    expect(stats).toMatchObject({ pages: 2, calls: 2, applied: 2, failedPages: 0, skippedPages: 0 })
+    expect(ai.askVision).toHaveBeenCalledTimes(2)
+    expect(artifacts[0]!.markdown).toContain('471496')
+    expect(artifacts[0]!.markdown).not.toContain('固定资产投资')
+    expect(artifacts[1]!.markdown).toContain('601235')
+    expect(artifacts[1]!.markdown).toContain('固定资产投资')
+    expect(artifacts[1]!.markdown).not.toContain('471496')
+    expect(artifacts[1]!.markdown).not.toContain('社会消费品零售总额')
+    // frontmatter.material 与正文区块同步为各自的修订值，答案原样
+    expect(matter(artifacts[0]!.markdown).data.material).toContain('471496')
+    expect(matter(artifacts[1]!.markdown).data.material).toContain('601235')
+    expect(artifacts[1]!.markdown).toContain('answer: ["A"]')
+  })
+
+  it('修订后的材料丢失原材料里的图片引用时拒绝该建议：产物保持原样并计入失败页', async () => {
+    const data = temporaryDirectory('tizhou-vlm-kb-material-image-')
+    const ids = ['kb-9b1b2c3d401', 'kb-9b2b2c3d402']
+    const imageReference = '![表1](images/table-1.png)'
+    const withImage = questionMarkdown().replace(
+      `## 共享材料\n\n${MATERIAL_A}`,
+      `## 共享材料\n\n${MATERIAL_A}\n\n${imageReference}`
+    )
+    expect(withImage).toContain(imageReference)
+    const { jobId } = writeJobFixture(
+      data,
+      ids.map((id) => ({ id, markdown: withImage, capability: 'table-review' }))
+    )
+    const correctedWithoutImage = MATERIAL_A.replace('471495', '471496')
+    const ai = visionAi(() => payload(correctedWithoutImage))
+    const service = new KnowledgeBuilderService(data, process.cwd(), ai, fakeVaults())
+    mockEngine(service)
+    mockRenderedPages(service, [{ sourceId: SOURCE_ID, pageNumber: 3 }])
+    const internal = internals(service)
+    const job = internal.loadJob(jobId)
+    const artifacts = ids.map((id) => internal.loadArtifact(job, id))
+
+    const rejected = await internal.autoVlmPreproofread(job, artifacts)
+
+    expect(rejected).toMatchObject({ calls: 1, applied: 0, failedPages: 1 })
+    for (const artifact of artifacts) {
+      // 磁盘与内存里的产物都保持原样：图片引用与原数字都在，未打 VLM 复核标记
+      expect(artifact.markdown).toContain(imageReference)
+      expect(artifact.markdown).toContain('471495')
+      expect(artifact.warnings).not.toContain(VLM_REVIEW_WARNING)
+      expect(service.getArtifact(jobId, artifact.id).markdown).toContain(imageReference)
+    }
+
+    // 对照：修订保留图片引用时照常采纳
+    ai.askVision.mockImplementation(async () => ({
+      content: payload(`${correctedWithoutImage}\n\n${imageReference}`),
+      provider: 'test',
+      model: 'vl'
+    }))
+    const accepted = await internal.autoVlmPreproofread(job, artifacts)
+    expect(accepted).toMatchObject({ calls: 1, applied: 2, failedPages: 0 })
+    expect(artifacts[0]!.markdown).toContain('471496')
+    expect(artifacts[0]!.markdown).toContain(imageReference)
+    expect(artifacts[0]!.warnings).toContain(VLM_REVIEW_WARNING)
+  })
+
+  it('共享材料内部带 # 标题时不再被提前截断：frontmatter.material 与材料区块保持完整', async () => {
+    const data = temporaryDirectory('tizhou-vlm-kb-inner-heading-')
+    const artifactId = 'kb-9c1b2c3d401'
+    const innerHeading = '# 二、根据所给材料，回答6～10题。'
+    const materialTail = '材料第二段：全年居民消费价格比上年上涨0.2%。'
+    const markdown = questionMarkdown().replace(
+      `## 共享材料\n\n${MATERIAL_A}`,
+      `## 共享材料\n\n${MATERIAL_A}\n\n${innerHeading}\n\n${materialTail}`
+    )
+    expect(markdown).toContain(innerHeading)
+    const { jobId } = writeJobFixture(data, [
+      { id: artifactId, markdown, capability: 'table-review' }
+    ])
+    const ai = {
+      getVlmConfig: () => ({ enabled: false, mode: 'reuse-main' }),
+      askVision: vi.fn()
+    }
+    const service = new KnowledgeBuilderService(
+      data,
+      process.cwd(),
+      ai as unknown as AiService,
+      fakeVaults()
+    )
+    const fullMaterial = `${MATERIAL_A}\n\n${innerHeading}\n\n${materialTail}`
+
+    // 人工保存走 syncFrontmatterFromBody：material 取整个材料区块（含内部标题与其后的文字）
+    const saved = service.updateArtifactMarkdown(jobId, artifactId, markdown, 'manual')
+    expect(matter(saved.markdown).data.material).toBe(fullMaterial)
+    expect(saved.markdown).toContain(innerHeading)
+
+    // 任务级预精校只替换材料区块：修订同步回 frontmatter.material 时同样不丢内部标题之后的内容
+    Object.assign(ai, {
+      getVlmConfig: () => ({ enabled: true, mode: 'reuse-main' }),
+      askVision: vi.fn(async () => ({
+        content: payload(fullMaterial.replace('471495', '471496')),
+        provider: 'test',
+        model: 'vl'
+      }))
+    })
+    mockEngine(service)
+    mockRenderedPages(service, [{ sourceId: SOURCE_ID, pageNumber: 3 }])
+    const internal = internals(service)
+    const job = internal.loadJob(jobId)
+    const artifacts = [internal.loadArtifact(job, artifactId)]
+    const stats = await internal.autoVlmPreproofread(job, artifacts)
+    expect(stats).toMatchObject({ calls: 1, applied: 1, failedPages: 0 })
+    expect(matter(service.getArtifact(jobId, artifactId).markdown).data.material).toBe(
+      fullMaterial.replace('471495', '471496')
+    )
+
+    // 没有「# 题目」标题时沿用旧兜底：在下一个 # 标题处结束；没有 # 标题则取到末尾
+    expect(
+      syncFrontmatterFromBody({}, `## 共享材料\n\n材料正文。\n\n# 备注\n\n其它内容`).material
+    ).toBe('材料正文。')
+    expect(syncFrontmatterFromBody({}, '## 共享材料\n\n材料正文。').material).toBe('材料正文。')
+    expect(
+      syncFrontmatterFromBody({}, '# 题目\n\n题干\n\n## 共享材料\n\n后置材料\n\n## 选项\n\nA. 甲')
+        .material
+    ).toBe('后置材料\n\n## 选项\n\nA. 甲')
   })
 })
 

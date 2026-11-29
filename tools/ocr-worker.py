@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import math
+import os
 import re
 import shutil
 import sys
@@ -12,10 +14,23 @@ import pypdfium2 as pdfium
 from rapidocr import RapidOCR
 
 RENDER_DPI = 260
+# OCR 页图渲染上限：约束最长边与总像素，防止海报尺寸 / 畸形 MediaBox 在 260DPI 下撑爆内存
+# （A4@260DPI 约 650 万像素、A2@260DPI 约 2600 万像素，均不受影响）
+RENDER_MAX_SIDE_PX = 8192
+RENDER_MAX_PIXELS = 32_000_000
 IMAGE_SUFFIXES = {'.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.webp'}
 
 # 页面文字层最低有效字符数：低于此值的页面视为扫描页，需要 OCR
 TEXT_LAYER_MIN_CHARS = 50
+# 文字层快路径门槛：总页数不超过此值的小文档要求零「富内容页」，更大文档沿用 15% 宽容
+FAST_PATH_STRICT_MAX_PAGES = 6
+# 正文区矢量路径对象数达到此值视为「矢量密集页」（矢量表格 / 图形），快路径会丢失其结构
+VECTOR_DENSE_MIN_PATHS = 10
+# 整页大图页占比、以及其中文字层偏短页的占比均达到此值时，判为「带水印文字层的扫描件」，不走快路径
+FULL_IMAGE_SCAN_PAGE_RATIO = 0.5
+FULL_IMAGE_SHORT_PAGE_RATIO = 0.5
+# 整页大图页的文字层低于此字符数视为偏短（实测题本文字层稀疏页最低约 310 字符，留足余量）
+FULL_IMAGE_SHORT_TEXT_CHARS = 200
 # OCR 平均置信度低于此值时标记低质量
 LOW_CONFIDENCE_THRESHOLD = 0.72
 # 低置信度行占比超过此值时标记低质量
@@ -54,8 +69,15 @@ STRUCTURAL_HEADING_PATTERNS = [
 # 纯数字 / 页码形态：绝不允许参与全局子串替换（防止页码 016 挖空正文 2016 / 2.016）
 NUMERIC_OR_PAGE_NOISE = re.compile(r'^[\d\s\-—./第页共]+$')
 # 行内选项标记：RapidDoc 合并中文/数字行时选项之间常无空格（如「B. 4:1C. 15:4」「最大B. 2022」），
-# 仅排除紧跟小写字母的场景，靠「连续递增序列 + 非行首须从 A 起」防正文误切
-INLINE_OPTION_MARKER = re.compile(r'(?<![a-z])([A-D])[.、．]\s*\S')
+# 仅排除紧跟小写字母的场景，靠「连续递增序列 + 非行首须从 A 起」防正文误切。
+# 组 1=字母，组 2=标记标点（. 、 ．），组 3=标记后的首个非空白字符
+INLINE_OPTION_MARKER = re.compile(r'(?<![a-z])([A-D])([.、．])\s*(\S)')
+# 汉字（统一表意文字基本区、扩展 A 与々）：用于识别枚举标签 / 图表编号
+CJK_CHAR_PATTERN = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\u3007]')
+# 图表编号的引导字：其后紧贴的「字母.数字」即使与后续标记以空白相隔也按编号处理（如图A.1 B.2所示）
+FIGURE_LEAD_CHARS = '图表式例录'
+# 题干结尾常见虚词：字母前公共词干恰为其中单字时，顿号后更可能是真选项（…的是A、是B、否）
+OPTION_STEM_SUFFIX_CHARS = '是为有的等和或及与'
 
 # 题号保护模式：这些格式的数字行是题号，不是页码
 QUESTION_NUMBER_PATTERNS = [
@@ -102,49 +124,118 @@ def create_pdf_ocr_engine() -> RapidOCR:
     return RapidOCR(params={'Global.use_cls': False})
 
 
+def _is_cjk_char(char: str) -> bool:
+    return bool(CJK_CHAR_PATTERN.match(char))
+
+
+def _cjk_prefix_run(line: str, pos: int) -> str:
+    """字母前紧贴的连续汉字串（「连接点A」中 A 的前缀词干为「连接点」）。"""
+    start = pos
+    while start > 0 and _is_cjk_char(line[start - 1]):
+        start -= 1
+    return line[start:pos]
+
+
+def _common_suffix_length(text_a: str, text_b: str) -> int:
+    limit = min(len(text_a), len(text_b))
+    count = 0
+    while count < limit and text_a[len(text_a) - 1 - count] == text_b[len(text_b) - 1 - count]:
+        count += 1
+    return count
+
+
+def _inline_option_hits(line: str) -> list[dict]:
+    """收集行内选项标记候选，剔除图表编号（表A.1、图B.2）。
+
+    「汉字紧贴 + 字母 + 点号 + 紧跟数字」默认视为图表编号；仅当其后紧跟由空白或数字分隔的
+    下一个标记、且引导字不是图表字时保留为选项（题干与数字选项粘连，如「结果为A.2 B.3 C.4 D.5」）。
+    """
+    hits: list[dict] = []
+    for match in INLINE_OPTION_MARKER.finditer(line):
+        pos = match.start(1)
+        hits.append({
+            'pos': pos,
+            'key': match.group(1),
+            'punct': match.group(2),
+            'tight_cjk': pos > 0 and _is_cjk_char(line[pos - 1]),
+            'glued_digit': match.start(3) == match.end(2) and match.group(3).isdigit(),
+        })
+    figure_indexes: set[int] = set()
+    for index, hit in enumerate(hits):
+        if hit['punct'] not in '.．' or not hit['tight_cjk'] or not hit['glued_digit']:
+            continue
+        next_hit = hits[index + 1] if index + 1 < len(hits) else None
+        options_next = next_hit is not None and line[next_hit['pos'] - 1] in ' \t0123456789'
+        if options_next and line[hit['pos'] - 1] not in FIGURE_LEAD_CHARS:
+            continue
+        figure_indexes.add(index)
+    return [hit for index, hit in enumerate(hits) if index not in figure_indexes]
+
+
+def _is_label_enumeration(picked: list[dict], runs: list[str]) -> bool:
+    """顿号枚举标签（点A、点B、点C / 维生素A、维生素B）：各字母前紧贴相同汉字词干，不是选项。"""
+    if not all(hit['punct'] == '、' and hit['tight_cjk'] for hit in picked):
+        return False
+    suffix_length = min(_common_suffix_length(runs[0], run) for run in runs[1:])
+    if suffix_length <= 0:
+        return False
+    # 公共词干恰为单个题干结尾虚词时，更可能是「…的是A、是B、否」这类真选项
+    return not (suffix_length == 1 and runs[0][-1] in OPTION_STEM_SUFFIX_CHARS)
+
+
 def split_inline_options(line: str) -> list[str]:
     """把同行横排的连续选项（如 A. xx B. xx 或 C. xx D. xx）拆成独立行。
 
     支持任意连续递增选项子序列（A-B / C-D / A-B-C-D / B-C-D）：
     - 表格行（<table / |）与图片行跳过，防止破坏表格或图片链接；
     - 首个选项不在行首时，仅允许从 A 开始拆（支持「题干 A. 甲 B. 乙」），
-      避免把正文中间偶发的「某B. xxx C. xxx」误切。
+      避免把正文中间偶发的「某B. xxx C. xxx」误切；
+    - 以下形态不是选项，该序列不拆：汉字紧贴的图表编号（表A.1、图B.2）；
+      字母前词干相同的顿号枚举标签（点A、点B、维生素A、维生素B）。
+      被排除的序列之后仍可拆同行的真选项（「连接点A、点B，下列正确的是A、甲B、乙」）。
     """
     stripped = line.strip()
     if not stripped or stripped.startswith(('<table', '|', '![')):
         return [line]
-    option_hits = [(m.start(1), m.group(1)) for m in INLINE_OPTION_MARKER.finditer(line)]
-    if len(option_hits) < 2:
+    hits = _inline_option_hits(line)
+    if len(hits) < 2:
         return [line]
     ordered = 'ABCD'
-    best_picks: list[int] = []
-    for start_idx, (pos, key) in enumerate(option_hits):
+    candidates: list[list[int]] = []
+    for start_idx, hit in enumerate(hits):
+        pos, key = hit['pos'], hit['key']
         # 非行首起始时只允许从 A 切分（题干 + A. xx B. xx），防止正文误拆
         if pos > 0 and line[:pos].strip() and key != 'A':
             continue
         seq_pos = ordered.find(key)
         if seq_pos < 0:
             continue
-        picks = [pos]
+        picks = [start_idx]
         expect_idx = seq_pos + 1
-        for next_pos, next_key in option_hits[start_idx + 1:]:
-            if expect_idx < len(ordered) and next_key == ordered[expect_idx]:
-                picks.append(next_pos)
+        for next_idx, next_hit in enumerate(hits[start_idx + 1:], start=start_idx + 1):
+            if expect_idx < len(ordered) and next_hit['key'] == ordered[expect_idx]:
+                picks.append(next_idx)
                 expect_idx += 1
-        if len(picks) > len(best_picks):
-            best_picks = picks
-    if len(best_picks) < 2:
-        return [line]
-    parts: list[str] = []
-    stem = line[:best_picks[0]].strip()
-    if stem:
-        parts.append(stem)
-    for i, pos in enumerate(best_picks):
-        end = best_picks[i + 1] if i + 1 < len(best_picks) else len(line)
-        part = line[pos:end].strip()
-        if part:
-            parts.append(part)
-    return parts if parts else [line]
+        candidates.append(picks)
+    # 取最长的合法序列；枚举标签序列整条放弃，退而取次长的真选项序列
+    for picks in sorted(candidates, key=len, reverse=True):
+        if len(picks) < 2:
+            break
+        picked = [hits[i] for i in picks]
+        if _is_label_enumeration(picked, [_cjk_prefix_run(line, hit['pos']) for hit in picked]):
+            continue
+        positions = [hit['pos'] for hit in picked]
+        parts: list[str] = []
+        stem = line[:positions[0]].strip()
+        if stem:
+            parts.append(stem)
+        for i, pos in enumerate(positions):
+            end = positions[i + 1] if i + 1 < len(positions) else len(line)
+            part = line[pos:end].strip()
+            if part:
+                parts.append(part)
+        return parts if parts else [line]
+    return [line]
 
 
 def repeat_key(text: str) -> str:
@@ -406,10 +497,11 @@ def filter_lines(
             kept.extend(split_inline_options(text))
         kept_pages.append(kept)
 
+    # None 表示没有 OCR 行（文字层页不产生置信度）；0.0 是实测值，须如实上报并触发低置信度告警
     avg_confidence = sum(ocr_scores) / len(ocr_scores) if ocr_scores else None
     low_conf_ratio = low_confidence_lines / ocr_line_count if ocr_line_count > 0 else 0
     return kept_pages, {
-        'averageConfidence': round(avg_confidence, 3) if avg_confidence else None,
+        'averageConfidence': round(avg_confidence, 3) if avg_confidence is not None else None,
         'lowConfidenceLines': low_confidence_lines,
         'ocrLineCount': ocr_line_count,
         'lowConfidenceRatio': round(low_conf_ratio, 3),
@@ -627,11 +719,24 @@ def _apply_edge_noise_to_markdown(
         out_lines.append(line)
     cleaned = '\n'.join(out_lines)
     for img_name in sorted(header_img_names):
-        pattern = re.compile(r'!\[[^\]]*\]\([^)]*' + re.escape(img_name) + r'\)\s*')
-        cleaned, n = pattern.subn('', cleaned)
+        # 路径边界：文件名须为图片路径的末段，不牵连 my-logo.png / xlogo.png 等正文图
+        image_ref = r'!\[[^\]]*\]\((?:[^()\s]*/)?' + re.escape(img_name) + r'\)'
+        # 独占一行的页眉小图：连同其后空白一并移除，不残留空行
+        cleaned, n = re.subn(r'(?m)^[ \t]*' + image_ref + r'\s*', '', cleaned)
+        removed += n
         if n:
-            removed += n
             samples.append(f'[header-img:{img_name}]')
+        # 嵌在文字行内的页眉小图：只删引用与同行空格，保留换行，不把相邻两行拼接
+        image_lines: list[str] = []
+        for line in cleaned.split('\n'):
+            line, n_inline = re.subn(image_ref + r'[ \t]*', '', line)
+            removed += n_inline
+            if n_inline:
+                samples.append(f'[header-img:{img_name}]')
+                if not line.lstrip().startswith(('<table', '|')):
+                    line = re.sub(r'[ \t]{2,}', ' ', line).rstrip()
+            image_lines.append(line)
+        cleaned = '\n'.join(image_lines)
     return cleaned, removed, samples
 
 
@@ -662,8 +767,13 @@ def can_use_text_layer_fast_path(pdf) -> tuple[bool, list[str]]:
 
     条件：
     1. 总页数 > 0，且全部页面均有有效文字层（>= TEXT_LAYER_MIN_CHARS）；
-    2. 排除整页覆盖背景水印（w>=85% 且 h>=85%）与页眉/页脚边缘小图（b>=88% 或 t<=12%）后，
-       正文区域含中等以上尺寸内容图（面积 >=3%、宽 >=12%、高 >=8%）的页数占比 <= 15%（且 <=1 页或 <=15%）；
+    2. 「富内容页」必须极少：排除整页覆盖背景水印（w>=85% 且 h>=85%）与页眉/页脚边缘带
+       （b>=88% 或 t<=12%）的 Logo、二维码、装饰横线后，正文区域含中等以上尺寸内容图
+       （面积 >=3%、宽 >=12%、高 >=8%）或含 >= VECTOR_DENSE_MIN_PATHS 个矢量路径
+       （矢量表格 / 图形）的页面；总页数 <= FAST_PATH_STRICT_MAX_PAGES 时要求 0 页，
+       否则 <= 15%（且 <=1 页或 <=15%）；
+    3. 排除「带水印文字层的扫描件」：整页大图页占比 >= 50%，且其中文字层偏短
+       （< FULL_IMAGE_SHORT_TEXT_CHARS）的页占比 >= 50%，这类页的真实内容只在位图里。
     这样纯文字层题本（如带整页底图水印的四海数量关系）可提速 ~35x 且彻底避开底图水印 OCR 污染，
     而富含图表/图推配图的文字层 PDF 仍正常走 RapidDoc。
     """
@@ -672,7 +782,9 @@ def can_use_text_layer_fast_path(pdf) -> tuple[bool, list[str]]:
     if total_pages == 0:
         return False, []
     texts: list[str] = []
-    body_image_pages = 0
+    rich_pages = 0
+    full_image_pages = 0
+    short_full_image_pages = 0
     for page_index in range(total_pages):
         page = pdf[page_index]
         text = extract_text_layer(page)
@@ -684,28 +796,48 @@ def can_use_text_layer_fast_path(pdf) -> tuple[bool, list[str]]:
             pw = max(1.0, float(pw))
             ph = max(1.0, float(ph))
             has_body_img = False
-            for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
+            has_full_img = False
+            body_paths = 0
+            for obj in page.get_objects(
+                filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE, pdfium_c.FPDF_PAGEOBJ_PATH]
+            ):
                 left, bottom, right, top = obj.get_bounds()
                 w_ratio = max(0.0, (right - left) / pw)
                 h_ratio = max(0.0, (top - bottom) / ph)
                 b_ratio = bottom / ph
                 t_ratio = top / ph
-                # 排除整页底图水印与极小占位对象
-                if (w_ratio >= 0.85 and h_ratio >= 0.85) or w_ratio <= 0.02 or h_ratio <= 0.02:
-                    continue
-                # 排除页眉 / 页脚边缘带 Logo 与二维码
-                if b_ratio >= 0.88 or t_ratio <= 0.12:
-                    continue
-                if w_ratio >= 0.12 and h_ratio >= 0.08 and (w_ratio * h_ratio) >= 0.03:
-                    has_body_img = True
-                    break
-            if has_body_img:
-                body_image_pages += 1
+                if obj.type == pdfium_c.FPDF_PAGEOBJ_IMAGE:
+                    # 排除整页底图水印与极小占位对象
+                    if w_ratio >= 0.85 and h_ratio >= 0.85:
+                        has_full_img = True
+                        continue
+                    if w_ratio <= 0.02 or h_ratio <= 0.02:
+                        continue
+                    # 排除页眉 / 页脚边缘带 Logo 与二维码
+                    if b_ratio >= 0.88 or t_ratio <= 0.12:
+                        continue
+                    if w_ratio >= 0.12 and h_ratio >= 0.08 and (w_ratio * h_ratio) >= 0.03:
+                        has_body_img = True
+                else:
+                    # 只统计正文区矢量路径（矢量表格 / 图形）；页眉/页脚带的装饰横线不计
+                    if b_ratio < 0.88 and t_ratio > 0.12:
+                        body_paths += 1
+            if has_full_img:
+                full_image_pages += 1
+                if len(text) < FULL_IMAGE_SHORT_TEXT_CHARS:
+                    short_full_image_pages += 1
+            if has_body_img or body_paths >= VECTOR_DENSE_MIN_PATHS:
+                rich_pages += 1
         except Exception:
-            # 无法检查图片对象时保守回退结构解析
+            # 无法检查图片 / 矢量对象时保守回退结构解析
             return False, []
-    max_allowed = max(1, int(total_pages * 0.15))
-    return body_image_pages <= max_allowed, texts
+    max_allowed = 0 if total_pages <= FAST_PATH_STRICT_MAX_PAGES else max(1, int(total_pages * 0.15))
+    if rich_pages > max_allowed:
+        return False, []
+    if (full_image_pages / total_pages >= FULL_IMAGE_SCAN_PAGE_RATIO
+            and short_full_image_pages / full_image_pages >= FULL_IMAGE_SHORT_PAGE_RATIO):
+        return False, []
+    return True, texts
 
 
 def _write_page_manifest(output: Path, pages: list[dict]) -> None:
@@ -719,12 +851,50 @@ def _write_page_manifest(output: Path, pages: list[dict]) -> None:
         pass
 
 
+@contextlib.contextmanager
+def _stdout_to_stderr():
+    """把 stdout 临时改道 stderr：同时接管 Python 层 sys.stdout 与文件描述符 1。
+
+    stdout 专用于 JSON 通信协议：结构解析期间第三方库 print、C 库经 fd1 写入、
+    以及继承标准句柄的子进程输出一律改道 stderr，避免与 report() 的 JSON 行粘连
+    （尤其是不带换行的噪声会直接破坏下一行 JSON 的解析）。
+    """
+    saved_stdout = sys.stdout
+    if saved_stdout is not None:
+        saved_stdout.flush()
+    if sys.stderr is not None:
+        sys.stderr.flush()
+    saved_fd = None
+    try:
+        saved_fd = os.dup(1)
+        os.dup2(2, 1)
+    except OSError:
+        # 无有效 stdout 句柄（如 pythonw）：退化为仅重定向 Python 层
+        if saved_fd is not None:
+            os.close(saved_fd)
+            saved_fd = None
+    sys.stdout = sys.stderr
+    try:
+        yield
+    finally:
+        if sys.stderr is not None:
+            sys.stderr.flush()
+        if saved_fd is not None:
+            try:
+                os.dup2(saved_fd, 1)
+            except OSError:
+                pass
+            os.close(saved_fd)
+        sys.stdout = saved_stdout
+
+
 def run_structured(source: Path, output: Path) -> int:
     try:
-        from rapid_doc.main import RapidDoc
-        from rapid_doc.data.data_reader_writer import FileBasedDataWriter
-        from rapid_doc.backend.pipeline.pipeline_middle_json_mkcontent import union_make as pipeline_union_make
-        from rapid_doc.utils.enum_class import MakeMode
+        with _stdout_to_stderr():
+            from rapid_doc.main import RapidDoc
+            from rapid_doc.data.data_reader_writer import FileBasedDataWriter
+            from rapid_doc.backend.pipeline.pipeline_middle_json_mkcontent import union_make as pipeline_union_make
+            from rapid_doc.utils.enum_class import MakeMode
     except ImportError:
         report({'done': True, 'structuredMissing': True, 'totalPages': 0, 'textLayerPages': 0,
                 'ocrPages': 0, 'emptyPages': 1, 'ocrLineCount': 0, 'lowConfidenceLines': 0,
@@ -798,81 +968,83 @@ def run_structured(source: Path, output: Path) -> int:
         })
         return 0
 
-    doc = RapidDoc(table_enable=True, formula_enable=False, lang='ch',
-                   ocr_config={'Global.use_cls': False},
-                   output_dir=str(parent),
-                   md_writer=FileBasedDataWriter(str(parent)),
-                   image_writer=FileBasedDataWriter(str(images_dir)))
-    result = doc(str(source))
-    regions, region_pages = extract_regions(result)
-    # 先把 RapidDoc 散落在 <output_dir>/<源名>/auto/images/ 的图片收拢到 images/，
-    # 使 strip_edge_noise 能对页顶候选小图做视觉同源校验，同时让 markdown 引用与磁盘文件对齐
-    for pattern in ('*/auto/images/*', '*/images/*'):
-        for scattered in parent.glob(pattern):
-            if scattered.is_file():
-                shutil.copy2(str(scattered), str(images_dir / scattered.name))
+    # 结构解析期间第三方库 / 子进程的 stdout 噪声一律改道 stderr，JSON 协议行只在段尾输出
+    with _stdout_to_stderr():
+        doc = RapidDoc(table_enable=True, formula_enable=False, lang='ch',
+                       ocr_config={'Global.use_cls': False},
+                       output_dir=str(parent),
+                       md_writer=FileBasedDataWriter(str(parent)),
+                       image_writer=FileBasedDataWriter(str(images_dir)))
+        result = doc(str(source))
+        regions, region_pages = extract_regions(result)
+        # 先把 RapidDoc 散落在 <output_dir>/<源名>/auto/images/ 的图片收拢到 images/，
+        # 使 strip_edge_noise 能对页顶候选小图做视觉同源校验，同时让 markdown 引用与磁盘文件对齐
+        for pattern in ('*/auto/images/*', '*/images/*'):
+            for scattered in parent.glob(pattern):
+                if scattered.is_file():
+                    shutil.copy2(str(scattered), str(images_dir / scattered.name))
 
-    # 统一预计算整本噪声规则（跨页重复统计必须基于整本 regions），再按页产出严格行对齐的 _pages.json
-    safe_noise = edge_noise_strings(regions)
-    line_noise = set(safe_noise)
-    for r in regions:
-        if r.get('type') == 'discarded':
-            t = str(r.get('text') or '').strip()
-            if t and NUMERIC_OR_PAGE_NOISE.match(t) and not is_question_number(t):
-                line_noise.add(t)
-    inline_noise = sorted((t for t in safe_noise if _is_inline_watermark_noise(t)), key=len, reverse=True)
-    header_imgs = _collect_header_image_names(regions, images_dir=images_dir)
+        # 统一预计算整本噪声规则（跨页重复统计必须基于整本 regions），再按页产出严格行对齐的 _pages.json
+        safe_noise = edge_noise_strings(regions)
+        line_noise = set(safe_noise)
+        for r in regions:
+            if r.get('type') == 'discarded':
+                t = str(r.get('text') or '').strip()
+                if t and NUMERIC_OR_PAGE_NOISE.match(t) and not is_question_number(t):
+                    line_noise.add(t)
+        inline_noise = sorted((t for t in safe_noise if _is_inline_watermark_noise(t)), key=len, reverse=True)
+        header_imgs = _collect_header_image_names(regions, images_dir=images_dir)
 
-    middle_pdf_info = (result.middle_json or {}).get('pdf_info') if isinstance(getattr(result, 'middle_json', None), dict) else None
-    removed_noise = 0
-    noise_samples: list[str] = []
-    manifest_pages: list[dict] = []
-    if isinstance(middle_pdf_info, list) and middle_pdf_info:
-        page_markdowns: list[str] = []
-        for idx, page_info in enumerate(middle_pdf_info):
-            page_md = pipeline_union_make([page_info], MakeMode.MM_MD, 'images') or ''
-            page_md = normalize_rapiddoc_markdown(page_md)
-            page_md, page_removed, page_samples = _apply_edge_noise_to_markdown(
-                page_md, line_noise, inline_noise, header_imgs
+        middle_pdf_info = (result.middle_json or {}).get('pdf_info') if isinstance(getattr(result, 'middle_json', None), dict) else None
+        removed_noise = 0
+        noise_samples: list[str] = []
+        manifest_pages: list[dict] = []
+        if isinstance(middle_pdf_info, list) and middle_pdf_info:
+            page_markdowns: list[str] = []
+            for idx, page_info in enumerate(middle_pdf_info):
+                page_md = pipeline_union_make([page_info], MakeMode.MM_MD, 'images') or ''
+                page_md = normalize_rapiddoc_markdown(page_md)
+                page_md, page_removed, page_samples = _apply_edge_noise_to_markdown(
+                    page_md, line_noise, inline_noise, header_imgs
+                )
+                removed_noise += page_removed
+                if len(noise_samples) < 10:
+                    noise_samples.extend(page_samples[: 10 - len(noise_samples)])
+                non_empty = [ln.strip() for ln in page_md.split('\n') if ln.strip()]
+                if non_empty:
+                    page_idx_val = page_info.get('page_idx')
+                    page_num = int(page_idx_val) + 1 if isinstance(page_idx_val, int) else idx + 1
+                    manifest_pages.append({
+                        'pageNumber': page_num,
+                        'source': 'structured',
+                        'lines': non_empty,
+                    })
+                    page_markdowns.append(page_md.strip())
+            markdown = '\n\n'.join(page_markdowns)
+        else:
+            markdown = normalize_rapiddoc_markdown(result.markdown)
+            markdown, removed_noise, noise_samples = _apply_edge_noise_to_markdown(
+                markdown, line_noise, inline_noise, header_imgs
             )
-            removed_noise += page_removed
-            if len(noise_samples) < 10:
-                noise_samples.extend(page_samples[: 10 - len(noise_samples)])
-            non_empty = [ln.strip() for ln in page_md.split('\n') if ln.strip()]
-            if non_empty:
-                page_idx_val = page_info.get('page_idx')
-                page_num = int(page_idx_val) + 1 if isinstance(page_idx_val, int) else idx + 1
-                manifest_pages.append({
-                    'pageNumber': page_num,
-                    'source': 'structured',
-                    'lines': non_empty,
-                })
-                page_markdowns.append(page_md.strip())
-        markdown = '\n\n'.join(page_markdowns)
-    else:
-        markdown = normalize_rapiddoc_markdown(result.markdown)
-        markdown, removed_noise, noise_samples = _apply_edge_noise_to_markdown(
-            markdown, line_noise, inline_noise, header_imgs
-        )
-        noise_samples = noise_samples[:10]
+            noise_samples = noise_samples[:10]
 
-    output.write_text(markdown, encoding='utf-8')
-    if manifest_pages:
-        _write_page_manifest(output, manifest_pages)
+        output.write_text(markdown, encoding='utf-8')
+        if manifest_pages:
+            _write_page_manifest(output, manifest_pages)
 
-    # 版面块清单随图片归档走缓存（命中时随 images/ 一起恢复），图推绑定与质量评估依赖
-    table_regions = sum(1 for r in regions if r['type'] == 'table')
-    image_regions = sum(1 for r in regions if r['type'] == 'image' and r['imgPath'])
-    discarded_regions = sum(1 for r in regions if r['type'] == 'discarded')
-    try:
-        (images_dir / '_regions.json').write_text(json.dumps({
-            'pages': region_pages,
-            'regions': regions,
-            'removedNoise': removed_noise,
-            'noiseSamples': noise_samples[:10],
-        }, ensure_ascii=False), encoding='utf-8')
-    except Exception:
-        pass
+        # 版面块清单随图片归档走缓存（命中时随 images/ 一起恢复），图推绑定与质量评估依赖
+        table_regions = sum(1 for r in regions if r['type'] == 'table')
+        image_regions = sum(1 for r in regions if r['type'] == 'image' and r['imgPath'])
+        discarded_regions = sum(1 for r in regions if r['type'] == 'discarded')
+        try:
+            (images_dir / '_regions.json').write_text(json.dumps({
+                'pages': region_pages,
+                'regions': regions,
+                'removedNoise': removed_noise,
+                'noiseSamples': noise_samples[:10],
+            }, ensure_ascii=False), encoding='utf-8')
+        except Exception:
+            pass
     ocr_pages = max(0, total_pages - text_layer_pages)
     report({'done': True, 'structured': True, 'characters': len(markdown),
             'totalPages': total_pages,
@@ -885,6 +1057,19 @@ def run_structured(source: Path, output: Path) -> int:
                          + (f'，文字层 {text_layer_pages} 页直接采用、位图 OCR {ocr_pages} 页' if total_pages else '')
                          + (f'，已剥离页眉/水印噪声 {removed_noise} 处' if removed_noise else '')]})
     return 0
+
+def ocr_render_scale(page) -> float:
+    """计算 OCR 页图渲染比例：常规页面保持 RENDER_DPI，超大页面按最长边 / 总像素上限降采样。"""
+    width, height = page.get_size()
+    width = max(1.0, float(width))
+    height = max(1.0, float(height))
+    scale = RENDER_DPI / 72
+    if max(width, height) * scale > RENDER_MAX_SIDE_PX:
+        scale = RENDER_MAX_SIDE_PX / max(width, height)
+    if width * height * scale * scale > RENDER_MAX_PIXELS:
+        scale = math.sqrt(RENDER_MAX_PIXELS / (width * height))
+    return scale
+
 
 def render_evidence_pages(source: Path, out_dir: Path, pages_arg: str, max_side: int = 1280) -> int:
     """按需渲染来源页预览（复用 pypdfium2，不引入新引擎）。
@@ -1005,7 +1190,7 @@ def main() -> int:
                 # 文字层不足，需要 OCR（正向 PDF 关闭 180° 方向分类器防数字倒翻与整行丢失）
                 if engine is None:
                     engine = create_pdf_ocr_engine()
-                bitmap = page.render(scale=RENDER_DPI / 72)
+                bitmap = page.render(scale=ocr_render_scale(page))
                 image_data = preprocess_for_ocr(np.asarray(bitmap.to_pil().convert('RGB')))
                 height = int(image_data.shape[0])
                 lines = ocr_page(engine, image_data)
@@ -1047,8 +1232,8 @@ def main() -> int:
     except Exception:
         pass
 
-    # 质量评估
-    if quality['averageConfidence'] and quality['averageConfidence'] < LOW_CONFIDENCE_THRESHOLD:
+    # 质量评估（averageConfidence 为 None 表示没有 OCR 行；0.0 是实测值，同样低于阈值须告警）
+    if quality['averageConfidence'] is not None and quality['averageConfidence'] < LOW_CONFIDENCE_THRESHOLD:
         warnings.append(f"OCR 平均置信度 {quality['averageConfidence']:.1%}，低于 {LOW_CONFIDENCE_THRESHOLD:.0%}，建议人工抽查")
     if quality['lowConfidenceRatio'] > LOW_CONFIDENCE_RATIO:
         warnings.append(f"低置信度行占比 {quality['lowConfidenceRatio']:.1%}，建议人工抽查")

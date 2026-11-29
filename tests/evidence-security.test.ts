@@ -457,3 +457,47 @@ describe('evidence 目录自身安全', () => {
     expect(() => svc.readEvidenceAsset(job.id, assetId)).toThrow(/符号链接|逃逸/)
   }, 45_000)
 })
+
+describe('readJobAssetDataUrl 附件路径安全', () => {
+  it('带 URI scheme 的附件路径一律拒绝（含多字母 scheme：https / data / file / smb）', () => {
+    const data = tempDir('tizhou-evsec-scheme-')
+    const service = makeService(data)
+    const rawDirectory = join(
+      data,
+      'knowledge-builder',
+      'jobs',
+      'kbjob-a5a5a5a5-1111-4222-8333-444444444444',
+      'raw'
+    )
+    mkdirSync(join(rawDirectory, 'images'), { recursive: true })
+    const sourcePath = join(rawDirectory, '题本.md')
+    writeFileSync(sourcePath, '# 题本', 'utf8')
+    writeFileSync(
+      join(rawDirectory, 'images', 'figure-1.png'),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47])
+    )
+
+    for (const schemePath of [
+      'https://evil.example/x.png',
+      'HTTP://EVIL.EXAMPLE/x.png',
+      'data:image/png;base64,QUJD',
+      'file:///C:/Windows/win.ini',
+      'smb://host/share/x.png',
+      // 单字母 scheme（Windows 盘符形态）此前已被拒绝，行为保持
+      'C:/Windows/win.ini'
+    ]) {
+      expect(() => service.readJobAssetDataUrl(sourcePath, schemePath)).toThrow(
+        '只允许读取任务目录内的相对附件'
+      )
+    }
+
+    // 相对路径的既有行为不变：任务目录内的图片照常读取为 dataUrl
+    expect(service.readJobAssetDataUrl(sourcePath, 'images/figure-1.png')).toBe(
+      'data:image/png;base64,iVBORw=='
+    )
+    // 不存在的相对附件仍是既有的「不存在」报错，而不是 scheme 报错
+    expect(() => service.readJobAssetDataUrl(sourcePath, 'images/missing.png')).toThrow(
+      '附件文件不存在'
+    )
+  })
+})

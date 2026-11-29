@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
+import { ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   assertPortableArchiveIntegrity,
@@ -21,8 +22,10 @@ import {
   type PortableArchiveSpec
 } from '../src/main/services/python-runtime'
 import { KnowledgeBuilderService } from '../src/main/services/knowledge-builder'
+import { KnowledgeEngineManager } from '../src/main/services/knowledge-builder/engine-manager'
 import type { AiService } from '../src/main/services/ai'
 import type { VaultService } from '../src/main/services/vault'
+import type { KnowledgeBuildFile, KnowledgeEngineStatus } from '../src/shared/contracts'
 
 const temporaryDirectories: string[] = []
 
@@ -632,5 +635,211 @@ describe('mirror queue inside the knowledge builder service', () => {
       attempted.filter((item) => item.spec === 'pkg-two==1.0').map((item) => item.url)
     ).toEqual([aliyunUrl])
     expect(runSpy).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('engine status polling while an install is in flight', () => {
+  interface EngineInternals {
+    installing: boolean
+    installProgress?: { phase: string; percent: number }
+    engineCache?: KnowledgeEngineStatus
+    markitdownVersion: (pythonPath: string) => Promise<string | undefined>
+    structuredParseAvailable: (pythonPath: string) => Promise<boolean>
+    ocrComponentsAvailable: (pythonPath: string) => Promise<boolean>
+    detectGpuAdapter: () => Promise<string | undefined>
+  }
+
+  /** 引擎管理器 + 全部 python 探测桩：任何一次探测调用都会被记录 */
+  function manager(data: string): {
+    instance: KnowledgeEngineManager
+    internals: EngineInternals
+    pythonProbes: Record<string, ReturnType<typeof vi.fn>>
+    cachedStatus: (structuredParseAvailable: boolean) => KnowledgeEngineStatus
+  } {
+    const instance = new KnowledgeEngineManager(join(data, 'engine'), data)
+    const internals = instance as unknown as EngineInternals
+    const pythonProbes = {
+      markitdownVersion: vi.spyOn(internals, 'markitdownVersion').mockResolvedValue('0.1.6'),
+      structuredParseAvailable: vi
+        .spyOn(internals, 'structuredParseAvailable')
+        .mockResolvedValue(true),
+      ocrComponentsAvailable: vi.spyOn(internals, 'ocrComponentsAvailable').mockResolvedValue(true)
+    }
+    vi.spyOn(internals, 'detectGpuAdapter').mockResolvedValue('Test GPU')
+    const cachedStatus = (structuredParseAvailable: boolean): KnowledgeEngineStatus => ({
+      available: true,
+      installing: false,
+      version: '0.1.6',
+      pythonPath: process.execPath,
+      ocrAvailable: true,
+      structuredParseAvailable,
+      message: 'MarkItDown 0.1.6 已就绪',
+      supportedExtensions: ['.pdf']
+    })
+    return { instance, internals, pythonProbes, cachedStatus }
+  }
+
+  function expectNoPythonProbe(pythonProbes: Record<string, ReturnType<typeof vi.fn>>): void {
+    for (const probe of Object.values(pythonProbes)) expect(probe).not.toHaveBeenCalled()
+  }
+
+  it('安装期间 engineStatus 不启动 python 探测：structuredParseAvailable 取缓存值，installing 与 installProgress 照常返回', async () => {
+    const data = tempDir('tizhou-engine-poll-')
+    const { instance, internals, pythonProbes, cachedStatus } = manager(data)
+    const installProgress = { phase: '安装推理运行时 onnxruntime', percent: 60 }
+    internals.installing = true
+    internals.installProgress = installProgress
+    internals.engineCache = cachedStatus(true)
+
+    const status = await instance.engineStatus()
+
+    expect(status).toMatchObject({
+      available: true,
+      pythonPath: process.execPath,
+      structuredParseAvailable: true,
+      installing: true,
+      installProgress,
+      ocrAccelerator: 'cpu',
+      gpuAdapterName: 'Test GPU'
+    })
+    expectNoPythonProbe(pythonProbes)
+
+    // 缓存里记录的是「结构解析组件未就绪」时，安装期间同样原样回缓存值（不派生为 true）
+    internals.engineCache = cachedStatus(false)
+    expect((await instance.engineStatus()).structuredParseAvailable).toBe(false)
+    expectNoPythonProbe(pythonProbes)
+  })
+
+  it('安装期间没有缓存时返回已知的未安装状态，同样不去探测候选解释器', async () => {
+    const data = tempDir('tizhou-engine-poll-nocache-')
+    const { instance, internals, pythonProbes } = manager(data)
+    // 候选解释器路径真实存在：旧实现会在这里启动 python -c 探测版本
+    const previousOverride = process.env.WORKBENCH_MARKITDOWN_PYTHON
+    process.env.WORKBENCH_MARKITDOWN_PYTHON = process.execPath
+    try {
+      internals.installing = true
+      internals.installProgress = { phase: '创建独立虚拟环境', percent: 13 }
+      internals.engineCache = undefined
+
+      const status = await instance.engineStatus()
+
+      expect(status).toMatchObject({
+        available: false,
+        installing: true,
+        ocrAvailable: false,
+        structuredParseAvailable: false,
+        installProgress: { phase: '创建独立虚拟环境', percent: 13 }
+      })
+      expectNoPythonProbe(pythonProbes)
+    } finally {
+      if (previousOverride === undefined) delete process.env.WORKBENCH_MARKITDOWN_PYTHON
+      else process.env.WORKBENCH_MARKITDOWN_PYTHON = previousOverride
+    }
+  })
+
+  it('非安装期行为不变：engineStatus 仍真实派生 structuredParseAvailable 并回填缓存', async () => {
+    const data = tempDir('tizhou-engine-poll-idle-')
+    const { instance, internals, pythonProbes, cachedStatus } = manager(data)
+    internals.installing = false
+    internals.engineCache = cachedStatus(false)
+
+    const status = await instance.engineStatus()
+
+    expect(status.structuredParseAvailable).toBe(true)
+    expect(status.installing).toBe(false)
+    expect(status.installProgress).toBeUndefined()
+    expect(pythonProbes.structuredParseAvailable).toHaveBeenCalledTimes(1)
+    expect(pythonProbes.structuredParseAvailable).toHaveBeenCalledWith(process.execPath)
+  })
+
+  it('installEngine 收尾的安装结果验证仍真实探测，不被安装期短路误判为安装失败', async () => {
+    const data = tempDir('tizhou-engine-verify-')
+    const pythonPath =
+      process.platform === 'win32'
+        ? join(data, 'engine', '.venv', 'Scripts', 'python.exe')
+        : join(data, 'engine', '.venv', 'bin', 'python')
+    mkdirSync(dirname(pythonPath), { recursive: true })
+    writeFileSync(pythonPath, 'stub')
+    const { instance, internals, pythonProbes } = manager(data)
+    vi.spyOn(
+      internals as unknown as {
+        findPythonLauncher: () => Promise<{ command: string; args: string[] }>
+      },
+      'findPythonLauncher'
+    ).mockResolvedValue({ command: 'py', args: [] })
+    vi.spyOn(
+      internals as unknown as { commandRunner: () => CommandRunner },
+      'commandRunner'
+    ).mockReturnValue(async () => ({ stdout: 'pip 24.0', stderr: '' }))
+    vi.spyOn(
+      internals as unknown as {
+        resolveMirrorQueue: () => Promise<Array<{ url: string; label: string }>>
+      },
+      'resolveMirrorQueue'
+    ).mockResolvedValue([{ url: 'https://mirror.invalid/simple', label: '测试源' }])
+    const host = {
+      hasRunningJob: () => false,
+      setRunningChild: vi.fn(),
+      pipInstallWithProgress: vi.fn(async () => undefined),
+      runPipInstall: vi.fn(async () => undefined)
+    }
+
+    const status = await instance.installEngine(host)
+
+    expect(host.pipInstallWithProgress).toHaveBeenCalledTimes(5)
+    expect(status.available).toBe(true)
+    expect(status.version).toBe('0.1.6')
+    expect(status.structuredParseAvailable).toBe(true)
+    // 返回值是验证时刻的状态快照（既有行为）；管理器内部的进度已记为安装完成
+    expect(status.installProgress).toEqual({ phase: '验证安装结果', percent: 97 })
+    expect(internals.installProgress).toEqual({ phase: '安装完成', percent: 100 })
+    expect(pythonProbes.markitdownVersion).toHaveBeenCalledWith(pythonPath)
+    expect(pythonProbes.structuredParseAvailable).toHaveBeenCalledWith(pythonPath)
+    expect(internals.installing).toBe(false)
+  })
+})
+
+describe('engine manager child process cleanup on spawn error', () => {
+  it('子进程启动失败（error 事件）时注销运行中的子进程，不依赖 close 事件', async () => {
+    const data = tempDir('tizhou-engine-spawn-error-')
+    const instance = new KnowledgeEngineManager(join(data, 'engine'), data)
+    const missingPython = join(data, 'missing', 'python.exe')
+    const outputPath = join(data, 'out.md')
+    const file: KnowledgeBuildFile = {
+      sourceId: 'src',
+      relativePath: '题本.pdf',
+      size: 1,
+      state: 'converting',
+      artifactCount: 0,
+      chunkCount: 0
+    }
+    const runs: Array<(setRunningChild: (child?: ChildProcess) => void) => Promise<unknown>> = [
+      (setRunningChild) =>
+        instance.spawnMarkitdownConvert(
+          missingPython,
+          'worker.py',
+          'source.pdf',
+          outputPath,
+          setRunningChild
+        ),
+      (setRunningChild) =>
+        instance.spawnOcrConvert(
+          file,
+          missingPython,
+          'source.pdf',
+          outputPath,
+          () => {},
+          setRunningChild
+        )
+    ]
+
+    for (const run of runs) {
+      const setRunningChild = vi.fn()
+      await expect(run(setRunningChild)).rejects.toThrow()
+      // 登记子进程 → 出错后注销；注销不依赖 close 事件是否触发
+      expect(setRunningChild.mock.calls).toHaveLength(2)
+      expect(setRunningChild.mock.calls[0]?.[0]).toBeInstanceOf(ChildProcess)
+      expect(setRunningChild.mock.calls[1]?.[0]).toBeUndefined()
+    }
   })
 })

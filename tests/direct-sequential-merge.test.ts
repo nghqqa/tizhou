@@ -104,4 +104,48 @@ describe('mergeByDocumentOrder 套内错位校正', () => {
     expect(result.items[0]?.answer).toEqual(['D'])
     expect(result.offsetAdjustedSets).toBe(0)
   })
+
+  it('负偏移且题本多于解析时，循环上限不截断末尾题的配对', () => {
+    const stemA = '2022年中国国内旅游总人次同比约下降了百分之多少'
+    const stemB = '2018至2022年中国国内旅游收入同比增速最大的年份是哪一个'
+    const stemC = '2020年中国国内旅游人均消费支出同比约减少了百分之几'
+    // 题本 3 题，解析册该套首题题号被吞、只剩后两题：偏移 -1，题 2↔解 1、题 3↔解 2
+    const questions = [question(16, 1, stemA), question(16, 2, stemB), question(16, 3, stemC)]
+    const solutions = new Map([solution(16, 1, 'D', stemB), solution(16, 2, 'B', stemC)])
+    const result = mergeByDocumentOrder(questions, solutions, OPTS)
+    expect(result.items.map((item) => [item.num, item.answer.join('')])).toEqual([
+      [2, 'D'],
+      [3, 'B']
+    ])
+    expect(result.paired).toBe(2)
+    expect(result.offsetAdjustedSets).toBe(1)
+    expect(result.verifiedPassed).toBe(2)
+    expect(result.skippedMisaligned).toBe(0)
+  })
+
+  it('负偏移下重印片段不相似的配对仍被错位门禁剔除', () => {
+    const stemB = '2018至2022年中国国内旅游收入同比增速最大的年份是哪一个'
+    const stemC = '2020年中国国内旅游人均消费支出同比约减少了百分之几'
+    const questions = [
+      question(16, 1, '2022年中国国内旅游总人次同比约下降了百分之多少'),
+      question(16, 2, stemB),
+      question(16, 3, stemC)
+    ]
+    // 解 2 与题 3 毫无关系：偏移 -1 时这一对必须被剔除，而不是被顺位配对放行
+    const solutions = new Map([
+      solution(16, 1, 'D', stemB),
+      solution(16, 2, 'B', '完全无关的量子物理实验记录片段')
+    ])
+    const result = mergeByDocumentOrder(questions, solutions, OPTS)
+    expect(result.items.map((item) => item.num)).toEqual([2])
+    expect(result.skippedMisaligned).toBe(1)
+  })
+
+  it('类比推理短题干（如「水：冰」）不再按 8 字门禁丢弃', () => {
+    const questions = [question(16, 1, '水：冰'), question(16, 2, '：。？？！！')]
+    const solutions = new Map([solution(16, 1, 'A'), solution(16, 2, 'B')])
+    const result = mergeByDocumentOrder(questions, solutions, OPTS)
+    expect(result.items.map((item) => item.stem)).toEqual(['水：冰'])
+    expect(result.skippedIncomplete).toBe(1)
+  })
 })

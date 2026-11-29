@@ -120,6 +120,42 @@ export interface JobPipelineHost {
   clearRunningState: () => void
 }
 
+/** 源文件级隔离目录（raw/<sourceId>/）：worker 固定把图片与 _pages.json / _regions.json 写在
+ *  「输出文件所在目录 / images」下，所以让每个源文件的转换输出各占一个目录，图片目录随之隔离。
+ *  多个源文件共用任务级 raw/images 时，sidecar 互相覆盖，别家图片也会被一起归档进转换缓存。 */
+function sourceWorkDir(rawPath: string): string {
+  return join(dirname(rawPath), basename(rawPath, '.md'))
+}
+
+function sourceImagesDir(rawPath: string): string {
+  return join(sourceWorkDir(rawPath), 'images')
+}
+
+/** 任务级旧路径镜像：raw/<sourceId>.md 与 raw/images/ 是既有契约路径，发布
+ *  （knowledge-builder.publish 从 raw/images 拷贝图片资产）与审核页图片解析
+ *  （以 raw/<sourceId>.md 所在目录解析 images/ 相对引用）仍在读取；管线自身不再读它们。 */
+function mirrorToLegacyPaths(workPath: string, rawPath: string): void {
+  copyFileSync(workPath, rawPath)
+  const imagesDir = sourceImagesDir(rawPath)
+  if (!existsSync(imagesDir)) return
+  try {
+    const legacyImagesDir = join(dirname(rawPath), 'images')
+    mkdirSync(legacyImagesDir, { recursive: true })
+    for (const entry of readdirSync(imagesDir, { withFileTypes: true }))
+      if (entry.isFile())
+        copyFileSync(join(imagesDir, entry.name), join(legacyImagesDir, entry.name))
+  } catch {
+    // 镜像失败只影响旧路径上的图片附件，不阻塞文本管线
+  }
+}
+
+/** 回退逐页 OCR 前作废结构解析产物：_regions.json / _pages.json 与结构化图片只对应结构重排
+ *  后的文本，留着会让后续按结构化分支处理 OCR 结果（页码按结构化行序错配），还会被归档进
+ *  OCR 缓存条目。目录按源文件隔离，整体清空不影响同批其它文件。 */
+function discardStructuredOutput(imagesDir: string): void {
+  rmSync(imagesDir, { recursive: true, force: true })
+}
+
 async function convertAndCacheSourceFile(
   host: JobPipelineHost,
   job: StoredJob,
@@ -130,7 +166,7 @@ async function convertAndCacheSourceFile(
   workerPath: string
 ): Promise<{ raw: string; useStructured: boolean }> {
   const conversionCache = host.getConversionCache()
-  const useStructured =
+  let useStructured =
     engine.structuredParseAvailable &&
     isPdfFile(file.relativePath) &&
     !/解析|答案/.test(basename(file.relativePath))
@@ -146,6 +182,17 @@ async function convertAndCacheSourceFile(
   let effectiveConverter = converter
   let ocrQuality: OcrQualityReport | undefined
 
+  // 源文件级隔离：转换输出落在 raw/<sourceId>/（图片目录 = 其下 images/），每次转换前整体清空，
+  // 上一次尝试（含重试）残留的图片与 sidecar 不会混入本次结果。目录名只接受 sourceId 字符，
+  // 防止异常 id 把清空范围扩大到任务目录
+  const workDirName = basename(rawPath, '.md')
+  if (!/^[a-z0-9]+$/i.test(workDirName)) throw new Error('任务输出目录无效')
+  const workDir = join(dirname(rawPath), workDirName)
+  const workPath = join(workDir, basename(rawPath))
+  const imagesDir = join(workDir, 'images')
+  rmSync(workDir, { recursive: true, force: true })
+  mkdirSync(workDir, { recursive: true })
+  // 任务级 raw/images 只剩镜像用途：沿用「每个文件转换前清掉旧 sidecar」的既有行为
   for (const sidecar of ['_regions.json', '_pages.json'])
     rmSync(join(job.outputPath, 'raw', 'images', sidecar), { force: true })
 
@@ -153,13 +200,12 @@ async function convertAndCacheSourceFile(
     ? undefined
     : await conversionCache.fetch(source, converter)
   if (cached) {
-    copyFileSync(cached.markdownPath, rawPath)
+    copyFileSync(cached.markdownPath, workPath)
     if (cached.imagesDir) {
       try {
-        const imagesTarget = join(dirname(rawPath), 'images')
-        mkdirSync(imagesTarget, { recursive: true })
+        mkdirSync(imagesDir, { recursive: true })
         for (const name of readdirSync(cached.imagesDir)) {
-          copyFileSync(join(cached.imagesDir, name), join(imagesTarget, name))
+          copyFileSync(join(cached.imagesDir, name), join(imagesDir, name))
         }
       } catch {
         // 图片恢复失败只影响图表附件，不阻塞文本管线
@@ -171,7 +217,7 @@ async function convertAndCacheSourceFile(
   } else if (useStructured) {
     file.message = '结构解析中（表格还原 / 图形保真）'
     host.saveJob(job)
-    const structuredResult = await host.structuredConvert(engine.pythonPath, source, rawPath)
+    const structuredResult = await host.structuredConvert(engine.pythonPath, source, workPath)
     structuredOk = structuredResult.ok
     if (structuredResult.quality) ocrQuality = structuredResult.quality
     job.cancelRequested ||= host.loadJob(job.id).cancelRequested
@@ -180,48 +226,54 @@ async function convertAndCacheSourceFile(
       effectiveConverter = ocrConverterKey
       file.message = '结构解析不可用，回退 OCR 识别'
       host.saveJob(job)
-      ocrQuality = await host.ocrConvert(job, file, engine.pythonPath, source, rawPath)
+      // 最终文本来自逐页 OCR：按 OCR 分支处理，并作废失败的结构解析残留
+      useStructured = false
+      discardStructuredOutput(imagesDir)
+      ocrQuality = await host.ocrConvert(job, file, engine.pythonPath, source, workPath)
       job.cancelRequested ||= host.loadJob(job.id).cancelRequested
       if (job.cancelRequested) throw new Error('任务已取消')
     }
   } else if (!useOcr) {
     file.message = '正在转换为 Markdown'
     host.saveJob(job)
-    await host.convert(engine.pythonPath, workerPath, source, rawPath)
+    await host.convert(engine.pythonPath, workerPath, source, workPath)
     job.cancelRequested ||= host.loadJob(job.id).cancelRequested
     if (job.cancelRequested) throw new Error('任务已取消')
   } else {
     file.message = `正在逐页检测文字层并识别${host.ocrAcceleratorMode() === 'dml' ? '（GPU 加速）' : ''}`
     host.saveJob(job)
-    ocrQuality = await host.ocrConvert(job, file, engine.pythonPath, source, rawPath)
+    ocrQuality = await host.ocrConvert(job, file, engine.pythonPath, source, workPath)
     job.cancelRequested ||= host.loadJob(job.id).cancelRequested
     if (job.cancelRequested) throw new Error('任务已取消')
   }
 
-  if (statSync(rawPath).size > MAX_RAW_MARKDOWN_BYTES)
+  if (statSync(workPath).size > MAX_RAW_MARKDOWN_BYTES)
     throw new Error(
       useStructured || useOcr
         ? 'OCR 结果超过 20 MB，请先拆分原文件'
         : '转换结果超过 20 MB，请先拆分原文件'
     )
-  const imagesDir = join(dirname(rawPath), 'images')
   if (!cached)
     await conversionCache.store(
       source,
       effectiveConverter,
-      rawPath,
+      workPath,
       ocrQuality,
       existsSync(imagesDir) ? imagesDir : undefined
     )
 
   if (useStructured) {
-    const structuredText = readFileSync(rawPath, 'utf8')
+    const structuredText = readFileSync(workPath, 'utf8')
     if ((structuredText.match(/【参考答案(及正确率)?】/g) ?? []).length >= 3) {
       file.message = '解析册：结构重排不利切块，改用逐页 OCR 文本'
       host.saveJob(job)
+      // 回退后 raw 是逐页 OCR 文本：按 OCR 分支处理（不再读版面块），并作废结构解析留下的
+      // _regions.json / _pages.json 与图片，避免页码按结构化行序错配、残留被归档进 OCR 缓存
+      useStructured = false
+      discardStructuredOutput(imagesDir)
       const ocrCached = await conversionCache.fetch(source, ocrConverterKey)
       if (ocrCached) {
-        copyFileSync(ocrCached.markdownPath, rawPath)
+        copyFileSync(ocrCached.markdownPath, workPath)
         if (ocrCached.imagesDir) {
           try {
             mkdirSync(imagesDir, { recursive: true })
@@ -234,11 +286,11 @@ async function convertAndCacheSourceFile(
         }
         ocrQuality = ocrCached.ocrQuality
       } else {
-        ocrQuality = await host.ocrConvert(job, file, engine.pythonPath, source, rawPath)
+        ocrQuality = await host.ocrConvert(job, file, engine.pythonPath, source, workPath)
         await conversionCache.store(
           source,
           ocrConverterKey,
-          rawPath,
+          workPath,
           ocrQuality,
           existsSync(imagesDir) ? imagesDir : undefined
         )
@@ -248,7 +300,7 @@ async function convertAndCacheSourceFile(
     }
   }
 
-  const raw = readFileSync(rawPath, 'utf8').trim()
+  const raw = readFileSync(workPath, 'utf8').trim()
   file.fromCache = Boolean(cached)
   if (ocrQuality) {
     file.ocrQuality = ocrQuality
@@ -256,7 +308,8 @@ async function convertAndCacheSourceFile(
       `${ocrQuality.textLayerPages}/${ocrQuality.totalPages} 页文字层`,
       ocrQuality.ocrPages > 0 ? `${ocrQuality.ocrPages} 页 OCR` : null,
       ocrQuality.emptyPages > 0 ? `${ocrQuality.emptyPages} 页空白` : null,
-      ocrQuality.averageConfidence
+      // 0 也是实测置信度（worker 以 null 表示没有 OCR 行），须如实显示
+      ocrQuality.averageConfidence != null
         ? `平均置信度 ${(ocrQuality.averageConfidence * 100).toFixed(0)}%`
         : null
     ].filter(Boolean)
@@ -274,12 +327,13 @@ async function convertAndCacheSourceFile(
   file.message = cached
     ? ocrQuality?.structured
       ? '缓存命中：结构解析结果已复用（图表保真）'
-      : ocrQuality?.averageConfidence
+      : ocrQuality?.averageConfidence != null
         ? `缓存命中：平均置信度 ${(ocrQuality.averageConfidence * 100).toFixed(0)}%`
         : '缓存命中：复用上次转换结果'
     : useStructured
       ? '结构解析完成（表格还原 / 图形保真）'
       : 'Markdown 转换完成'
+  mirrorToLegacyPaths(workPath, rawPath)
   host.saveJob(job)
   return { raw, useStructured }
 }
@@ -296,7 +350,8 @@ function classifyDirectFile(params: {
 }): void {
   const { collector, job, file, raw, rawPath, useStructured, subject, subjectLabel } = params
   const ocrQuality = file.ocrQuality
-  const imagesDir = join(dirname(rawPath), 'images')
+  // 本源文件自己的图片 / sidecar 目录（raw/<sourceId>/images），不再读任务级共享目录
+  const imagesDir = sourceImagesDir(rawPath)
   // 优先读取严格行对齐的 _pages.json（新版结构解析与逐页 OCR 均会产出）；
   // 仅当命中历史结构缓存缺少 _pages.json 时，才回退到按块派生的 manifestFromRegions
   let pageManifest = parsePageManifest(readFileSyncSafe(join(imagesDir, '_pages.json')))
@@ -340,9 +395,7 @@ function classifyDirectFile(params: {
   const essays = parseEssayBook(directLines)
   const fileTrainingMarks = solutionMarks === 0 ? countEssayTrainingMarks(directLines) : 0
   collector.trainingMarkers += fileTrainingMarks
-  const regions = useStructured
-    ? loadStructuredRegions(join(dirname(rawPath), 'images'))
-    : undefined
+  const regions = useStructured ? loadStructuredRegions(imagesDir) : undefined
   const graphicCandidate = regions ? isGraphicCandidate(regions) : false
   const graphic =
     graphicCandidate && GRAPHIC_AUTO_STRUCTURE.enabled
@@ -431,6 +484,7 @@ function classifyDirectFile(params: {
     const figureImages = regions?.regions.filter((r) => r.type === 'image' && r.imgPath).length ?? 0
     const capability: ImportCapability =
       useStructured && figureImages >= 5 ? 'image-only-review' : 'unsupported-auto-structure'
+    const preserveId = `kb-${hash(`preserve${file.relativePath}`).slice(0, 19)}`
     collector.directPreservation.push({
       sourceId: file.sourceId,
       relativePath: file.relativePath,
@@ -439,10 +493,12 @@ function classifyDirectFile(params: {
       summary: CAPABILITY_LABELS[capability],
       docs: [
         {
-          id: `kb-${hash(`preserve${file.relativePath}`).slice(0, 19)}`,
+          id: preserveId,
           title: '保留原始资料 · 未能自动结构化',
+          // frontmatter 必须带 id：审核页编辑与 VLM 精校以 frontmatter.id 确认产物身份，缺失即拒绝保存
           markdown: [
             '---',
+            `id: ${JSON.stringify(preserveId)}`,
             'kind: "document"',
             'category: "原始资料"',
             'generatedBy: "direct-import"',
@@ -520,8 +576,11 @@ async function finalizeDirectBatch(
   const batchSeen = new Set<string>()
 
   const pushArtifact = (artifact: StoredArtifact): void => {
+    // 重试时已就绪文件会重新装载进批次池，其产物在上一次运行已入库待审核，可能已被人工
+    // 审核 / 编辑 / 精校：按 id 跳过，不覆盖也不计入本次新入库数（文件级计数由调用方照常累加）
+    if (job.artifactIds.includes(artifact.id)) return
     host.saveArtifact(job, artifact)
-    if (!job.artifactIds.includes(artifact.id)) job.artifactIds.push(artifact.id)
+    job.artifactIds.push(artifact.id)
     staged += 1
   }
 
@@ -582,7 +641,8 @@ async function finalizeDirectBatch(
         const signature = directSignature(
           item.stem,
           item.material ?? '',
-          item.options[0]?.text ?? ''
+          item.options[0]?.text ?? '',
+          item.options[0]?.image ?? ''
         )
         if (existingSignatures.has(signature) || batchSeen.has(signature)) {
           skippedDuplicate += 1
@@ -679,7 +739,12 @@ async function finalizeDirectBatch(
     const materialWarnedGroups = new Set<string>()
     let bookStaged = 0
     for (const item of merged.items) {
-      const signature = directSignature(item.stem, item.material ?? '', item.options[0]?.text ?? '')
+      const signature = directSignature(
+        item.stem,
+        item.material ?? '',
+        item.options[0]?.text ?? '',
+        item.options[0]?.image ?? ''
+      )
       if (existingSignatures.has(signature) || batchSeen.has(signature)) {
         skippedDuplicate += 1
         continue
@@ -768,7 +833,8 @@ async function finalizeDirectBatch(
         explanation: cleanExplanation || '暂无参考答案；可在「申论作答」页配合 AI 批改练习。',
         material: cleanMaterial
       }
-      const signature = directSignature(item.stem, item.material ?? '', '')
+      // 申论题无选项：首选项文字与图片均为空串，语义不变
+      const signature = directSignature(item.stem, item.material ?? '', '', '')
       if (existingSignatures.has(signature) || batchSeen.has(signature)) {
         skippedDuplicate += 1
         continue
@@ -988,6 +1054,43 @@ async function organizeChunksWithAi(
   return artifacts
 }
 
+/** 重试时重新装载已就绪文件：直导批次池（解析册答案、分组答案、题本）只存在于本次运行的内存里，
+ *  重试只重新转换失败文件，上一次已就绪的解析册 / 题本不再进池，重试题本会整体配不到答案
+ *  （解析册失败后重试题本亦然）。已就绪文件的 raw 仍在任务目录，按原路径重跑分类即可恢复；
+ *  其已入库的产物在 finalizeDirectBatch 中按 id 跳过，不覆盖人工审核 / 编辑 / 精校结果。 */
+function reloadReadyDirectFile(params: {
+  job: StoredJob
+  file: KnowledgeBuildFile
+  collector: DirectBatchCollector
+  subject: Subject | 'common'
+  subjectLabel: string
+}): void {
+  const { job, file, collector, subject, subjectLabel } = params
+  const rawPath = join(job.outputPath, 'raw', `${file.sourceId}.md`)
+  let raw: string
+  try {
+    raw = readFileSync(rawPath, 'utf8').trim()
+  } catch {
+    return // raw 已不在任务目录：保持该文件现状，不猜测
+  }
+  if (!raw) return
+  try {
+    // 转换时回退过逐页 OCR 的文件 ocrQuality 不带 structured 标记，按 OCR 分支装载
+    classifyDirectFile({
+      collector,
+      job,
+      file,
+      raw,
+      rawPath,
+      useStructured: file.ocrQuality?.structured === true,
+      subject,
+      subjectLabel
+    })
+  } catch {
+    // 装载失败不影响本次重试：已就绪文件保持现状（其既有产物不被动到）
+  }
+}
+
 export async function executeJobPipeline(host: JobPipelineHost, id: string): Promise<void> {
   try {
     let job = host.loadJob(id)
@@ -1022,7 +1125,15 @@ export async function executeJobPipeline(host: JobPipelineHost, id: string): Pro
       job = host.loadJob(id)
       if (job.cancelRequested) break
       const file = job.files.find((candidate) => candidate.sourceId === entry.sourceId)
-      if (!file || file.state !== 'queued') continue
+      if (!file) continue
+      if (file.state === 'ready') {
+        // 重试：已就绪文件不再转换，但其解析册答案 / 分组答案 / 题本要回到批次池，
+        // 本次重试的文件才配得上上一次已就绪的解析册（或被已就绪的题本用上）
+        if (job.options.mode === 'direct')
+          reloadReadyDirectFile({ job, file, collector, subject, subjectLabel })
+        continue
+      }
+      if (file.state !== 'queued') continue
       job.currentFile = file.relativePath
       file.state = 'converting'
       file.message = '正在转换为 Markdown'

@@ -95,9 +95,10 @@ const CHAPTER_TITLE = /^#{0,4}\s*第[一二三四五六七八九十百0-9]{1,4}[
 // 具名段内分组标题（如四海「图推刷题1」下的「第一组」「第二组」）：重置印制题号但延续段名与段内连续题号
 const SUBGROUP_TITLE = /^#{0,4}\s*第[一二三四五六七八九十0-9]{1,2}组\s*$/
 // 资料分析 / 篇章阅读同套内多篇共享材料分隔头（如「# 二、根据所给材料，回答6～10题。」「阅读下文，回答26~30题。」「材料二」）；
-// 分组 1 捕获起始题号，供状态机在跳号/篇章阅读（如 26~30 题、111~115 题）场景同步 expected
+// 分组 1 捕获起始题号，供状态机在跳号/篇章阅读（如 26~30 题、111~115 题）场景同步 expected；
+// 分组 2 捕获结束题号，供状态机在题号越出该范围后清空本组材料（越界的题不属于这一组）
 const MATERIAL_GROUP_HEADER =
-  /^#{0,4}\s*(?:[一二三四五六七八九十0-9]{1,3}\s*[、.．]\s*)?(?:(?:请?根据(?:所给|以下|下列|下面|上述)?(?:文字|统计|图表)?(?:材料|资料)|阅读(?:下文|下面文章|以下文章|下列文章|材料))[，,]?\s*(?:回答|完成)\s*第?\s*(\d{1,3})\s*[～~—-]\s*\d{1,3}\s*题[。.:：]?|(?:文字|图表|表格|综合)?(?:材料|资料)\s*[一二三四五六七八九十0-9]{1,2}\s*[:：]?)\s*$/
+  /^#{0,4}\s*(?:[一二三四五六七八九十0-9]{1,3}\s*[、.．]\s*)?(?:(?:请?根据(?:所给|以下|下列|下面|上述)?(?:文字|统计|图表)?(?:材料|资料)|阅读(?:下文|下面文章|以下文章|下列文章|材料))[，,]?\s*(?:回答|完成)\s*第?\s*(\d{1,3})\s*[～~—-]\s*(\d{1,3})\s*题[。.:：]?|(?:文字|图表|表格|综合)?(?:材料|资料)\s*[一二三四五六七八九十0-9]{1,2}\s*[:：]?)\s*$/
 // 目录页头与练习册结构性板块提示（不并入共享材料）
 const TOC_HEADER = /^#{0,4}\s*目\s*录\s*$/
 const BOILERPLATE_HEADING =
@@ -153,6 +154,20 @@ const ANSWER_RATE_MARK = /【参考答案及正确率】\s*([A-D]+)(?:[，,]\s*(
 const META_MARK = /【题型(?:与文段类型|分类)】\s*(.+)/
 const EXPLAIN_MARK = /【实战解析】/
 const ORIGIN_MARK = /^[（(]\s*(\d{4})\s*年?\s*([^)）]*?)\s+(\d{1,3})\s*%\s*[)）]/
+// 题号同行起始的真题出处括号（含四位年份，如「（2020联考）」「【2023国考】」）：
+// 解析体内的「1.」带此结构时是新套首题而非正文分点
+const ORIGIN_BRACKET_LEAD = /^[（(【[]\s*(?:19|20)\d{2}\s*年?/
+// 解析体内疑似新套首题向后查找题块标记的最大行数（重印题干、选项、表格/图片之后的【参考答案】）
+const ANSWER_LEAD_LOOKAHEAD = 80
+// 解析册题块的结构标记：答案 / 题型 / 解析
+function isSolutionBlockMark(text: string): boolean {
+  return (
+    ANSWER_MARK.test(text) ||
+    ANSWER_RATE_MARK.test(text) ||
+    META_MARK.test(text) ||
+    EXPLAIN_MARK.test(text)
+  )
+}
 const ANSWER_SECTION =
   /^#{0,4}\s*(?:参考答案|(?:参考)?答案(?:速查|对照表|一览表)|(?:【[^】]{1,12}】)?[^\n]{0,28}题本(?:[（(]?参考)?答案[）)]?)\s*$/
 // 支持冒号缺省（四海「1-5 CADAD 6-10 BABBD」）与冒号形式（花生/酷酷刷「1-5:BBDBC」），全局匹配同行多段
@@ -181,7 +196,8 @@ export function repairDriftedQuestionNumbers(lines: string[]): string[] {
     if (carried !== undefined && line.trim()) {
       // carried 只拼给普通正文行：套标题/答案区/噪声/选项/图片表格行是结构边界，
       // 拼接会破坏结构识别（如"12.练习题02套"不再是合法套标题）。此时丢弃 carried——
-      // 该题号本就来自行尾漂移，宁缺不串
+      // 该题号本就来自行尾漂移，宁缺不串。材料组标题行与题号行（如「# 3. …」「【例题3】…」）
+      // 同理：拼上去会把整行吞成上一题的题干，或让「回答3～4题」的分隔头失效
       const structural =
         SET_TITLE.test(line) ||
         CHAPTER_TITLE.test(line) ||
@@ -191,6 +207,8 @@ export function repairDriftedQuestionNumbers(lines: string[]): string[] {
         ANSWER_SECTION.test(line) ||
         NOISE.test(line) ||
         OPTION_LINE.test(line) ||
+        MATERIAL_GROUP_HEADER.test(line) ||
+        matchQuestionNo(line) !== undefined ||
         /^(!\[|\||<table\b)/i.test(line)
       if (!structural) {
         line = prefix(carried, line)
@@ -207,6 +225,15 @@ export function repairDriftedQuestionNumbers(lines: string[]): string[] {
       out.push(line)
       continue
     }
+    // 材料组分隔头先于题号识别：「2、根据所给材料，回答6～10题。」的阿拉伯序号不是题号，
+    // 期望题号应同步到分组起始号而不是序号 +1
+    const matGroup = line.match(MATERIAL_GROUP_HEADER)
+    if (matGroup) {
+      const rangeStart = Number(matGroup[1] ?? '0')
+      if (rangeStart >= 1 && rangeStart <= 200) expected = rangeStart
+      out.push(line)
+      continue
+    }
     const head = matchQuestionNo(line)
     if (head) {
       const num = head.num
@@ -214,13 +241,6 @@ export function repairDriftedQuestionNumbers(lines: string[]): string[] {
       // 后续真题号不能被死等的期望值卡住
       if (num === 1) expected = 2
       else if (num >= expected && num - expected <= 10) expected = num + 1
-      out.push(line)
-      continue
-    }
-    const matGroup = line.match(MATERIAL_GROUP_HEADER)
-    if (matGroup) {
-      const rangeStart = Number(matGroup[1] ?? '0')
-      if (rangeStart >= 1 && rangeStart <= 200) expected = rangeStart
       out.push(line)
       continue
     }
@@ -458,6 +478,21 @@ function splitGluedQuestionInOption(
 // lineStart 为输入行数组的 0-based 起始行号（TOC 删除行已修正回输入索引），
 // 与调用方 toLines 输出的行号对齐——来源页证据用
 export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
+  const hasUsable = (list: ParsedQuestion[]): boolean =>
+    list.some((question) => question.options.length >= 2)
+  const questions = parseQuestionBookLines(inputLines, true)
+  if (hasUsable(questions)) return questions
+  // 目录页常印「参考答案」条目（页码另起一行）：书尾答案区的 break 会把目录之后的整本正文一并丢弃。
+  // 首遍切不出任何带选项的真题时，把目录阶段（尚无带选项真题时）的答案区标记当目录残行重切一次；
+  // 重切必须切出带选项的真题才采纳，否则维持首遍结果（独立答案册仍按零题走答案册通道，不产出伪题目）
+  const retried = parseQuestionBookLines(inputLines, false)
+  return hasUsable(retried) ? retried : questions
+}
+
+function parseQuestionBookLines(
+  inputLines: string[],
+  breakAtAnswerSection: boolean
+): ParsedQuestion[] {
   const { lines: tocLines, removedRows } = stripTocSetTitleRuns(inputLines)
   // 过滤后索引 → 输入索引（TOC 删除仅发生在书首目录，正文索引平移由此修正）
   const inputIndexOf: number[] = []
@@ -475,9 +510,14 @@ export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
   let nextOption: string | null = null
   let lastLineWasHeader = false
   let currentStartLine = 0
+  // 内嵌答案行已把套号前进到下一个套：紧随其后的套/段标题只负责给这个新套命名，不再前进一次
+  let setOpenedByInlineAnswer = false
   // 套内/篇内共享材料：套标题或「二、根据所给材料…」之后、小题之前的统计表/文字资料，附着给组内小题
   let setMaterial: string[] = []
   let materialRange: { start: number; end: number } | undefined
+  // 当前材料缓冲来自材料组分隔头（而非单题前置材料）时，分隔头声明的结束题号才有约束力
+  let materialFromGroupHeader = false
+  let materialRangeEnd: number | undefined
   const closeQuestion = () => {
     if (current && current.stem) {
       current.lineStart = currentStartLine
@@ -486,6 +526,14 @@ export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
     }
   }
   const createQuestion = (num: number, rest: string, inputLine: number): ParsedQuestion => {
+    // 题号越出材料组声明的范围（如「回答3～4题」之后出现第 5 题）：本组材料不属于它，先清空再建题
+    if (materialFromGroupHeader && materialRangeEnd !== undefined && num > materialRangeEnd) {
+      setMaterial = []
+      materialRange = undefined
+      materialFromGroupHeader = false
+      materialRangeEnd = undefined
+    }
+    setOpenedByInlineAnswer = false
     currentStartLine = inputLine
     expected = num + 1
     nextOption = 'A'
@@ -502,7 +550,24 @@ export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
   }
   for (const [lineIndex, line] of lines.entries()) {
     if (NOISE.test(line)) continue
-    if (ANSWER_SECTION.test(line)) break // 书尾分组答案区不再属于题干
+    if (ANSWER_SECTION.test(line)) {
+      // 书尾分组答案区不再属于题干。目录页的「参考答案」条目出现在任何带选项的真题之前时不是答案区：
+      // 按目录残行跳过（同目录页头：不并入共享材料），并丢弃此前只靠封面/目录「N. 说明」行立起的伪题，
+      // 否则它会把目录与正文一并吞进题干
+      const usableStarted =
+        questions.some((question) => question.options.length >= 2) ||
+        (current !== null && current.options.length >= 2)
+      if (!breakAtAnswerSection && !usableStarted) {
+        current = null
+        nextOption = null
+        setMaterial = []
+        materialRange = undefined
+        materialFromGroupHeader = false
+        materialRangeEnd = undefined
+        continue
+      }
+      break
+    }
     // 目录页头与点线目录引导行不并入共享材料，并清空此前累积的封面文字
     if (!current && (TOC_HEADER.test(line) || TOC_LEADER_TAIL.test(line))) {
       setMaterial = []
@@ -521,15 +586,20 @@ export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
       sectionQuestionCount = 0
       setMaterial = []
       materialRange = undefined
+      materialFromGroupHeader = false
+      materialRangeEnd = undefined
       lastLineWasHeader = false
+      setOpenedByInlineAnswer = true
       continue
     }
     const setTitle = line.match(SET_TITLE)
     if (setTitle) {
       const header = Number(setTitle[1] ?? '0')
-      if (header > setNo && !lastLineWasHeader) {
+      // 内嵌答案行已把套号前进到新套：套标题只做收尾重置，不再按印制套号推高（答案册按内嵌行次序记章）
+      const openedByInlineAnswer = setOpenedByInlineAnswer
+      if (!lastLineWasHeader && (openedByInlineAnswer || header > setNo)) {
         closeQuestion()
-        setNo = header
+        if (!openedByInlineAnswer) setNo = header
         sectionTitle = undefined
         sectionOffset = 0
         sectionQuestionCount = 0
@@ -538,8 +608,11 @@ export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
         nextOption = null
         setMaterial = []
         materialRange = undefined
+        materialFromGroupHeader = false
+        materialRangeEnd = undefined
       }
       lastLineWasHeader = true
+      setOpenedByInlineAnswer = false
       continue
     }
     // 四海/酷酷刷具名段标题（如「考点刷题 1」「套题训练 1」「专项刷题一」「练习1 增量」）：切分新套并记录段名
@@ -547,7 +620,8 @@ export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
       const normalized = normalizeSectionTitle(line)
       if (!lastLineWasHeader && normalized !== sectionTitle) {
         closeQuestion()
-        setNo += 1
+        // 内嵌答案行已把套号前进到新套：段标题只负责命名，不再累加一次（否则与答案册错开一套）
+        if (!setOpenedByInlineAnswer) setNo += 1
         sectionTitle = normalized
         sectionOffset = 0
         sectionQuestionCount = 0
@@ -556,8 +630,11 @@ export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
         nextOption = null
         setMaterial = []
         materialRange = undefined
+        materialFromGroupHeader = false
+        materialRangeEnd = undefined
       }
       lastLineWasHeader = true
+      setOpenedByInlineAnswer = false
       continue
     }
     // 具名段内分组标题（如四海「图推刷题1」下分「第一组/第二组」各 1~10 题）：
@@ -573,6 +650,8 @@ export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
       nextOption = null
       setMaterial = []
       materialRange = undefined
+      materialFromGroupHeader = false
+      materialRangeEnd = undefined
       lastLineWasHeader = false
       continue
     }
@@ -585,7 +664,10 @@ export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
       nextOption = null
       setMaterial = []
       materialRange = undefined
+      materialFromGroupHeader = true
       const rangeStart = Number(materialHeader[1] ?? '0')
+      const rangeEnd = Number(materialHeader[2] ?? '0')
+      materialRangeEnd = rangeEnd >= 1 && rangeEnd <= 200 ? rangeEnd : undefined
       if (rangeStart >= 1 && rangeStart <= 200) expected = rangeStart
       lastLineWasHeader = false
       continue
@@ -628,6 +710,8 @@ export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
         sectionQuestionCount = 0
         setMaterial = []
         materialRange = undefined
+        materialFromGroupHeader = false
+        materialRangeEnd = undefined
         current = createQuestion(1, rest, inputLine)
         continue
       }
@@ -695,6 +779,9 @@ export function parseQuestionBook(inputLines: string[]): ParsedQuestion[] {
           const inputLine = inputIndexOf[lineIndex] ?? lineIndex
           setMaterial = [line]
           materialRange = { start: inputLine, end: inputLine }
+          // 单题前置材料：与上一个材料组分隔头声明的题号范围无关
+          materialFromGroupHeader = false
+          materialRangeEnd = undefined
           continue
         }
         lastOption.text += line
@@ -734,6 +821,30 @@ export function parseSolutionBook(
     current!.lineStart = solutionStartLine
     solutions.set(key, current!)
   }
+  // 解析体内的「1.」是否为真实新套首题的判别证据：同行带真题出处括号（如「1.（2020联考）…」
+  // 「1.【2023国考】…」），或同行/其后（下一题号行、套/段标题之前）紧随题块标记
+  // （【参考答案】/【题型…】/【实战解析】）：重印题干后接这些标记是题块的前导结构，正文分点没有
+  const hasAnswerLeadStructure = (lineIndex: number, line: string, rest: string): boolean => {
+    if (ORIGIN_BRACKET_LEAD.test(rest)) return true
+    if (isSolutionBlockMark(line)) return true
+    const lookaheadEnd = Math.min(lines.length, lineIndex + 1 + ANSWER_LEAD_LOOKAHEAD)
+    for (let next = lineIndex + 1; next < lookaheadEnd; next += 1) {
+      const following = lines[next] ?? ''
+      if (isSolutionBlockMark(following)) return true
+      if (matchQuestionNo(following) || SET_TITLE.test(following) || isNamedSectionTitle(following))
+        return false
+    }
+    return false
+  }
+  // 「【实战解析】」标记后的同行文本（无标记返回 undefined）
+  const explanationTail = (text: string): string | undefined => {
+    const parts = text.split(EXPLAIN_MARK)
+    return parts.length > 1 ? parts.slice(1).join('').trim() : undefined
+  }
+  const appendExplanation = (text: string): void => {
+    if (!text) return
+    current!.explanation += (current!.explanation ? '\n' : '') + quarantineNumberStreamLine(text)
+  }
   for (const [lineIndex, line] of lines.entries()) {
     lineNumber += 1
     solutionStartLine = inputIndexOf[lineIndex] ?? lineIndex
@@ -770,9 +881,12 @@ export function parseSolutionBook(
       // 保留题号同行的重印题干首行（剥离出处括号标记）：资料分析题干多为单行，
       // 丢弃首行会导致 stemExcerpt 只剩 A-D 选项，触发整书配对误拦截
       const stemHead = (origin ? rest.slice(origin[0].length) : rest).trim()
-      if (current && (num === expected || (num > expected && num <= expected + 5))) {
+      const onExpectedOrJump = num === expected || (num > expected && num <= expected + 5)
+      if (onExpectedOrJump && (current || setNo > 0)) {
         // 跳号容错：解析册里常有题干行被吞（如「2.2022年」被当小数），导致后续题号整体
         // 前移一位。允许 ≤5 的前进跳号按真实题号落位，否则一套之内一旦错位整批失配。
+        // 块未开启时（套标题后首条题号行被吞、上一块被终止）与题本对称：已有套号的前提下，
+        // 期望号或 ≤5 的前进跳号同样按真实题号开块，不再把整套解析丢到下一套
         current = {
           set: setNo,
           num,
@@ -806,6 +920,13 @@ export function parseSolutionBook(
         continue
       }
       if (num === 1 && current && current.num >= 5) {
+        if (inExplanation && !hasAnswerLeadStructure(lineIndex, line, rest)) {
+          // 解析体内的正文分点（「1. 第一步…」）不是新套首题：既无真题出处、其后也不紧跟
+          // 题块标记时并入解析，否则伪造出的 (set,1) 块会把下一套的答案串位
+          emit(`Q-EXPLAIN-POINT num=${num} @${lineNumber}`)
+          appendExplanation(line)
+          continue
+        }
         setNo += 1
         current = {
           set: setNo,
@@ -832,6 +953,7 @@ export function parseSolutionBook(
       }
     }
     if (!current) continue
+    const explain = explanationTail(line)
     const answer = line.match(ANSWER_MARK)
     const rateAnswer = line.match(ANSWER_RATE_MARK)
     if (answer || rateAnswer) {
@@ -846,30 +968,39 @@ export function parseSolutionBook(
       // 【参考答案】前的重印文本冻结为配对校验依据
       current.stemExcerpt = excerptLines.join('').slice(0, 160)
       excerptLines = []
-      if (answer) {
-        current.answer = answer[1] ?? ''
-        inExplanation = false
-        continue
+      if (answer) current.answer = answer[1] ?? ''
+      else {
+        current.answer = rateAnswer![1] ?? ''
+        const ratePercent = Number(rateAnswer![2] ?? '')
+        if (Number.isFinite(ratePercent) && ratePercent > 0)
+          current.answerRate = Math.min(1, Math.max(0, ratePercent / 100))
       }
-      current.answer = rateAnswer![1] ?? ''
-      const ratePercent = Number(rateAnswer![2] ?? '')
-      if (Number.isFinite(ratePercent) && ratePercent > 0)
-        current.answerRate = Math.min(1, Math.max(0, ratePercent / 100))
       inExplanation = false
+      // 「【参考答案】A【实战解析】…」同行：答案标记之后的解析文本不丢
+      if (explain !== undefined) {
+        inExplanation = true
+        appendExplanation(explain)
+      }
       continue
     }
     const meta = line.match(META_MARK)
     if (meta) {
-      current.qtype = (meta[1] ?? '').trim()
+      // 「【题型…】…【实战解析】…」同行：题型只取到解析标记前，其后文本属于解析
+      current.qtype = ((meta[1] ?? '').split(EXPLAIN_MARK)[0] ?? '').trim()
       inExplanation = false
+      if (explain !== undefined) {
+        inExplanation = true
+        appendExplanation(explain)
+      }
       continue
     }
-    if (EXPLAIN_MARK.test(line)) {
+    if (explain !== undefined) {
+      // 「【实战解析】」标记同行的剩余文本是解析首行
       inExplanation = true
+      appendExplanation(explain)
       continue
     }
-    if (inExplanation)
-      current.explanation += (current.explanation ? '\n' : '') + quarantineNumberStreamLine(line)
+    if (inExplanation) appendExplanation(line)
     else excerptLines.push(line)
   }
   // 解析清洗阶段：水印剥离/圆圈数字分类/段落重建/可读性检查（纯函数，可独立测试）
@@ -894,6 +1025,24 @@ export interface ParsedAnswerGroupsDetail {
   count: number
 }
 
+// 标题与答案被表格单元格/OCR 合并到同一行（如「第一篇 中心理解 1-5:BBDBC」「考点刷题 1 1-5 ACDDA」）：
+// 以行内首个答案片段为界切出标题头部；没有答案片段或答案顶格（无标题头部）时返回 undefined
+function splitMergedTitleLine(text: string): { title: string; answers: string } | undefined {
+  let start = -1
+  for (const hit of text.matchAll(ANSWER_RANGE_GLOBAL)) {
+    start = hit.index ?? -1
+    break
+  }
+  for (const hit of text.matchAll(SINGLE_ANSWER_GLOBAL)) {
+    const index = (hit.index ?? -1) + (hit[0].length - hit[0].trimStart().length)
+    if (start < 0 || index < start) start = index
+    break
+  }
+  if (start <= 0) return undefined
+  const title = text.slice(0, start).trim()
+  return title ? { title, answers: text.slice(start) } : undefined
+}
+
 // 书尾分组答案 / 独立答案册 / 随节内嵌答案：
 // 支持「第N篇」「考点刷题 1」「练习1 增量」「第一练：①...」等段标题；
 // 支持同行多段与无冒号（四海「1-5 CADAD 6-10 BABBD」）、带冒号（花生/酷酷刷「1-5:BBDBC」）、
@@ -904,11 +1053,39 @@ export function parseAnswerGroupsDetailed(lines: string[]): ParsedAnswerGroupsDe
   const bySection = new Map<string, string>()
   let chapter = 0
   let sectionTitle: string | undefined
+  // 段内偏移：具名段下「第一组/第二组」重置印制题号，段内连续号 = 偏移 + 组内题号（与题本 sectionQuestionNum 同口径）
+  let sectionOffset = 0
+  // 当前段内已记录答案的段内连续号（跨组累计，分组标题据此决定是否前进章节号）
+  let sectionNums = new Set<number>()
   let inAnswerSection = false
   let inlineSectionOpen = false
   let lastEnd = 0
+  // 段内分组标题之后的首个答案片段到来时才能判断组内题号是「重置」（重新从 1 起）还是「连续」：
+  // 只有重置才前进章节号并维护段内偏移（与题本的分组处理对称），连续编号的分组只是视觉分隔，保持既有行为
+  let subgroupPending = false
+
+  const record = (num: number, answer: string): void => {
+    bySet.set(`${chapter}-${num}`, answer)
+    if (!sectionTitle) return
+    const sectionNum = sectionOffset + num
+    sectionNums.add(sectionNum)
+    bySection.set(`${sectionTitle}-${sectionNum}`, answer)
+  }
+
+  // 分组标题后的首个题号不大于上一组结束号 → 题号重置：lastEnd 清零、章节号前进、段内偏移接管连续号
+  const resolveSubgroup = (firstNum: number): void => {
+    if (!subgroupPending) return
+    subgroupPending = false
+    if (!(firstNum <= lastEnd && lastEnd > 0)) return
+    if (sectionNums.size > 0) {
+      chapter += 1
+      sectionOffset = sectionNums.size
+    }
+    lastEnd = 0
+  }
 
   const recordRange = (startRaw: number, printedEnd: number, lettersRaw: string): void => {
+    resolveSubgroup(startRaw)
     if (chapter === 0) chapter = 1
     let start = startRaw
     const letters = lettersRaw.toUpperCase()
@@ -917,9 +1094,7 @@ export function parseAnswerGroupsDetailed(lines: string[]): ParsedAnswerGroupsDe
     for (let offset = 0; offset < count; offset += 1) {
       const ans = letters[offset] ?? ''
       if (!ans) continue
-      const num = start + offset
-      bySet.set(`${chapter}-${num}`, ans)
-      if (sectionTitle) bySection.set(`${sectionTitle}-${num}`, ans)
+      record(start + offset, ans)
     }
     lastEnd = start + count - 1
   }
@@ -936,9 +1111,9 @@ export function parseAnswerGroupsDetailed(lines: string[]): ParsedAnswerGroupsDe
       const num = Number(hit[1] ?? '0')
       const ans = (hit[2] ?? '').toUpperCase()
       if (num <= 0 || !ans) continue
+      resolveSubgroup(num)
       if (chapter === 0) chapter = 1
-      bySet.set(`${chapter}-${num}`, ans)
-      if (sectionTitle) bySection.set(`${sectionTitle}-${num}`, ans)
+      record(num, ans)
       lastEnd = Math.max(lastEnd, num)
       hits += 1
     }
@@ -967,6 +1142,29 @@ export function parseAnswerGroupsDetailed(lines: string[]): ParsedAnswerGroupsDe
       .filter(Boolean)
   }
 
+  const isSubgroupTitle = (text: string): boolean =>
+    Boolean(sectionTitle) && SUBGROUP_TITLE.test(text)
+  const isTitleLine = (text: string): boolean =>
+    CHAPTER_TITLE.test(text) ||
+    isNamedSectionTitle(text) ||
+    ANSWER_SUBSECTION_TITLE.test(text) ||
+    isSubgroupTitle(text)
+  // 章节标题 / 具名段标题 / 中文序号小节 / 段内分组标题：切换章节并重置题号
+  const applyTitle = (title: string): void => {
+    if (isSubgroupTitle(title)) {
+      // 段内分组标题（如四海「图推刷题1」下的「第一组/第二组」）：段名延续；
+      // 章节号与段内偏移等到组内首个题号到来时按「重置 / 连续」判定（见 resolveSubgroup）
+      subgroupPending = true
+      return
+    }
+    subgroupPending = false
+    chapter += 1
+    sectionTitle = isNamedSectionTitle(title) ? normalizeSectionTitle(title) : undefined
+    sectionOffset = 0
+    sectionNums = new Set<number>()
+    lastEnd = 0
+  }
+
   for (const line of lines) {
     if (ANSWER_SECTION.test(line)) {
       inAnswerSection = true
@@ -977,6 +1175,9 @@ export function parseAnswerGroupsDetailed(lines: string[]): ParsedAnswerGroupsDe
     if (!inAnswerSection && INLINE_ANSWER_LINE.test(line)) {
       chapter += 1
       sectionTitle = undefined
+      sectionOffset = 0
+      sectionNums = new Set<number>()
+      subgroupPending = false
       lastEnd = 0
       inlineSectionOpen = true
       const body = line.replace(/^#{0,4}\s*(?:参考)?答案\s*[:：]\s*/, '')
@@ -989,14 +1190,13 @@ export function parseAnswerGroupsDetailed(lines: string[]): ParsedAnswerGroupsDe
     }
     if (!inAnswerSection) continue
     for (const subLine of expandAnswerLine(line)) {
-      if (
-        CHAPTER_TITLE.test(subLine) ||
-        isNamedSectionTitle(subLine) ||
-        ANSWER_SUBSECTION_TITLE.test(subLine)
-      ) {
-        chapter += 1
-        sectionTitle = isNamedSectionTitle(subLine) ? normalizeSectionTitle(subLine) : undefined
-        lastEnd = 0
+      // 标题与答案合并同行（表格单元格或 OCR 粘连）：先按标题头部切换章节，
+      // 再从同行剩余部分提取答案，而不是把整行当标题丢弃
+      const merged = splitMergedTitleLine(subLine)
+      const title = merged ? merged.title : subLine
+      if (isTitleLine(title)) {
+        applyTitle(title)
+        if (merged) extractAnswersFromLine(merged.answers)
         continue
       }
       extractAnswersFromLine(subLine)
@@ -1079,6 +1279,8 @@ export function normalizeOcrText(value: string): string {
 }
 
 const ESSAY_REQUIREMENT_PREFIX = /^#{0,4}\s*要求[:：]/
+// 「要求：」单独成行（内容在后续行）：OCR/结构解析把冒号行与要求正文拆开时的形态
+const ESSAY_STANDALONE_REQUIREMENT = /^#{0,4}\s*要求\s*[:：]\s*$/
 
 function startsEssayStructuralLine(line: string): boolean {
   return (
@@ -1160,6 +1362,16 @@ function buildEssayUnit(entry: EssayUnitEntry, seq: number): ParsedEssayUnit | u
     if (requirementMatch) {
       requirement = (requirementMatch[1] ?? '').replace(ESSAY_DASHED_DECORATION, '').trim()
       requirementIndex = index
+    } else if (ESSAY_STANDALONE_REQUIREMENT.test(line)) {
+      // 「要求：」单独成行：要求正文取自后续行，直到答案头、下一个结构行（资料头/出处/新要求）或单元结束
+      const content: string[] = []
+      for (let next = index + 1; next < body.length; next += 1) {
+        const following = body[next] ?? ''
+        if (ESSAY_ANSWER_HEADER.test(following) || startsEssayStructuralLine(following)) break
+        content.push(following)
+      }
+      requirement = content.join('').replace(ESSAY_DASHED_DECORATION, '').trim()
+      requirementIndex = index
     }
     const originMatch = line.match(ESSAY_ORIGIN_MARK)
     if (originMatch) {
@@ -1190,10 +1402,13 @@ function buildEssayUnit(entry: EssayUnitEntry, seq: number): ParsedEssayUnit | u
       !(paragraph.length <= 16 && startsEssayStructuralLine(paragraph))
   )
   const questionParas: string[] = []
+  // 超长粘连段拆出设问后留给材料的头部（原段 → 去掉设问尾部的剩余部分）
+  const splitHeads = new Map<string, string>()
   // 题干段只从「要求」上方取连续的一段带：典型版式里设问句紧邻出处行与要求，
   // 叙述性段落即使含弱动词也隔在其上，不应倒灌进题干。
   for (let index = paragraphs.length - 1; index >= 0; index -= 1) {
-    let paragraph = paragraphs[index]!
+    const original = paragraphs[index]!
+    let paragraph = original
     if (paragraph.length > 320) {
       // 材料尾段与设问句粘连成超长段时，从最后一个「请」起头截取设问部分
       const lastRequest = paragraph.lastIndexOf('请')
@@ -1202,6 +1417,9 @@ function buildEssayUnit(entry: EssayUnitEntry, seq: number): ParsedEssayUnit | u
         paragraph = tail
     }
     if (paragraph.length > 400 || !ESSAY_QUESTION_PARAGRAPH.test(paragraph)) break
+    // 拆出的设问归题干，材料只留拆分点之前的头部（否则设问句会同时留在材料里）
+    if (paragraph !== original)
+      splitHeads.set(original, original.slice(0, original.length - paragraph.length))
     questionParas.unshift(paragraph)
   }
   const questionFound = questionParas.length > 0
@@ -1217,7 +1435,9 @@ function buildEssayUnit(entry: EssayUnitEntry, seq: number): ParsedEssayUnit | u
   }
 
   const material = joinProseParagraphs(
-    paragraphs.filter((paragraph) => !questionParas.includes(paragraph))
+    paragraphs
+      .filter((paragraph) => !questionParas.includes(paragraph))
+      .map((paragraph) => splitHeads.get(paragraph) ?? paragraph)
   ).join('\n\n')
   const requirementText = requirement ? `要求：${requirement}` : ''
   let stem = joinProseParagraphs(questionParas).join('\n')
@@ -1297,6 +1517,15 @@ export function parseEssayBook(lines: string[]): ParsedEssayBook {
   return { units, skipped }
 }
 
+/** 题干可用性：不以字数设限（类比推理的「水：冰」「词语：词语」是合法短题干），
+ *  只拒绝空题干与去掉图片引用、HTML 标签和标点后不足 2 个实义字符（汉字/字母/数字）的残渣；
+ *  带图片引用的题干（图形题题干即图片）直接可用。选项数量门禁由调用方另行判定。 */
+export function isUsableStem(stem: string | undefined): boolean {
+  const text = String(stem ?? '')
+  if (/!\[[^\]]*\]\([^)]*\)/.test(text)) return true
+  return text.replace(/<[^>]*>/g, '').replace(/[^\p{L}\p{N}]/gu, '').length >= 2
+}
+
 export function mergeDirectQuestions(
   questions: ParsedQuestion[],
   solutions: Map<string, ParsedSolution>,
@@ -1328,7 +1557,8 @@ export function mergeDirectQuestions(
   let verifiable = 0
   const scores: number[] = []
   for (const question of questions) {
-    if (!question.stem || question.stem.length < 8 || question.options.length < 2) {
+    // 空题干 / 标点残渣 / 选项不足仍丢弃；合法短题干（类比推理「水：冰」）不再按 8 字门禁丢弃
+    if (!isUsableStem(question.stem) || question.options.length < 2) {
       skippedIncomplete += 1
       continue
     }
@@ -1413,21 +1643,34 @@ function groupKey(sourceFile: string, set: number): string {
   return `kbg-${createHash('sha256').update(`${sourceFile}\n${set}`).digest('hex').slice(0, 16)}`
 }
 
-// 去重签名：题干+材料全量归一化 + 首选项前缀，跨来源按精确匹配（OCR 与网络文本的标点差异不保证命中）
-export function directSignature(stem: string, material: string, firstOption: string): string {
+// 去重签名：题干+材料全量归一化 + 首选项前缀，跨来源按精确匹配（OCR 与网络文本的标点差异不保证命中）。
+// 首选项为图片（图形推理选项 text 常为空）时，不同题会因题干雷同而同签名误判重复：
+// 可选第 4 参纳入首选项图片引用（为空时签名与三参调用完全一致）
+export function directSignature(
+  stem: string,
+  material: string,
+  firstOption: string,
+  firstOptionImage?: string
+): string {
+  const image = String(firstOptionImage ?? '').replace(/\s+/g, '')
   return `${String(stem ?? '').replace(/\s+/g, '')}|${String(material ?? '').replace(/\s+/g, '')}|${String(
     firstOption ?? ''
   )
     .replace(/\s+/g, '')
-    .slice(0, 50)}`
+    .slice(0, 50)}${image ? `|${image}` : ''}`
 }
 
 // ---- 配对一致性校验：解析册重印题干 vs 题本题干的字符二元组包含度 ----
 
 function normalizeForAlignment(value: string): string {
-  return String(value ?? '')
-    .replace(/[\s\p{P}\p{S}]/gu, '')
-    .slice(0, 140)
+  return (
+    String(value ?? '')
+      // 图片引用与 HTML 标签（RapidDoc 表格/换行）两侧版本不一，不参与相似度
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/<\/?[a-zA-Z][^>]*>/g, '')
+      .replace(/[\s\p{P}\p{S}]/gu, '')
+      .slice(0, 140)
+  )
 }
 
 export function alignmentScore(stem: string, stemExcerpt: string | undefined): number {
@@ -1438,10 +1681,12 @@ export function alignmentScore(stem: string, stemExcerpt: string | undefined): n
   const queryGrams = new Set<string>()
   for (let index = 0; index + 1 < query.length; index += 1)
     queryGrams.add(query.slice(index, index + 2))
+  // 重印片段里的二元组去重：重复出现的片段只计一次，得分不超过 1
+  const targetGrams = new Set<string>()
+  for (let index = 0; index + 1 < target.length; index += 1)
+    targetGrams.add(target.slice(index, index + 2))
   let hit = 0
-  for (let index = 0; index + 1 < target.length; index += 1) {
-    if (queryGrams.has(target.slice(index, index + 2))) hit += 1
-  }
+  for (const gram of targetGrams) if (queryGrams.has(gram)) hit += 1
   return hit / queryGrams.size
 }
 

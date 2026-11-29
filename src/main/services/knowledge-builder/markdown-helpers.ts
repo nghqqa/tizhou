@@ -196,14 +196,25 @@ export function assertFrontmatterIntact(
     throw new Error('保存失败：选项 key 与图片绑定（options[].key/image）必须保持不变')
 }
 
-function sectionBetween(body: string, startHeading: string, stop: RegExp): string | undefined {
+function sectionBetween(
+  body: string,
+  startHeading: string,
+  stop: RegExp,
+  fallbackStop?: RegExp
+): string | undefined {
   const header = body.indexOf(startHeading)
   if (header < 0) return undefined
   const lineEnd = body.indexOf('\n', header)
   if (lineEnd < 0) return undefined
   const rest = body.slice(lineEnd + 1)
   const matched = rest.match(stop)
-  return (matched && matched.index !== undefined ? rest.slice(0, matched.index) : rest).trim()
+  const index =
+    matched && matched.index !== undefined
+      ? matched.index
+      : fallbackStop
+        ? rest.match(fallbackStop)?.index
+        : undefined
+  return (index !== undefined ? rest.slice(0, index) : rest).trim()
 }
 
 function optionTextsFrom(body: string): Array<{ key: string; text: string }> {
@@ -224,7 +235,9 @@ export function syncFrontmatterFromBody(
   body: string
 ): Record<string, unknown> {
   const synced: Record<string, unknown> = { ...data }
-  const material = sectionBetween(body, '## 共享材料', /^\s*#\s/m)
+  // 共享材料内部可能带 # 标题（如「# 二、根据所给材料，回答6～10题。」）：结束位置锚定下一个
+  // 「# 题目」标题；找不到该标题时才沿用「任意 # 标题」的旧兜底，避免材料被提前截断
+  const material = sectionBetween(body, '## 共享材料', /\n# 题目/, /^\s*#\s/m)
   if (material) synced.material = material
   const stem = sectionBetween(body, '# 题目', /^\s*##/m)
   if (stem) synced.stem = stem
@@ -251,6 +264,16 @@ export function serializeFrontmatter(data: Record<string, unknown>, body: string
   return `${lines.join('\n')}\n`
 }
 
+/** 图片引用保底：原正文里的所有 images/ 引用必须在修订正文里保留（防 VLM 删图），缺失即拒绝该建议 */
+function assertImageReferencesKept(originalBody: string, correctedBody: string): void {
+  const originalImages = [
+    ...new Set([...originalBody.matchAll(/images\/[^\s)\]]+/g)].map((m) => m[0]))
+  ]
+  const missingImages = originalImages.filter((reference) => !correctedBody.includes(reference))
+  if (missingImages.length > 0)
+    throw new Error(`修订正文丢失了图片引用（${missingImages.join('、')}），已拒绝本次建议`)
+}
+
 /** 修订正文重组完整 Markdown：红线字段强校验 + 图片引用保底 + material/stem/options[].text/explanation */
 export function rebuildArtifactMarkdown(originalMarkdown: string, correctedBody: string): string {
   if (/^\s*---/.test(correctedBody.trimStart()))
@@ -259,13 +282,7 @@ export function rebuildArtifactMarkdown(originalMarkdown: string, correctedBody:
   const originalData = original.data as Record<string, unknown>
   if (!originalData || Object.keys(originalData).length === 0)
     throw new Error('产物缺少 YAML frontmatter，无法安全重组精校结果')
-  // 图片引用保底：原正文的所有 images/ 引用必须在修订正文中保留（防 VLM 删图）
-  const originalImages = [
-    ...new Set([...original.content.matchAll(/images\/[^\s)\]]+/g)].map((m) => m[0]))
-  ]
-  const missingImages = originalImages.filter((reference) => !correctedBody.includes(reference))
-  if (missingImages.length > 0)
-    throw new Error(`修订正文丢失了图片引用（${missingImages.join('、')}），已拒绝本次建议`)
+  assertImageReferencesKept(original.content, correctedBody)
   const synced = syncFrontmatterFromBody(originalData, correctedBody)
   return serializeFrontmatter(synced, correctedBody)
 }
@@ -308,7 +325,8 @@ export function materialSectionRange(markdown: string): { start: number; end: nu
   return { start: bodyStart + 2, end: nextSection }
 }
 
-/** scope=material：只替换共享材料区块，并把修正文本同步回 frontmatter.material */
+/** scope=material：只替换共享材料区块，并把修正文本同步回 frontmatter.material；
+ *  修订后材料丢失原正文里的图片引用时抛错拒绝该建议（与 rebuildArtifactMarkdown 同一保底） */
 export function applyCorrectedMaterial(
   originalMarkdown: string,
   correctedMaterial: string
@@ -318,6 +336,7 @@ export function applyCorrectedMaterial(
   const range = materialSectionRange(parsed.body)
   if (!range) return originalMarkdown
   const newBody = `${parsed.body.slice(0, range.start)}${correctedMaterial.trim()}${parsed.body.slice(range.end)}`
+  assertImageReferencesKept(parsed.body, newBody)
   const synced = syncFrontmatterFromBody(matter(originalMarkdown).data, newBody)
   return serializeFrontmatter(synced, newBody)
 }

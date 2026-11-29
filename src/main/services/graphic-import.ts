@@ -121,7 +121,14 @@ export function extractGraphicQuestions(regions: StructuredRegions): GraphicExtr
     const usableImages = blocks.filter((block) => block.type === 'image' && block.imgPath)
     // 本书实测版式：一页一道题（多个题号文本重复同一题干时仍按一页一题处理）
     const trigger = triggers[0]!
-    const rest = trigger.text.replace(QUESTION_TRIGGER, '$2').trim()
+    // 「N.」形态的题干在分组 $2，「【例题N】」形态在分组 $4（此时 $2 未参与匹配）：
+    // 按实际命中的分支取题干，否则例题形态的题干文字会被整体丢弃
+    const rest = trigger.text
+      .replace(
+        QUESTION_TRIGGER,
+        (_match, ...groups: Array<string | undefined>) => groups[1] ?? groups[3] ?? ''
+      )
+      .trim()
     const bodyTexts = blocks
       .filter(
         (block) => block.type === 'text' && block !== trigger && !noise.has(block.text.trim())
@@ -285,8 +292,10 @@ export function buildGraphicPreservation(
     items.push({
       id,
       title: `图形推理图片题 · 第 ${page + 1} 页`,
+      // frontmatter 必须带 id：审核页编辑与 VLM 精校以 frontmatter.id 确认产物身份，缺失即拒绝保存
       markdown: [
         '---',
+        `id: ${JSON.stringify(id)}`,
         'kind: "document"',
         `subject: "xingce"`,
         `category: "图形推理-原始页面"`,
@@ -332,6 +341,36 @@ function matchAnchorNum(text: string): number | undefined {
   if (example) return Number(example[1])
   const match = text.match(QUESTION_ANCHOR)
   return match ? Number(match[1]) : undefined
+}
+
+/** 封面 / 答题须知里的「1., 2.」编号会在真正的第 1 题之前形成一段很短的伪卷段
+ *  （号序列 1,2,3 回落到 1，被「题号回落或重复即切段」规则切成首段），按出现顺序对齐会把
+ *  第一套题锁死在这段假锚点上。卷段数多于套数时，若首段覆盖第一套题号的数量少于下一段，
+ *  判定为伪卷段丢弃（可连续多段）；卷段数与套数相等（含题号漂移缺锚点、整段只剩 1 个
+ *  锚点的场景）或首段覆盖不弱于下一段（多出的是书尾编号等尾段）时保持原对齐。 */
+function dropLeadingNoticeSegments(
+  segments: Array<{ start: number; end: number }>,
+  anchors: Array<{ num: number; index: number }>,
+  questions: ParsedQuestion[],
+  setOrder: number[]
+): void {
+  const firstSet = setOrder[0]
+  if (firstSet === undefined) return
+  const firstSetNums = new Set(
+    questions.filter((question) => question.set === firstSet).map((question) => question.num)
+  )
+  const covered = (segment: { start: number; end: number }): number => {
+    let count = 0
+    for (let k = segment.start; k < segment.end; k += 1)
+      if (firstSetNums.has(anchors[k]!.num)) count += 1
+    return count
+  }
+  while (
+    segments.length > setOrder.length &&
+    segments.length >= 2 &&
+    covered(segments[1]!) > covered(segments[0]!)
+  )
+    segments.shift()
 }
 
 export interface GraphicBindingSummary {
@@ -494,9 +533,11 @@ function placeholderOptions(question: ParsedQuestion): boolean {
   })
 }
 
-// 题干里散落的选项标签行（"A"、"B.B"、"A.A B.B C.C D.D"）不是题干内容
+// 题干里散落的选项标签行（"A"、"B.B"、"A.A B.B C.C D.D"）不是题干内容。
+// 等价语言：字母开头，相邻字母之间至多一个分隔符，结尾可带一个分隔符；写成无嵌套量词的
+// 线性形式（原写法 `([A-D]([.、．][A-D]?)?)+` 的可选内层与外层循环可多重切分，长串回溯爆炸）
 function isLabelDebris(line: string): boolean {
-  return /^([A-DＡ-Ｄ]([.、．][A-DＡ-Ｄ]?)?)+$/.test(line.replace(/\s+/g, ''))
+  return /^[A-DＡ-Ｄ](?:[.、．]?[A-DＡ-Ｄ])*[.、．]?$/.test(line.replace(/\s+/g, ''))
 }
 
 // 题干里已有的图片引用去重后重排：先文字，再题干图（按版面顺序）；
@@ -613,6 +654,7 @@ export function bindGraphicOptionsByGeometry(
   // question.set 与卷段按出现顺序对齐：OCR 把套边界整个吞掉时卷段数少于 set 数，
   // 超出的 set 复用最后一个卷段（退化为段内顺序匹配，不优于原行为也不更差）
   const setOrder = [...new Set(questions.map((question) => question.set))].sort((a, b) => a - b)
+  dropLeadingNoticeSegments(segments, anchors, questions, setOrder)
   const segmentOfSet = new Map<number, { start: number; end: number }>()
   setOrder.forEach((set, position) => {
     segmentOfSet.set(set, segments[Math.min(position, segments.length - 1)]!)

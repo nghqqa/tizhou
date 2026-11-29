@@ -8,12 +8,22 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import matter from 'gray-matter'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { basePromptForPurpose, FEATURE_PROMPTS, taskDataEnvelope } from '../src/shared/prompts'
+import type { OcrQualityReport } from '../src/shared/contracts'
+import { DatabaseService } from '../src/main/services/database'
 import { KnowledgeBuilderService } from '../src/main/services/knowledge-builder'
 import type { AiService } from '../src/main/services/ai'
+import type { RegionBlock } from '../src/main/services/import-quality'
 import type { VaultService } from '../src/main/services/vault'
+
+// 去重签名：包一层记录调用参数的实现（行为不变），用于断言各调用点是否传入首选项图片
+vi.mock('../src/main/services/question-import', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/main/services/question-import')>()
+  return { ...actual, directSignature: vi.fn(actual.directSignature) }
+})
 
 const temporaryDirectories: string[] = []
 
@@ -867,4 +877,679 @@ describe('publish gate and direct-batch asset isolation', () => {
     )
     expect(job2.artifacts).toHaveLength(3)
   }, 35_000)
+
+  describe('源文件级图片隔离 / 解析册回退 OCR / 重试装载 / 保留资料 id / 去重签名', () => {
+    const STRUCTURED_QUALITY: OcrQualityReport = {
+      totalPages: 2,
+      textLayerPages: 2,
+      ocrPages: 0,
+      emptyPages: 0,
+      ocrLineCount: 0,
+      lowConfidenceLines: 0,
+      removedPageNumbers: 0,
+      warnings: [],
+      structured: true,
+      tableRegions: 0,
+      figureRegions: 1,
+      discardedRegions: 0
+    }
+    const OCR_QUALITY: OcrQualityReport = {
+      totalPages: 2,
+      textLayerPages: 0,
+      ocrPages: 2,
+      emptyPages: 0,
+      ocrLineCount: 40,
+      lowConfidenceLines: 0,
+      removedPageNumbers: 0,
+      warnings: [],
+      averageConfidence: 0.92
+    }
+    const PROSE =
+      '资料分析方法讲义。先识别基期与现期，再确定题目要求的是增长量、增长率还是基期量。列式后统一单位，并用数量级快速检查结果。遇到复杂表格时，先定位行列，再读取数据，避免把累计值当成当期值。'
+    const fakeAi = {
+      getConfig: () => ({ provider: 'ollama', hasApiKey: false })
+    } as unknown as AiService
+    const DIRECT_OPTIONS = {
+      mode: 'direct' as const,
+      quality: 'standard' as const,
+      subject: 'xingce' as const,
+      tags: [],
+      instruction: '',
+      rightsConfirmed: true
+    }
+
+    type Convert = (
+      pythonPath: string,
+      workerPath: string,
+      sourcePath: string,
+      outputPath: string
+    ) => Promise<void>
+
+    const listing = (directory: string): string[] | null =>
+      existsSync(directory) ? readdirSync(directory).sort() : null
+
+    /** 按 worker 约定落盘：markdown 写到 rawPath，图片与 sidecar 写到其同级的 images/ */
+    function writeWorkerOutput(
+      rawPath: string,
+      markdown: string,
+      images: Record<string, string>
+    ): void {
+      writeFileSync(rawPath, markdown, 'utf8')
+      if (Object.keys(images).length === 0) return
+      const imagesDir = join(dirname(rawPath), 'images')
+      mkdirSync(imagesDir, { recursive: true })
+      for (const [name, content] of Object.entries(images))
+        writeFileSync(join(imagesDir, name), content, 'utf8')
+    }
+
+    /** 引擎桩：结构解析与 OCR 均可用（PDF 走结构解析），三种转换都走注入实现 */
+    function useFakeStructuredEngine(
+      service: KnowledgeBuilderService,
+      convert: Convert,
+      structured: (sourcePath: string, rawPath: string) => void,
+      ocr: (sourcePath: string, outputPath: string) => void
+    ): void {
+      vi.spyOn(service, 'engineStatus').mockResolvedValue({
+        available: true,
+        installing: false,
+        version: 'test',
+        pythonPath: 'test-python',
+        ocrAvailable: true,
+        structuredParseAvailable: true,
+        message: 'Test conversion engine is ready',
+        supportedExtensions: ['.pdf', '.txt']
+      })
+      const target = service as unknown as {
+        convert: Convert
+        structuredConvert: (
+          pythonPath: string,
+          sourcePath: string,
+          rawPath: string
+        ) => Promise<{ ok: boolean; quality?: OcrQualityReport }>
+        ocrConvert: (
+          job: unknown,
+          file: unknown,
+          pythonPath: string,
+          sourcePath: string,
+          outputPath: string
+        ) => Promise<OcrQualityReport | undefined>
+      }
+      vi.spyOn(target, 'convert').mockImplementation(convert)
+      vi.spyOn(target, 'structuredConvert').mockImplementation(
+        async (_pythonPath, sourcePath, rawPath) => {
+          structured(sourcePath, rawPath)
+          return { ok: true, quality: STRUCTURED_QUALITY }
+        }
+      )
+      vi.spyOn(target, 'ocrConvert').mockImplementation(
+        async (_job, _file, _pythonPath, sourcePath, outputPath) => {
+          ocr(sourcePath, outputPath)
+          return OCR_QUALITY
+        }
+      )
+    }
+
+    /** MarkItDown 直转桩：shouldFail 命中的来源文件转换失败（模拟首次运行失败、重试成功） */
+    function useFailingConversionEngine(
+      service: KnowledgeBuilderService,
+      shouldFail: (sourcePath: string) => boolean
+    ): void {
+      useFakeConversionEngine(service)
+      const target = service as unknown as { convert: Convert }
+      vi.spyOn(target, 'convert').mockImplementation(
+        async (_pythonPath, _workerPath, sourcePath, outputPath) => {
+          if (shouldFail(sourcePath)) throw new Error('模拟转换失败')
+          writeFileSync(outputPath, readFileSync(sourcePath, 'utf8'), 'utf8')
+        }
+      )
+    }
+
+    /** 替换转换缓存：store 记录调用参数（第 5 参 = 归档的图片目录） */
+    function useRecordingCache(
+      service: KnowledgeBuilderService,
+      fetch: (sourcePath: string, converter: string) => Promise<unknown> = async () => undefined
+    ) {
+      const cache = {
+        fetch: vi.fn(fetch),
+        store: vi.fn(async (..._args: unknown[]) => undefined),
+        stats: () => ({ entries: [], totalBytes: 0 }),
+        clear: () => ({ removed: 0 })
+      }
+      ;(service as unknown as { conversionCache: unknown }).conversionCache = cache
+      return cache
+    }
+
+    async function waitForJob(service: KnowledgeBuilderService, jobId: string) {
+      let job = service.getJob(jobId)
+      const deadline = Date.now() + 30_000
+      while (['queued', 'running', 'cancelling'].includes(job.status) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        job = service.getJob(jobId)
+      }
+      return job
+    }
+
+    async function runDirect(service: KnowledgeBuilderService, source: string) {
+      const scan = service.scan(source)
+      const started = await service.startJob({
+        sourcePath: source,
+        fileIds: scan.files.filter((item) => item.eligible).map((item) => item.id),
+        options: DIRECT_OPTIONS
+      })
+      return waitForJob(service, started.id)
+    }
+
+    function newService(
+      data: string,
+      vaults: unknown = fakeVaults().vault
+    ): KnowledgeBuilderService {
+      return new KnowledgeBuilderService(
+        data,
+        process.cwd(),
+        fakeAi,
+        vaults as unknown as VaultService
+      )
+    }
+
+    const answerOf = (markdown: string): string[] => matter(markdown).data.answer as string[]
+
+    // 三道图推题：选项只有字母占位，选项图由版面坐标几何绑定写入
+    const GRAPHIC_STEMS = [25, 24, 23].map(
+      (year) =>
+        `（${year}国考）从所给的四个选项中，选择最合适的一个填入问号处，使之呈现一定的规律性：`
+    )
+    const graphicBook = (stems: string[]): string =>
+      [
+        '练习题 1 套',
+        ...[1, 2, 3].flatMap((num) => [`${num}.${stems[num - 1]}`, 'A.A', 'B.B', 'C.C', 'D.D'])
+      ].join('\n')
+    const graphicSolution = (stems: string[]): string =>
+      [1, 2, 3]
+        .flatMap((num, index) => [
+          `${num}.${stems[index]}`,
+          `【参考答案】${'ABC'[index]}`,
+          '【实战解析】',
+          `图形解析${num}。`
+        ])
+        .join('\n')
+    // 每题：题号锚点 + 2×2 选项图 + 图下 A-D 标签（与 graphic-import 几何绑定夹具同一版式）
+    function graphicRegions(stems: string[]): RegionBlock[] {
+      const blocks: RegionBlock[] = []
+      for (const [index, num] of [1, 2, 3].entries()) {
+        const top = index * 1000
+        blocks.push({
+          type: 'text',
+          page: 0,
+          bbox: [20, top + 100, 869, top + 146],
+          imgPath: '',
+          text: `${num}.${stems[index]}`
+        })
+        for (const [x, y, key] of [
+          [100, 300, 'a'],
+          [400, 300, 'b'],
+          [100, 520, 'c'],
+          [400, 520, 'd']
+        ] as const)
+          blocks.push({
+            type: 'image',
+            page: 0,
+            bbox: [x, top + y, x + 150, top + y + 150],
+            imgPath: `images/q${num}-opt-${key}.png`,
+            text: ''
+          })
+        for (const [x, y, key] of [
+          [165, 460, 'A'],
+          [465, 460, 'B'],
+          [165, 680, 'C'],
+          [465, 680, 'D']
+        ] as const)
+          blocks.push({
+            type: 'text',
+            page: 0,
+            bbox: [x, top + y, x + 20, top + y + 20],
+            imgPath: '',
+            text: key
+          })
+      }
+      return blocks
+    }
+
+    it('每个源文件的图片与 sidecar 落在各自目录：缓存只归档本文件的图片，不混入同批其它文件', async () => {
+      const data = temporaryDirectory('tizhou-kb-iso-data-')
+      const source = temporaryDirectory('tizhou-kb-iso-source-')
+      writeFileSync(join(source, '题本A.pdf'), 'pdf placeholder')
+      writeFileSync(join(source, '题本B.pdf'), 'pdf placeholder')
+      writeFileSync(join(source, '讲义.txt'), PROSE)
+      const service = newService(data)
+      useFakeStructuredEngine(
+        service,
+        async (_pythonPath, _workerPath, sourcePath, outputPath) => {
+          writeFileSync(outputPath, readFileSync(sourcePath, 'utf8'), 'utf8')
+        },
+        (sourcePath, rawPath) => {
+          const name = sourcePath.endsWith('题本A.pdf') ? 'a' : 'b'
+          writeWorkerOutput(rawPath, QUESTION_BOOK, {
+            [`${name}-1.png`]: 'png',
+            '_regions.json': JSON.stringify({
+              pages: 1,
+              regions: [
+                {
+                  type: 'image',
+                  page: 0,
+                  bbox: [0, 0, 10, 10],
+                  imgPath: `images/${name}-1.png`,
+                  text: ''
+                }
+              ]
+            }),
+            '_pages.json': JSON.stringify({
+              pages: [{ pageNumber: 1, source: 'structured', lines: QUESTION_BOOK.split('\n') }]
+            })
+          })
+        },
+        () => {
+          throw new Error('本用例不应触发 OCR')
+        }
+      )
+      const cache = useRecordingCache(service)
+
+      const job = await runDirect(service, source)
+      expect(job.files.map((file) => file.state)).toEqual(['ready', 'ready', 'ready'])
+
+      // 缓存归档目录 = 各自的 raw/<sourceId>/images，只含本文件的图片与 sidecar
+      const archivedFor = (name: string): string[] | null | undefined => {
+        const call = cache.store.mock.calls.find((args) => String(args[0]).endsWith(name))
+        expect(call).toBeDefined()
+        return call![4] ? listing(call![4] as string) : undefined
+      }
+      expect(archivedFor('题本A.pdf')).toEqual(['_pages.json', '_regions.json', 'a-1.png'])
+      // 修复前：共用任务级 raw/images，B 的缓存条目连 A 的图片一起归档
+      expect(archivedFor('题本B.pdf')).toEqual(['_pages.json', '_regions.json', 'b-1.png'])
+      // MarkItDown 直转的文件没有自己的图片：不归档任何图片
+      expect(archivedFor('讲义.txt')).toBeUndefined()
+
+      const fileA = job.files.find((file) => file.relativePath === '题本A.pdf')!
+      const fileB = job.files.find((file) => file.relativePath === '题本B.pdf')!
+      expect(existsSync(join(job.outputPath, 'raw', fileA.sourceId, 'images', 'a-1.png'))).toBe(
+        true
+      )
+      expect(existsSync(join(job.outputPath, 'raw', fileA.sourceId, 'images', 'b-1.png'))).toBe(
+        false
+      )
+      expect(existsSync(join(job.outputPath, 'raw', fileB.sourceId, 'images', 'b-1.png'))).toBe(
+        true
+      )
+      expect(existsSync(join(job.outputPath, 'raw', fileB.sourceId, 'images', 'a-1.png'))).toBe(
+        false
+      )
+      // 旧路径镜像保留给发布与审核页：raw/<sourceId>.md 与任务级 raw/images
+      for (const file of job.files)
+        expect(existsSync(join(job.outputPath, 'raw', `${file.sourceId}.md`))).toBe(true)
+      expect(listing(join(job.outputPath, 'raw', 'images'))).toEqual(
+        expect.arrayContaining(['a-1.png', 'b-1.png'])
+      )
+    }, 35_000)
+
+    it('解析册回退逐页 OCR：作废结构解析的 sidecar 与图片，OCR 缓存条目只带 OCR 自己的页清单', async () => {
+      const data = temporaryDirectory('tizhou-kb-fallback-data-')
+      const source = temporaryDirectory('tizhou-kb-fallback-source-')
+      writeFileSync(join(source, '参考详解.pdf'), 'pdf placeholder')
+      const service = newService(data)
+      const ocrPages = JSON.stringify({
+        pages: [{ pageNumber: 2, source: 'ocr', lines: SOLUTION_BOOK.split('\n') }]
+      })
+      useFakeStructuredEngine(
+        service,
+        async () => {
+          throw new Error('本用例不应走 MarkItDown')
+        },
+        (_sourcePath, rawPath) => {
+          // 结构解析成功但产出解析册版式（≥3 个【参考答案】），随后回退逐页 OCR
+          writeWorkerOutput(rawPath, SOLUTION_BOOK, {
+            'fig.png': 'png',
+            '_regions.json': '{"pages":1,"regions":[]}',
+            '_pages.json': JSON.stringify({
+              pages: [{ pageNumber: 1, source: 'structured', lines: ['练习题 1 套'] }]
+            })
+          })
+        },
+        (_sourcePath, rawPath) =>
+          writeWorkerOutput(rawPath, SOLUTION_BOOK, { '_pages.json': ocrPages })
+      )
+      const cache = useRecordingCache(service)
+
+      const job = await runDirect(service, source)
+      const file = job.files[0]!
+      expect(file.state).toBe('ready')
+      expect(file.message).toContain('解析册')
+      expect(file.ocrQuality?.structured).toBeUndefined()
+
+      // 修复前：共用的 raw/images 里残留 _regions.json 与结构化图片
+      const imagesDir = join(job.outputPath, 'raw', file.sourceId, 'images')
+      expect(listing(imagesDir)).toEqual(['_pages.json'])
+      expect(readFileSync(join(imagesDir, '_pages.json'), 'utf8')).toBe(ocrPages)
+      const ocrStore = cache.store.mock.calls.find((args) => String(args[1]).startsWith('ocr@'))
+      expect(ocrStore).toBeDefined()
+      expect(listing(ocrStore![4] as string)).toEqual(['_pages.json'])
+    }, 35_000)
+
+    it('解析册回退命中 OCR 缓存：不残留结构解析页清单，解析册页码证据不按结构化行序错配', async () => {
+      const data = temporaryDirectory('tizhou-kb-fbcache-data-')
+      const source = temporaryDirectory('tizhou-kb-fbcache-source-')
+      writeFileSync(join(source, '题本.pdf'), 'pdf placeholder')
+      writeFileSync(join(source, '参考详解.pdf'), 'pdf placeholder')
+      const ocrMarkdown = join(data, 'ocr-cached.md')
+      writeFileSync(ocrMarkdown, SOLUTION_BOOK, 'utf8')
+      const service = newService(data)
+      useFakeStructuredEngine(
+        service,
+        async () => {
+          throw new Error('本用例不应走 MarkItDown')
+        },
+        (sourcePath, rawPath) => {
+          const solutionBook = sourcePath.endsWith('参考详解.pdf')
+          writeWorkerOutput(
+            rawPath,
+            solutionBook ? SOLUTION_BOOK : QUESTION_BOOK,
+            solutionBook
+              ? {
+                  'fig.png': 'png',
+                  '_regions.json': '{"pages":1,"regions":[]}',
+                  // 结构化页清单：行数与结构化文本一致、全部落在第 1 页（与 OCR 文本并非同一份行序）
+                  '_pages.json': JSON.stringify({
+                    pages: [
+                      { pageNumber: 1, source: 'structured', lines: SOLUTION_BOOK.split('\n') }
+                    ]
+                  })
+                }
+              : {
+                  '_pages.json': JSON.stringify({
+                    pages: [
+                      { pageNumber: 1, source: 'structured', lines: QUESTION_BOOK.split('\n') }
+                    ]
+                  })
+                }
+          )
+        },
+        () => {
+          throw new Error('命中 OCR 缓存，不应重新 OCR')
+        }
+      )
+      useRecordingCache(service, async (sourcePath, converter) =>
+        converter.startsWith('ocr@') && sourcePath.endsWith('参考详解.pdf')
+          ? { markdownPath: ocrMarkdown, ocrQuality: OCR_QUALITY }
+          : undefined
+      )
+
+      const job = await runDirect(service, source)
+      expect(job.files.map((file) => file.state)).toEqual(['ready', 'ready'])
+      expect(job.artifacts).toHaveLength(3)
+      expect(job.artifacts.map((item) => item.title)).toEqual([
+        '下列关于甲的说法正确的是？',
+        '下列关于乙的说法错误的是？',
+        '下列关于丙的说法正确的是？'
+      ])
+      const solutionFile = job.files.find((file) => file.relativePath === '参考详解.pdf')!
+      expect(solutionFile.message).toContain('解析册')
+      // 修复前：残留的结构化 _pages.json 被当作页清单，解析册页码按结构化行序标成「精确第 1 页」
+      expect(listing(join(job.outputPath, 'raw', solutionFile.sourceId, 'images'))).toBeNull()
+      for (const item of job.artifacts) {
+        const detail = service.getArtifact(job.id, item.id)
+        expect(detail.sourceEvidence?.references).toHaveLength(1)
+        expect(detail.sourceEvidence?.references[0]?.role).toBe('question')
+        expect(detail.sourceEvidence?.references[0]?.pages).toEqual([
+          { pageNumber: 1, mapping: 'exact' }
+        ])
+      }
+      expect(
+        job.artifacts.map((item) => answerOf(service.getArtifact(job.id, item.id).markdown))
+      ).toEqual([['A'], ['B'], ['C']])
+    }, 35_000)
+
+    it('重试解析册时重新装载已就绪的题本：题目按答案配对入库（此前整体按无答案跳过）', async () => {
+      const data = temporaryDirectory('tizhou-kb-retry-a-data-')
+      const source = temporaryDirectory('tizhou-kb-retry-a-source-')
+      writeFileSync(join(source, '练习题01套.txt'), QUESTION_BOOK)
+      writeFileSync(join(source, '练习题01套解析.txt'), SOLUTION_BOOK)
+      const failing = { solution: true }
+      const service = newService(data)
+      useFailingConversionEngine(
+        service,
+        (sourcePath) => failing.solution && sourcePath.endsWith('解析.txt')
+      )
+
+      const first = await runDirect(service, source)
+      expect(first.files.find((file) => file.relativePath.endsWith('解析.txt'))?.state).toBe(
+        'failed'
+      )
+      expect(first.files.find((file) => file.relativePath.endsWith('套.txt'))?.state).toBe('ready')
+      expect(first.artifacts).toHaveLength(0)
+
+      failing.solution = false
+      service.retryJob(first.id)
+      const retried = await waitForJob(service, first.id)
+      expect(retried.files.map((file) => file.state)).toEqual(['ready', 'ready'])
+      expect(retried.artifacts).toHaveLength(3)
+      expect(retried.status).toBe('review')
+      expect(
+        retried.artifacts.map((item) => answerOf(service.getArtifact(first.id, item.id).markdown))
+      ).toEqual([['A'], ['B'], ['C']])
+    }, 35_000)
+
+    it('重试题本时重新装载已就绪的解析册：答案池回到批次，题本不再整体按无答案跳过', async () => {
+      const data = temporaryDirectory('tizhou-kb-retry-b-data-')
+      const source = temporaryDirectory('tizhou-kb-retry-b-source-')
+      writeFileSync(join(source, '练习题01套.txt'), QUESTION_BOOK)
+      writeFileSync(join(source, '练习题01套解析.txt'), SOLUTION_BOOK)
+      const failing = { book: true }
+      const service = newService(data)
+      useFailingConversionEngine(
+        service,
+        (sourcePath) =>
+          failing.book && sourcePath.endsWith('套.txt') && !sourcePath.endsWith('解析.txt')
+      )
+
+      const first = await runDirect(service, source)
+      expect(first.files.find((file) => file.relativePath === '练习题01套.txt')?.state).toBe(
+        'failed'
+      )
+      expect(first.files.find((file) => file.relativePath.endsWith('解析.txt'))?.state).toBe(
+        'ready'
+      )
+      expect(first.artifacts).toHaveLength(0)
+
+      failing.book = false
+      service.retryJob(first.id)
+      const retried = await waitForJob(service, first.id)
+      expect(retried.files.map((file) => file.state)).toEqual(['ready', 'ready'])
+      expect(retried.artifacts).toHaveLength(3)
+      expect(
+        retried.artifacts.map((item) => answerOf(service.getArtifact(first.id, item.id).markdown))
+      ).toEqual([['A'], ['B'], ['C']])
+    }, 35_000)
+
+    it('重试其它文件时重新装载的已就绪文件不覆盖既有产物：保留人工审核状态与已编辑正文', async () => {
+      const data = temporaryDirectory('tizhou-kb-retry-d-data-')
+      const source = temporaryDirectory('tizhou-kb-retry-d-source-')
+      writeFileSync(join(source, '练习题01套.txt'), QUESTION_BOOK)
+      writeFileSync(join(source, '练习题01套解析.txt'), SOLUTION_BOOK)
+      writeFileSync(join(source, '方法讲义.txt'), PROSE)
+      const failing = { prose: true }
+      const service = newService(data)
+      useFailingConversionEngine(
+        service,
+        (sourcePath) => failing.prose && sourcePath.endsWith('讲义.txt')
+      )
+
+      const first = await runDirect(service, source)
+      expect(first.artifacts).toHaveLength(3)
+      const approved = first.artifacts[0]!
+      service.reviewArtifact(first.id, approved.id, 'approved')
+      const editedId = first.artifacts[1]!.id
+      const edited = service
+        .getArtifact(first.id, editedId)
+        .markdown.replace('## 解析\n\n解析内容二。', '## 解析\n\n解析内容二（人工校对）。')
+      service.updateArtifactMarkdown(first.id, editedId, edited)
+
+      failing.prose = false
+      service.retryJob(first.id)
+      const retried = await waitForJob(service, first.id)
+      // 重试文件自己的产物照常入库；已就绪文件的三道题保持原样
+      expect(retried.artifacts).toHaveLength(4)
+      expect(retried.artifacts.find((item) => item.id === approved.id)?.status).toBe('approved')
+      expect(service.getArtifact(first.id, editedId).markdown).toContain('解析内容二（人工校对）。')
+      expect(retried.artifacts.filter((item) => item.status === 'pending')).toHaveLength(3)
+      const book = retried.files.find((file) => file.relativePath === '练习题01套.txt')!
+      expect(book.state).toBe('ready')
+      expect(book.artifactCount).toBe(3)
+      expect(book.message).toContain('切出 3 题')
+    }, 35_000)
+
+    it('保留资料产物的 frontmatter 带 id：审核页编辑不再报「产物缺少 YAML frontmatter」', async () => {
+      const data = temporaryDirectory('tizhou-kb-preserve-data-')
+      const source = temporaryDirectory('tizhou-kb-preserve-source-')
+      writeFileSync(join(source, '方法讲义.txt'), PROSE)
+      const service = newService(data)
+      useFakeConversionEngine(service)
+
+      const job = await runDirect(service, source)
+      expect(job.artifacts).toHaveLength(1)
+      expect(job.artifacts[0]!.kind).toBe('document')
+      const detail = service.getArtifact(job.id, job.artifacts[0]!.id)
+      expect(matter(detail.markdown).data.id).toBe(job.artifacts[0]!.id)
+      expect(job.artifacts[0]!.id).toMatch(/^kb-[0-9a-f]{19}$/)
+      // 人工编辑正文（frontmatter 原样保留）可以保存；修复前抛「产物缺少 YAML frontmatter」
+      const saved = service.updateArtifactMarkdown(
+        job.id,
+        job.artifacts[0]!.id,
+        detail.markdown.replace('# 保留原始资料', '# 保留原始资料（已校对）')
+      )
+      expect(saved.markdown).toContain('# 保留原始资料（已校对）')
+      expect(matter(saved.markdown).data.id).toBe(job.artifacts[0]!.id)
+    }, 35_000)
+
+    /** 图推直导夹具：结构解析题本（选项图由几何绑定写入）+ MarkItDown 直转的解析册 */
+    async function runGraphicImport(data: string, source: string, stems: string[]) {
+      const book = graphicBook(stems)
+      const service = newService(data)
+      useFakeStructuredEngine(
+        service,
+        async (_pythonPath, _workerPath, sourcePath, outputPath) => {
+          writeFileSync(outputPath, readFileSync(sourcePath, 'utf8'), 'utf8')
+        },
+        (_sourcePath, rawPath) =>
+          writeWorkerOutput(rawPath, book, {
+            '_regions.json': JSON.stringify({ pages: 1, regions: graphicRegions(stems) }),
+            '_pages.json': JSON.stringify({
+              pages: [{ pageNumber: 1, source: 'structured', lines: book.split('\n') }]
+            })
+          }),
+        () => {
+          throw new Error('本用例不应触发 OCR')
+        }
+      )
+      useRecordingCache(service)
+      return runDirect(service, source)
+    }
+
+    it('去重签名各调用点传入首选项图片：直导入库与库内签名同口径', async () => {
+      const data = temporaryDirectory('tizhou-kb-sigimg-data-')
+      const source = temporaryDirectory('tizhou-kb-sigimg-source-')
+      writeFileSync(join(source, '图推题本.pdf'), 'pdf placeholder')
+      writeFileSync(join(source, '图推解析.txt'), graphicSolution(GRAPHIC_STEMS))
+      const job = await runGraphicImport(data, source, GRAPHIC_STEMS)
+      expect(job.artifacts).toHaveLength(3)
+      // 选项图由几何绑定写入 options[].image
+      const service = newService(data)
+      const first = service.getArtifact(job.id, job.artifacts[0]!.id)
+      expect(matter(first.markdown).data.options[0]).toEqual({
+        key: 'A',
+        text: '',
+        image: 'images/q1-opt-a.png'
+      })
+      const { directSignature } = await import('../src/main/services/question-import')
+      // 同文件其它用例的调用会累积在同一个记录器上：只看带首选项图片的调用
+      const imageArgs = vi
+        .mocked(directSignature)
+        .mock.calls.map((call) => call[3])
+        .filter((image): image is string => typeof image === 'string' && image !== '')
+      // 修复前：入库侧三处调用都只传 3 个参数，首选项图片不参与签名
+      expect(imageArgs).toEqual([
+        'images/q1-opt-a.png',
+        'images/q2-opt-a.png',
+        'images/q3-opt-a.png'
+      ])
+
+      // 库内签名（DatabaseService.listQuestionSignatures）同样带上首选项图片
+      vi.mocked(directSignature).mockClear()
+      const database = new DatabaseService(
+        join(data, 'workbench.sqlite'),
+        data,
+        join(data, 'backups')
+      )
+      const vault = {
+        id: 'sigimg-vault',
+        name: '图推签名库',
+        path: join(data, 'sigimg-vault'),
+        connectedAt: '',
+        lastIndexedAt: '',
+        questionCount: 1,
+        documentCount: 0,
+        warnings: [],
+        isBuiltin: false
+      }
+      database.replaceVaultContent(
+        vault,
+        [
+          {
+            id: 'sigimg-q1',
+            subject: 'xingce',
+            category: '图形推理',
+            type: 'single',
+            stem: GRAPHIC_STEMS[0],
+            options: [
+              { key: 'A', text: '', image: 'images/q1-opt-a.png' },
+              { key: 'B', text: '', image: 'images/q1-opt-b.png' }
+            ],
+            answer: ['A'],
+            explanation: '',
+            difficulty: 3,
+            source: '本地资料/图推题本.pdf',
+            tags: [],
+            contentHash: 'sigimg-hash-1'
+          }
+        ],
+        [],
+        false
+      )
+      expect(database.listQuestionSignatures(vault.id)).toHaveLength(1)
+      expect(vi.mocked(directSignature).mock.calls[0]?.slice(0, 4)).toEqual([
+        GRAPHIC_STEMS[0],
+        '',
+        '',
+        'images/q1-opt-a.png'
+      ])
+      database.close()
+    }, 35_000)
+
+    it('首选项图片参与去重签名：题干与选项文字相同、仅选项图不同的图推题不再被判为批内重复', async () => {
+      const data = temporaryDirectory('tizhou-kb-sigimg2-data-')
+      const source = temporaryDirectory('tizhou-kb-sigimg2-source-')
+      writeFileSync(join(source, '图推题本.pdf'), 'pdf placeholder')
+      // 三道题题干完全相同（选项文字只有字母占位），只有绑定的选项图不同
+      const sameStems = GRAPHIC_STEMS.map(() => GRAPHIC_STEMS[1]!)
+      writeFileSync(join(source, '图推解析.txt'), graphicSolution(sameStems))
+      const job = await runGraphicImport(data, source, sameStems)
+      // 修复前：签名只看题干 + 首选项文字，后两题与第一题签名相同而被当作重复丢弃
+      expect(job.artifacts).toHaveLength(3)
+      const service = newService(data)
+      expect(
+        job.artifacts.map(
+          (item) => matter(service.getArtifact(job.id, item.id).markdown).data.options[0].image
+        )
+      ).toEqual(['images/q1-opt-a.png', 'images/q2-opt-a.png', 'images/q3-opt-a.png'])
+      expect(job.message).toContain('已切出 3 题')
+      expect(job.message).toContain('与现有题库重复 0')
+    }, 35_000)
+  })
 })

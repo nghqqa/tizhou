@@ -114,7 +114,7 @@ export function readJobAssetDataUrlImpl(
   } catch {
     throw new Error('附件路径编码无效')
   }
-  if (!decoded || /^[a-z][a0-9+.-]*:/i.test(decoded))
+  if (!decoded || /^[a-z][a-z0-9+.-]*:/i.test(decoded))
     throw new Error('只允许读取任务目录内的相对附件')
   const candidate = resolve(dirname(source), decoded)
   if (!existsSync(candidate) || !statSync(candidate).isFile()) throw new Error('附件文件不存在')
@@ -134,12 +134,74 @@ export function readJobAssetDataUrlImpl(
   return `data:${mime};base64,${readFileSync(file).toString('base64')}`
 }
 
+/** --render-evidence 渲染子进程的超时：坏 PDF 或引擎假死不能无限占住任务，超时后 kill 并报错。
+ *  基数 120 秒，另按本次请求的页数每页加 10 秒：整本几十页的证据渲染在慢机器上不会被误杀 */
+const RENDER_TIMEOUT_MS = 120_000
+const RENDER_PER_PAGE_TIMEOUT_MS = 10_000
+
+type RunningChildSink = (child?: ReturnType<typeof spawn>) => void
+
+/** 运行 --render-evidence 渲染子进程：登记到 setRunningChild 供取消任务/退出应用时终止，
+ *  结束、出错或超时后注销；未提供 setRunningChild 时行为与既有一致。 */
+function runRenderProcess(params: {
+  pythonPath: string
+  args: string[]
+  setRunningChild?: RunningChildSink
+  timeoutMs: number
+  timeoutMessage: string
+  failureMessage: string
+}): Promise<void> {
+  const { pythonPath, args, setRunningChild, timeoutMs, timeoutMessage, failureMessage } = params
+  return new Promise<void>((resolvePromise, rejectPromise) => {
+    const child = spawn(pythonPath, args, {
+      windowsHide: true,
+      shell: false,
+      stdio: ['ignore', 'ignore', 'ignore']
+    })
+    setRunningChild?.(child)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let settled = false
+    const settle = (error?: Error): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      setRunningChild?.(undefined)
+      if (error) rejectPromise(error)
+      else resolvePromise()
+    }
+    timer = setTimeout(() => {
+      child.kill()
+      settle(new Error(timeoutMessage))
+    }, timeoutMs)
+    child.once('error', (error) => {
+      // error 之后不一定再触发 close：settle 内统一注销子进程并落定 Promise
+      settle(error instanceof Error ? error : new Error(String(error)))
+    })
+    child.once('close', (code) => {
+      settle(code === 0 ? undefined : new Error(failureMessage))
+    })
+  })
+}
+
+function renderTimeoutMessage(prefix: string, timeoutMs: number): string {
+  return `${prefix}渲染超时（超过 ${Math.round(timeoutMs / 1000)} 秒已终止），请稍后重试`
+}
+
+/** 渲染超时：显式传入则原样使用，否则 120 秒基数 + 每页 10 秒 */
+function renderTimeoutMsFor(pageCount: number, override?: number): number {
+  return override ?? RENDER_TIMEOUT_MS + RENDER_PER_PAGE_TIMEOUT_MS * pageCount
+}
+
 export async function renderVlmImagesForJob(params: {
   job: StoredJob
   pages: Array<{ sourceId: string; pageNumber: number }>
   engineStatus: () => Promise<KnowledgeEngineStatus>
   resolveSourceFile: (job: StoredJob, file: KnowledgeBuildFile) => string
   ocrWorkerPath: () => string
+  /** 登记渲染子进程（供取消任务/退出应用时终止）；缺省时不登记，行为与既有一致 */
+  setRunningChild?: RunningChildSink
+  /** 渲染子进程超时毫秒数；缺省为 120 秒基数 + 每页 10 秒 */
+  renderTimeoutMs?: number
 }): Promise<Map<string, string>> {
   const engine = await params.engineStatus()
   if (!engine.available || !engine.pythonPath)
@@ -162,24 +224,22 @@ export async function renderVlmImagesForJob(params: {
     const missing = pageNumbers.filter((n) => !existsSync(join(dir, `evidence-p${n}.jpg`)))
     if (missing.length) {
       const source = params.resolveSourceFile(params.job, file)
-      await new Promise<void>((resolvePromise, rejectPromise) => {
-        const child = spawn(
-          engine.pythonPath!,
-          [
-            worker,
-            source,
-            dir,
-            '--render-evidence',
-            [...missing].sort((a, b) => a - b).join(','),
-            '--max-side',
-            String(VLM_RENDER_MAX_SIDE)
-          ],
-          { windowsHide: true, shell: false, stdio: ['ignore', 'ignore', 'ignore'] }
-        )
-        child.once('error', rejectPromise)
-        child.once('close', (code) =>
-          code === 0 ? resolvePromise() : rejectPromise(new Error('精校页面渲染失败'))
-        )
+      const timeoutMs = renderTimeoutMsFor(missing.length, params.renderTimeoutMs)
+      await runRenderProcess({
+        pythonPath: engine.pythonPath!,
+        args: [
+          worker,
+          source,
+          dir,
+          '--render-evidence',
+          [...missing].sort((a, b) => a - b).join(','),
+          '--max-side',
+          String(VLM_RENDER_MAX_SIDE)
+        ],
+        setRunningChild: params.setRunningChild,
+        timeoutMs,
+        timeoutMessage: renderTimeoutMessage('精校页面', timeoutMs),
+        failureMessage: '精校页面渲染失败'
       })
     }
     for (const pageNumber of pageNumbers) {
@@ -201,6 +261,10 @@ export async function renderEvidencePagesForJob(params: {
   resolveSourceFile: (job: StoredJob, file: KnowledgeBuildFile) => string
   ocrWorkerPath: () => string
   saveArtifact: (job: StoredJob, artifact: StoredArtifact) => void
+  /** 登记渲染子进程（供取消任务/退出应用时终止）；缺省时不登记，行为与既有一致 */
+  setRunningChild?: RunningChildSink
+  /** 渲染子进程超时毫秒数；缺省为 120 秒基数 + 每页 10 秒 */
+  renderTimeoutMs?: number
 }): Promise<number> {
   const { job, artifacts } = params
   const pageKeys = collectEvidencePageKeys(artifacts)
@@ -235,20 +299,14 @@ export async function renderEvidencePagesForJob(params: {
       mkdirSync(dir, { recursive: true })
       const pagesArg = [...pageNumbers].sort((a, b) => a - b).join(',')
       const worker = params.ocrWorkerPath()
-      await new Promise<void>((resolvePromise, rejectPromise) => {
-        const child = spawn(
-          engine.pythonPath!,
-          [worker, source, dir, '--render-evidence', pagesArg],
-          {
-            windowsHide: true,
-            shell: false,
-            stdio: ['ignore', 'ignore', 'ignore']
-          }
-        )
-        child.once('error', rejectPromise)
-        child.once('close', (code) =>
-          code === 0 ? resolvePromise() : rejectPromise(new Error('render failed'))
-        )
+      const timeoutMs = renderTimeoutMsFor(pageNumbers.size, params.renderTimeoutMs)
+      await runRenderProcess({
+        pythonPath: engine.pythonPath!,
+        args: [worker, source, dir, '--render-evidence', pagesArg],
+        setRunningChild: params.setRunningChild,
+        timeoutMs,
+        timeoutMessage: renderTimeoutMessage('证据页面', timeoutMs),
+        failureMessage: 'render failed'
       })
       for (const pageNumber of pageNumbers) {
         const image = join(dir, `evidence-p${pageNumber}.jpg`)
@@ -323,6 +381,13 @@ export async function runVlmProofreadArtifact(params: {
   }
 }
 
+/** 预精校分组用的材料指纹：有共享材料区块时取区块正文哈希，没有（scope=body）时为空串 */
+function proofreadMaterialKey(markdown: string): string {
+  const parsed = splitFrontmatter(markdown)
+  const range = parsed ? materialSectionRange(parsed.body) : undefined
+  return parsed && range ? hash(parsed.body.slice(range.start, range.end)) : ''
+}
+
 export async function runAutoVlmPreproofread(params: {
   job: StoredJob
   artifacts: StoredArtifact[]
@@ -354,14 +419,21 @@ export async function runAutoVlmPreproofread(params: {
     }
   const groups = new Map<
     string,
-    { sourceId: string; pageNumber: number; artifacts: StoredArtifact[] }
+    { sourceId: string; pageNumber: number; pageKey: string; artifacts: StoredArtifact[] }
   >()
   for (const artifact of candidates) {
     const pages = collectProofreadPages(artifact.sourceEvidence)
     if (!pages.length) continue
     const primary = pages[0]!
-    const key = pageKey(primary.sourceId, primary.pageNumber)
-    const group = groups.get(key) ?? { ...primary, artifacts: [] }
+    // 同一页上可能并列几则互不相同的共享材料：按「页 + 材料内容」分组各自精校，
+    // 否则前一则材料的修正文本会被套用到后一则上，把它的材料整段覆盖
+    const pageKeyOfPrimary = pageKey(primary.sourceId, primary.pageNumber)
+    const key = `${pageKeyOfPrimary}#${proofreadMaterialKey(artifact.markdown)}`
+    const group = groups.get(key) ?? {
+      ...primary,
+      pageKey: pageKeyOfPrimary,
+      artifacts: []
+    }
     group.artifacts.push(artifact)
     groups.set(key, group)
   }
@@ -384,7 +456,7 @@ export async function runAutoVlmPreproofread(params: {
   for (const key of processedKeys) {
     if (params.isCancelled()) break
     const group = groups.get(key)!
-    const dataUrl = imageDataUrls.get(key)
+    const dataUrl = imageDataUrls.get(group.pageKey)
     if (!dataUrl) {
       failedPages += 1
       continue

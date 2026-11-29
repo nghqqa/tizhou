@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto'
 import {
   alignmentScore,
+  isUsableStem,
   type DirectQuestion,
   type ParsedQuestion,
   type ParsedSolution
@@ -78,7 +79,9 @@ export function mergeByDocumentOrder(
     for (const offset of [-2, -1, 0, 1, 2]) {
       let passed = 0
       let verified = 0
-      const count = Math.min(questionList.length, solutionList.length - Math.max(0, offset))
+      // 题 i ↔ 解 i+offset：解下标不得越界，上限是 min(题数, 解数 - 偏移)。
+      // 负偏移时解数 - 偏移 = 解数 + |偏移|，末尾 |偏移| 道题仍有合法配对，不能按解数截断
+      const count = Math.min(questionList.length, solutionList.length - offset)
       for (let index = 0; index < count; index += 1) {
         const solution = solutionList[index + offset]
         if (!solution) continue
@@ -93,14 +96,12 @@ export function mergeByDocumentOrder(
       }
     }
     if (bestOffset !== 0 && bestPassed > 0) offsetAdjustedSets += 1
-    const count = Math.min(
-      questionList.length,
-      bestOffset >= 0 ? solutionList.length - bestOffset : solutionList.length
-    )
+    const count = Math.min(questionList.length, solutionList.length - bestOffset)
     for (let index = 0; index < count; index += 1) {
       const question = questionList[index]!
       const solution = solutionList[index + bestOffset]
-      if (!question.stem || question.stem.length < 8 || question.options.length < 2) {
+      // 空题干 / 标点残渣 / 选项不足仍丢弃；合法短题干（类比推理「水：冰」）不再按 8 字门禁丢弃
+      if (!isUsableStem(question.stem) || question.options.length < 2) {
         skippedIncomplete += 1
         continue
       }

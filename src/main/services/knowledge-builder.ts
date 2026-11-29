@@ -262,6 +262,7 @@ export class KnowledgeBuilderService {
     this.startingJob = true
     try {
       const engine = await this.engineStatus()
+      if (engine.installing) throw new Error('转换引擎正在安装或切换，请等待完成后再开始新任务')
       if (!engine.available) throw new Error('请先安装 MarkItDown 转换引擎')
       if (input.options.mode !== 'convert-only' && input.options.mode !== 'direct') {
         const config = this.ai.getConfig()
@@ -373,7 +374,7 @@ export class KnowledgeBuilderService {
   }
 
   async retryJob(id: string, sourceIds?: string[]): Promise<KnowledgeBuildJob> {
-    if (this.runningJobId) throw new Error('已有知识构建任务正在运行')
+    if (this.runningJobId || this.startingJob) throw new Error('已有知识构建任务正在运行')
     const job = this.loadJob(id)
     if (['queued', 'running', 'cancelling'].includes(job.status))
       throw new Error('当前任务尚未结束')
@@ -396,15 +397,25 @@ export class KnowledgeBuilderService {
     job.status = 'queued'
     job.message = undefined
     job.updatedAt = now()
-    this.saveJob(job)
+    // 被取消过的任务在磁盘上留有 cancelRequested=true：必须显式允许重置，否则 saveJob 会读回
+    // 旧的取消标记并把状态改回 cancelling，重试一启动就立刻再次被判为已取消
+    this.saveJob(job, { allowResetCancel: true })
     void this.runJob(id).catch((error) => {
-      const failed = this.loadJob(id)
-      failed.status = 'failed'
-      failed.message = error instanceof Error ? error.message : '重试任务异常结束'
-      failed.updatedAt = now()
-      this.saveJob(failed)
-      this.runningJobId = undefined
-      this.runningChild = undefined
+      try {
+        const failed = this.loadJob(id)
+        failed.status = 'failed'
+        failed.message = error instanceof Error ? error.message : '重试任务异常结束'
+        failed.updatedAt = now()
+        this.saveJob(failed)
+      } catch {
+        // 任务目录可能已被移除，忽略落盘失败避免未捕获 rejection
+      } finally {
+        // 只清理本任务的运行态：此时若有另一个任务在跑，不能误清它的互斥标记与子进程
+        if (this.runningJobId === id) {
+          this.runningJobId = undefined
+          this.runningChild = undefined
+        }
+      }
     })
     return this.jobView(job)
   }
@@ -815,7 +826,10 @@ export class KnowledgeBuilderService {
       pages,
       engineStatus: () => this.engineStatus(),
       resolveSourceFile: (targetJob, file) => this.resolveSourceFile(targetJob, file),
-      ocrWorkerPath: () => this.engineManager.ocrWorkerPath()
+      ocrWorkerPath: () => this.engineManager.ocrWorkerPath(),
+      setRunningChild: (child) => {
+        this.runningChild = child
+      }
     })
   }
 
@@ -837,7 +851,10 @@ export class KnowledgeBuilderService {
       engineStatus: () => this.engineStatus(),
       resolveSourceFile: (targetJob, file) => this.resolveSourceFile(targetJob, file),
       ocrWorkerPath: () => this.engineManager.ocrWorkerPath(),
-      saveArtifact: (targetJob, artifact) => this.saveArtifact(targetJob, artifact)
+      saveArtifact: (targetJob, artifact) => this.saveArtifact(targetJob, artifact),
+      setRunningChild: (child) => {
+        this.runningChild = child
+      }
     })
   }
 
@@ -875,7 +892,9 @@ export class KnowledgeBuilderService {
   }
 
   private artifactPath(job: StoredJob, artifactId: string): string {
-    if (!/^kb-[0-9a-f]+$/i.test(artifactId)) throw new Error('产物 ID 无效')
+    // 产物 ID 形如 kb-<哈希>，各导入通道在 kb- 后带一个通道字母（kb-p 图推保留、kb-g 图形题、
+    // kb-d/kb-b 直导、kb-e 申论等）；仍只放行小写字母与数字，杜绝路径分隔符与穿越片段
+    if (!/^kb-[a-z0-9]+$/i.test(artifactId)) throw new Error('产物 ID 无效')
     return join(this.jobDirectory(job.id), 'artifacts', `${artifactId}.json`)
   }
 
@@ -902,8 +921,10 @@ export class KnowledgeBuilderService {
       try {
         const job = this.loadJob(entry.name)
         if (!['queued', 'running', 'cancelling'].includes(job.status)) continue
+        // 中断时仍排队（尚未轮到）的文件同样标为可重试：否则任务状态是 failed 却没有任何
+        // failed 文件，渲染层的「重试失败」按钮（failedFiles > 0）永远不会出现
         for (const file of job.files)
-          if (['converting', 'converted', 'organizing'].includes(file.state)) {
+          if (['queued', 'converting', 'converted', 'organizing'].includes(file.state)) {
             file.state = 'failed'
             file.message = '应用在处理期间退出，可使用重试继续'
           }

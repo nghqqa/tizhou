@@ -1,7 +1,8 @@
 // 手工 sourceEvidence → 正式 renderJobEvidence → readEvidenceAsset 往返（契约测试）。
 // 注意：sourceEvidence 由测试构造（非完整导入管线的产物），但渲染/索引/读取全部走生产代码。
 // 完整管线的真实测试见同文件下半部「真实完整管线」describe。引擎不可用跳过。
-import { execFileSync } from 'node:child_process'
+import { ChildProcess, execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   existsSync,
   mkdtempSync,
@@ -15,6 +16,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KnowledgeBuilderService } from '../src/main/services/knowledge-builder'
+import type { StoredArtifact, StoredJob } from '../src/main/services/knowledge-builder/constants'
+import {
+  renderEvidencePagesForJob,
+  renderVlmImagesForJob
+} from '../src/main/services/knowledge-builder/vlm-evidence'
+import type { KnowledgeEngineStatus } from '../src/shared/contracts'
 import type { AiService } from '../src/main/services/ai'
 import type { VaultService } from '../src/main/services/vault'
 
@@ -436,4 +443,313 @@ describe('真实完整管线：动态 PDF → 正式 scan → startJob → 真�
     },
     180_000
   )
+})
+
+describe('渲染子进程的登记、超时与出错清理（假 worker，不依赖真实引擎）', () => {
+  const SOURCE_ID = 'a1b2c3d4e5f60718293a4b5c'
+  const PAGE_KEY_2 = `${SOURCE_ID}#p2`
+  const JPEG_DATA_URL = `data:image/jpeg;base64,${Buffer.from('jpeg-bytes').toString('base64')}`
+  const ENGINE: KnowledgeEngineStatus = {
+    available: true,
+    installing: false,
+    version: 'test',
+    pythonPath: process.execPath,
+    ocrAvailable: true,
+    structuredParseAvailable: false,
+    message: 'ok',
+    supportedExtensions: ['.pdf']
+  }
+
+  /** 用 node 脚本充当「python」，按 argv 约定回放 ocr-worker.py 的 --render-evidence 行为 */
+  function writeWorker(data: string, body: string): string {
+    const path = join(data, `fake-render-worker-${Math.random().toString(16).slice(2)}.cjs`)
+    writeFileSync(path, body, 'utf8')
+    return path
+  }
+  const WRITING_WORKER = [
+    "const fs = require('node:fs')",
+    "const path = require('node:path')",
+    'const [, , source, outDir, flag, pagesCsv, maxFlag, maxSide] = process.argv',
+    'fs.writeFileSync(',
+    "  path.join(outDir, 'worker-args.json'),",
+    '  JSON.stringify({ source, flag, pagesCsv, maxFlag, maxSide })',
+    ')',
+    "for (const page of pagesCsv.split(','))",
+    "  fs.writeFileSync(path.join(outDir, `evidence-p${page}.jpg`), Buffer.from('jpeg-bytes'))",
+    'process.exit(0)'
+  ].join('\n')
+  // 永不主动退出，直到父进程 kill；20 秒后自杀兜底，避免被测代码未 kill 时遗留进程
+  const HANGING_WORKER = [
+    'setInterval(() => {}, 1000)',
+    'setTimeout(() => process.exit(1), 20000)'
+  ].join('\n')
+
+  function makeJob(data: string): { job: StoredJob; sourceFile: string } {
+    const sourceFile = join(data, '题本.pdf')
+    writeFileSync(sourceFile, 'PDF-BYTES', 'utf8')
+    const job = {
+      id: 'kbjob-00000000-0000-4000-8000-000000000000',
+      sourcePath: data,
+      createdAt: '',
+      updatedAt: '',
+      status: 'completed',
+      options: {
+        mode: 'direct',
+        quality: 'standard',
+        subject: 'xingce',
+        tags: [],
+        instruction: '',
+        rightsConfirmed: true
+      },
+      files: [
+        {
+          sourceId: SOURCE_ID,
+          relativePath: '题本.pdf',
+          size: 9,
+          state: 'ready',
+          artifactCount: 1,
+          chunkCount: 0
+        }
+      ],
+      artifactIds: [],
+      cancelRequested: false,
+      outputPath: join(data, 'job-output')
+    } as StoredJob
+    return { job, sourceFile }
+  }
+
+  function evidenceArtifact(pages: number[]): StoredArtifact {
+    return {
+      id: 'kb-00000000000000000000000001',
+      sourceEvidence: {
+        status: 'available',
+        references: [
+          {
+            role: 'question',
+            sourceId: SOURCE_ID,
+            relativePath: '题本.pdf',
+            pages: pages.map((pageNumber) => ({ pageNumber, mapping: 'exact' as const }))
+          }
+        ]
+      }
+    } as StoredArtifact
+  }
+
+  async function waitExited(child: ChildProcess): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    await new Promise<void>((resolve) => child.once('exit', () => resolve()))
+  }
+
+  it('renderVlmImagesForJob：子进程登记后正常退出即注销，参数按约定传入；未传 setRunningChild 仍可用', async () => {
+    const data = tempDir('tizhou-render-ok-')
+    const worker = writeWorker(data, WRITING_WORKER)
+    const { job, sourceFile } = makeJob(data)
+    const setRunningChild = vi.fn()
+
+    const images = await renderVlmImagesForJob({
+      job,
+      pages: [
+        { sourceId: SOURCE_ID, pageNumber: 3 },
+        { sourceId: SOURCE_ID, pageNumber: 1 },
+        { sourceId: SOURCE_ID, pageNumber: 2 }
+      ],
+      engineStatus: async () => ENGINE,
+      resolveSourceFile: () => sourceFile,
+      ocrWorkerPath: () => worker,
+      setRunningChild
+    })
+
+    expect([...images.keys()].sort()).toEqual([`${SOURCE_ID}#p1`, PAGE_KEY_2, `${SOURCE_ID}#p3`])
+    expect(images.get(PAGE_KEY_2)).toBe(JPEG_DATA_URL)
+    // 登记子进程 → 退出后注销
+    expect(setRunningChild.mock.calls).toHaveLength(2)
+    expect(setRunningChild.mock.calls[0]?.[0]).toBeInstanceOf(ChildProcess)
+    expect(setRunningChild.mock.calls[1]?.[0]).toBeUndefined()
+    const renderDirectory = join(
+      job.outputPath,
+      'vlm-pages',
+      createHash('sha256').update(SOURCE_ID).digest('hex').slice(0, 10)
+    )
+    expect(JSON.parse(readFileSync(join(renderDirectory, 'worker-args.json'), 'utf8'))).toEqual({
+      source: sourceFile,
+      flag: '--render-evidence',
+      pagesCsv: '1,2,3',
+      maxFlag: '--max-side',
+      maxSide: '2000'
+    })
+    // 兼容：未传 setRunningChild 照常工作（已渲染的页直接复用，不再启动子进程）
+    const reused = await renderVlmImagesForJob({
+      job,
+      pages: [{ sourceId: SOURCE_ID, pageNumber: 2 }],
+      engineStatus: async () => ENGINE,
+      resolveSourceFile: () => sourceFile,
+      ocrWorkerPath: () => worker
+    })
+    expect(reused.get(PAGE_KEY_2)).toBe(JPEG_DATA_URL)
+  }, 20_000)
+
+  it('renderVlmImagesForJob：子进程卡死时按超时 kill 并报错，运行态注销', async () => {
+    const data = tempDir('tizhou-render-timeout-')
+    const worker = writeWorker(data, HANGING_WORKER)
+    const { job, sourceFile } = makeJob(data)
+    const setRunningChild = vi.fn()
+
+    const rendering = renderVlmImagesForJob({
+      job,
+      pages: [{ sourceId: SOURCE_ID, pageNumber: 5 }],
+      engineStatus: async () => ENGINE,
+      resolveSourceFile: () => sourceFile,
+      ocrWorkerPath: () => worker,
+      setRunningChild,
+      renderTimeoutMs: 300
+    })
+    try {
+      await expect(rendering).rejects.toThrow('精校页面渲染超时')
+      expect(setRunningChild.mock.calls.at(-1)?.[0]).toBeUndefined()
+      const child = setRunningChild.mock.calls[0]?.[0] as ChildProcess
+      await waitExited(child)
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true)
+      // 被终止的渲染没有产出页面图片
+      const renderDirectory = join(
+        job.outputPath,
+        'vlm-pages',
+        createHash('sha256').update(SOURCE_ID).digest('hex').slice(0, 10)
+      )
+      expect(existsSync(join(renderDirectory, 'evidence-p5.jpg'))).toBe(false)
+    } finally {
+      const child = setRunningChild.mock.calls[0]?.[0] as ChildProcess | undefined
+      if (child && child.exitCode === null && child.signalCode === null) child.kill()
+    }
+  }, 20_000)
+
+  it('renderEvidencePagesForJob：子进程卡死时按超时终止并按渲染失败处理，运行态注销', async () => {
+    const data = tempDir('tizhou-render-evidence-timeout-')
+    const worker = writeWorker(data, HANGING_WORKER)
+    const { job, sourceFile } = makeJob(data)
+    const artifact = evidenceArtifact([1, 2])
+    const setRunningChild = vi.fn()
+    const saveArtifact = vi.fn()
+    const startedAt = Date.now()
+
+    try {
+      await expect(
+        renderEvidencePagesForJob({
+          job,
+          artifacts: [artifact],
+          engineStatus: async () => ENGINE,
+          resolveSourceFile: () => sourceFile,
+          ocrWorkerPath: () => worker,
+          saveArtifact,
+          setRunningChild,
+          renderTimeoutMs: 300
+        })
+      ).resolves.toBe(0)
+      // 证据渲染是尽力而为：超时不抛错，但必须及时返回并如实反映「0 页证据」
+      expect(Date.now() - startedAt).toBeLessThan(15_000)
+      expect(setRunningChild.mock.calls.at(-1)?.[0]).toBeUndefined()
+      expect(existsSync(join(job.outputPath, 'evidence', 'index.json'))).toBe(false)
+      expect(saveArtifact).toHaveBeenCalledWith(job, artifact)
+      expect(artifact.sourceEvidence!.references[0]!.pages[0]!.evidenceAssetId).toBeUndefined()
+      expect(artifact.sourceEvidence!.status).toBe('unavailable')
+    } finally {
+      const child = setRunningChild.mock.calls[0]?.[0] as ChildProcess | undefined
+      if (child && child.exitCode === null && child.signalCode === null) child.kill()
+    }
+  }, 20_000)
+
+  it('未显式传超时时按「120 秒基数 + 每页 10 秒」计算，整本多页渲染不被固定时限误杀', async () => {
+    const data = tempDir('tizhou-render-default-timeout-')
+    const worker = writeWorker(data, HANGING_WORKER)
+    const { job, sourceFile } = makeJob(data)
+    const artifact = evidenceArtifact([1, 2, 3])
+    const setRunningChild = vi.fn()
+    // 截获被测代码登记的超时时长；为让用例快速结束，实际计时压缩到 300 毫秒
+    const realSetTimeout = globalThis.setTimeout
+    const timeoutSpy = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation(((
+        callback: (...args: unknown[]) => void,
+        ms?: number,
+        ...rest: unknown[]
+      ) => realSetTimeout(callback, Math.min(Number(ms), 300), ...rest)) as typeof setTimeout)
+
+    try {
+      await expect(
+        renderEvidencePagesForJob({
+          job,
+          artifacts: [artifact],
+          engineStatus: async () => ENGINE,
+          resolveSourceFile: () => sourceFile,
+          ocrWorkerPath: () => worker,
+          saveArtifact: vi.fn(),
+          setRunningChild
+        })
+      ).resolves.toBe(0)
+      // 3 页：120000 + 10000 × 3
+      expect(timeoutSpy.mock.calls.find((call) => Number(call[1]) >= 120_000)?.[1]).toBe(150_000)
+      expect(setRunningChild.mock.calls.at(-1)?.[0]).toBeUndefined()
+    } finally {
+      timeoutSpy.mockRestore()
+      const child = setRunningChild.mock.calls[0]?.[0] as ChildProcess | undefined
+      if (child && child.exitCode === null && child.signalCode === null) child.kill()
+    }
+  }, 20_000)
+
+  it('renderEvidencePagesForJob：子进程正常完成时写索引、回填证据 ID 并注销运行态', async () => {
+    const data = tempDir('tizhou-render-evidence-ok-')
+    const worker = writeWorker(data, WRITING_WORKER)
+    const { job, sourceFile } = makeJob(data)
+    const artifact = evidenceArtifact([2, 1])
+    const setRunningChild = vi.fn()
+
+    const rendered = await renderEvidencePagesForJob({
+      job,
+      artifacts: [artifact],
+      engineStatus: async () => ENGINE,
+      resolveSourceFile: () => sourceFile,
+      ocrWorkerPath: () => worker,
+      saveArtifact: vi.fn(),
+      setRunningChild
+    })
+
+    expect(rendered).toBe(2)
+    // 登记子进程 → 正常退出后注销
+    expect(setRunningChild.mock.calls).toHaveLength(2)
+    expect(setRunningChild.mock.calls[0]?.[0]).toBeInstanceOf(ChildProcess)
+    expect(setRunningChild.mock.calls[1]?.[0]).toBeUndefined()
+    const index = JSON.parse(readFileSync(join(job.outputPath, 'evidence', 'index.json'), 'utf8'))
+    const directoryHash = createHash('sha256').update(SOURCE_ID).digest('hex').slice(0, 10)
+    // 索引按资产 ID 排序，与页码顺序无关；路径分隔符随平台
+    expect(new Set(Object.values(index))).toEqual(
+      new Set([join(directoryHash, 'evidence-p1.jpg'), join(directoryHash, 'evidence-p2.jpg')])
+    )
+    expect(artifact.sourceEvidence!.status).toBe('available')
+    expect(
+      artifact.sourceEvidence!.references[0]!.pages.map((page) => page.evidenceAssetId)
+    ).toEqual([
+      expect.stringMatching(/^ev-[0-9a-f]{20}$/),
+      expect.stringMatching(/^ev-[0-9a-f]{20}$/)
+    ])
+  }, 20_000)
+
+  it('renderVlmImagesForJob：子进程启动失败（error 事件）时拒绝并注销运行态', async () => {
+    const data = tempDir('tizhou-render-spawn-error-')
+    const worker = writeWorker(data, WRITING_WORKER)
+    const { job, sourceFile } = makeJob(data)
+    const setRunningChild = vi.fn()
+
+    await expect(
+      renderVlmImagesForJob({
+        job,
+        pages: [{ sourceId: SOURCE_ID, pageNumber: 1 }],
+        engineStatus: async () => ({ ...ENGINE, pythonPath: join(data, 'missing', 'python.exe') }),
+        resolveSourceFile: () => sourceFile,
+        ocrWorkerPath: () => worker,
+        setRunningChild
+      })
+    ).rejects.toThrow(/ENOENT|spawn/)
+    expect(setRunningChild.mock.calls).toHaveLength(2)
+    expect(setRunningChild.mock.calls[0]?.[0]).toBeInstanceOf(ChildProcess)
+    expect(setRunningChild.mock.calls[1]?.[0]).toBeUndefined()
+  }, 20_000)
 })

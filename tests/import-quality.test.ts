@@ -11,6 +11,7 @@ import {
   scanNumericAnomalies,
   scanTableQuality,
   stripStructuralNoise,
+  stripWatermarkFragments,
   tierForArtifact,
   type ImportBatchFacts,
   type ImportQualityTier
@@ -196,6 +197,34 @@ describe('cleanExplanation（解析清洗阶段）', () => {
   it('解析只剩数字或符号时告警', () => {
     const result = cleanExplanation('3488 3793 4000')
     expect(result.readabilityWarnings.some((w) => w.includes('只剩数字或符号'))).toBe(true)
+  })
+
+  it('「公众号：」水印只剥账号名片段，不吞其后的正文', () => {
+    const result = cleanExplanation(
+      '答案为 A。公众号：超格教育。本题定位材料第二段，则甲比乙多 10%。'
+    )
+    expect(result.cleaned).not.toContain('公众号')
+    expect(result.cleaned).not.toContain('超格教育')
+    expect(result.cleaned).toContain('答案为 A。')
+    expect(result.cleaned).toContain('本题定位材料第二段，则甲比乙多 10%。')
+    expect(result.removedWatermarks).toContain('公众号：超格教育')
+  })
+
+  it('账号名后以空格分隔的正文保留（既有水印清除行为不变）', () => {
+    const result = cleanExplanation('则春节假期旅游收入占比≈9%。公众号：超格教育 答案为 A 选项。')
+    expect(result.cleaned).toBe('则春节假期旅游收入占比≈9%。 答案为 A 选项。')
+  })
+})
+
+describe('stripWatermarkFragments 行内水印剥离', () => {
+  it('「公众号：」后的整段正文不再被抹掉，既有宣传片段清除用例照常通过', () => {
+    const result = stripWatermarkFragments([
+      '答案为A。公众号：超格教育。则甲为正确选项。',
+      '答案为A。公考最新资料、更新进度微信SKA674 则甲为正确选项。'
+    ])
+    expect(result.lines[0]).toBe('答案为A。。则甲为正确选项。')
+    expect(result.lines[1]).toBe('答案为A。 则甲为正确选项。')
+    expect(result.removedFragments).toBe(2)
   })
 })
 

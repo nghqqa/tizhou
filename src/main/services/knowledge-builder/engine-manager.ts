@@ -76,6 +76,15 @@ export class KnowledgeEngineManager {
   ) {}
 
   async engineStatus(): Promise<KnowledgeEngineStatus> {
+    // 安装/切换引擎期间不启动任何 python 探测进程：渲染层约 1.2 秒轮询一次状态，Windows 上
+    // 探测进程会锁住 site-packages 里的 .pyd/.dll，导致 pip 安装失败。期间只返回缓存/已知
+    // 状态，installing 与 installProgress 照常带回；安装流程内部的结果验证走 probeStatus()
+    if (this.installing) return this.installingStatus()
+    return this.probeStatus()
+  }
+
+  /** 真实探测引擎状态（会启动 python 进程）：非安装期查询与安装流程内部的结果验证使用 */
+  private async probeStatus(): Promise<KnowledgeEngineStatus> {
     const progress = this.installing ? this.installProgress : undefined
     if (
       this.engineCache?.available &&
@@ -189,7 +198,7 @@ export class KnowledgeEngineManager {
       )
       this.installProgress = { phase: '验证安装结果', percent: 97 }
       this.engineCache = undefined
-      const status = await this.engineStatus()
+      const status = await this.probeStatus()
       if (!status.available) throw new Error('安装命令已结束，但 MarkItDown 无法导入')
       this.installProgress = { phase: '安装完成', percent: 100 }
       return status
@@ -207,7 +216,7 @@ export class KnowledgeEngineManager {
     let pythonPathForRollback = ''
     let uninstalledCpu = false
     try {
-      const current = await this.engineStatus()
+      const current = await this.probeStatus()
       if (!current.available || !current.ocrAvailable || !current.pythonPath)
         throw new Error('请先安装转换引擎与 OCR 组件，再启用 GPU 加速')
       const pythonPath = current.pythonPath
@@ -253,7 +262,7 @@ export class KnowledgeEngineManager {
       uninstalledCpu = false
       this.engineCache = undefined
       this.installProgress = { phase: 'GPU 加速已启用', percent: 100 }
-      return await this.engineStatus()
+      return await this.probeStatus()
     } catch (error) {
       if (uninstalledCpu && pythonPathForRollback) {
         try {
@@ -285,7 +294,7 @@ export class KnowledgeEngineManager {
     if (host.hasRunningJob()) throw new Error('知识构建任务运行时不能更新转换引擎')
     this.installing = true
     try {
-      const current = await this.engineStatus()
+      const current = await this.probeStatus()
       if (!current.available || !current.pythonPath)
         throw new Error('转换引擎尚未安装，无需移除 GPU 加速')
       if (!this.dmlInstalled()) throw new Error('当前未启用 GPU 加速')
@@ -308,7 +317,7 @@ export class KnowledgeEngineManager {
       this.setRapidocrDml(false)
       this.engineCache = undefined
       this.installProgress = { phase: '已恢复 CPU 推理', percent: 100 }
-      return await this.engineStatus()
+      return await this.probeStatus()
     } catch (error) {
       this.engineCache = undefined
       if (
@@ -490,6 +499,8 @@ export class KnowledgeEngineManager {
       })
       child.once('error', (error) => {
         clearTimeout(timer)
+        // error 之后不一定再触发 close：这里也要注销运行中的子进程，与 close 的清理对称
+        setRunningChild(undefined)
         reject(error)
       })
       child.once('close', (code) => {
@@ -598,6 +609,8 @@ export class KnowledgeEngineManager {
       })
       child.once('error', (error) => {
         clearTimeout(timer)
+        // error 之后不一定再触发 close：这里也要注销运行中的子进程，与 close 的清理对称
+        setRunningChild(undefined)
         reject(error)
       })
       child.once('close', (code) => {
@@ -634,6 +647,34 @@ export class KnowledgeEngineManager {
     const path = candidates.find((candidate) => existsSync(candidate))
     if (!path) throw new Error('OCR 本地识别脚本缺失')
     return path
+  }
+
+  /** 安装期间的只读状态：不启动 python，structuredParseAvailable 取 engineCache 已有值（没有则 false）；
+   *  ocrAccelerator / pipMirrorId 仍按磁盘现状读取，installing 与 installProgress 照常返回 */
+  private async installingStatus(): Promise<KnowledgeEngineStatus> {
+    const progress = this.installProgress
+    const cached = this.engineCache
+    if (cached?.available && cached.pythonPath && existsSync(cached.pythonPath)) {
+      return {
+        ...cached,
+        ocrAccelerator: this.ocrAcceleratorMode(),
+        gpuAdapterName: await this.detectGpuAdapter(),
+        pipMirrorId: this.pipMirrorPreference(),
+        structuredParseAvailable: cached.structuredParseAvailable === true,
+        installing: true,
+        installProgress: progress
+      }
+    }
+    return {
+      available: false,
+      installing: true,
+      ocrAvailable: false,
+      pipMirrorId: this.pipMirrorPreference(),
+      structuredParseAvailable: false,
+      message: '尚未安装独立 MarkItDown 转换环境',
+      supportedExtensions: [...SUPPORTED_EXTENSIONS],
+      installProgress: progress
+    }
   }
 
   private commandRunner(): CommandRunner {

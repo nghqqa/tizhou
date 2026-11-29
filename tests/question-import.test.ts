@@ -7,10 +7,13 @@ import { KnowledgeBuilderService } from '../src/main/services/knowledge-builder'
 import { DatabaseService } from '../src/main/services/database'
 import { VaultService } from '../src/main/services/vault'
 import {
+  alignmentScore,
   directQuestionMarkdown,
+  directSignature,
   mergeDirectQuestions,
   normalizeOcrText,
   parseAnswerGroups,
+  parseAnswerGroupsDetailed,
   parseEssayBook,
   parseQuestionBook,
   repairDriftedQuestionNumbers,
@@ -2357,5 +2360,778 @@ describe('stripTocSetTitleRuns（目录套标题过滤与套号对齐）', () =>
     expect(ans.get('1-1')).toBe('A')
     expect(ans.get('1-2')).toBe('C')
     expect(ans.get('1-26')).toBe('D')
+  })
+})
+
+describe('直导解析引擎状态机缺陷修复回归', () => {
+  const MERGE_OPTIONS = {
+    subject: 'xingce',
+    category: '判断推理-直导题库',
+    sourceFile: '夸夸刷-类比推理.pdf',
+    tags: []
+  }
+
+  // 夸夸刷式：具名段 + 【例N】 + 随节内嵌答案行，答案册按内嵌答案行出现次序记章（1、2、3…）
+  const KUAKUA_INLINE_BOOK = [
+    '类比刷题1',
+    '【例1】（2020联考）某厂生产甲乙丙三种机型，求产量比：',
+    'A. 2:1:3',
+    'B. 2:3:4',
+    'C. 3:2:1',
+    'D. 3:2:4',
+    '【例2】（2023联考）两冰块相撞，原来体积是10倍，现在是几倍？',
+    'A. 16',
+    'B. 10',
+    'C. 8',
+    'D. 6',
+    '答案：1-2：CA',
+    '类比刷题2',
+    '【例1】（2021联考）甲乙两人从两地相向而行，几小时后相遇？',
+    'A. 2',
+    'B. 3',
+    'C. 4',
+    'D. 5',
+    '【例2】（2022联考）三种商品打折后的售价分别是多少元？',
+    'A. 20',
+    'B. 30',
+    'C. 40',
+    'D. 50',
+    '答案：1-2：DB',
+    '类比刷题3',
+    '【例1】（2019联考）某班学生的平均身高是多少厘米？',
+    'A. 160',
+    'B. 165',
+    'C. 170',
+    'D. 175',
+    '【例2】（2020联考）游泳池注满水一共需要多少小时？',
+    'A. 6',
+    'B. 8',
+    'C. 10',
+    'D. 12',
+    '答案：1-2：BD'
+  ]
+
+  it('内嵌答案行后紧跟具名段标题：套号只前进一次，答案不串套', () => {
+    const questions = parseQuestionBook(KUAKUA_INLINE_BOOK)
+    expect(
+      questions.map((question) => [question.set, question.num, question.sectionTitle])
+    ).toEqual([
+      [1, 1, '类比刷题1'],
+      [1, 2, '类比刷题1'],
+      [2, 1, '类比刷题2'],
+      [2, 2, '类比刷题2'],
+      [3, 1, '类比刷题3'],
+      [3, 2, '类比刷题3']
+    ])
+    const answers = parseAnswerGroupsDetailed(KUAKUA_INLINE_BOOK)
+    const merged = mergeDirectQuestions(questions, new Map(), answers.bySet, {
+      ...MERGE_OPTIONS,
+      sectionAnswers: answers.bySection
+    })
+    expect(merged.skippedNoAnswer).toBe(0)
+    expect(merged.items.map((item) => [item.set, item.num, item.answer.join('')])).toEqual([
+      [1, 1, 'C'],
+      [1, 2, 'A'],
+      [2, 1, 'D'],
+      [2, 2, 'B'],
+      [3, 1, 'B'],
+      [3, 2, 'D']
+    ])
+  })
+
+  it('内嵌答案行后紧跟套标题：套标题只给已开启的新套收尾，不再推高套号', () => {
+    const lines = [
+      '练习题01套',
+      '1. 第一题题干足够长可以入库。',
+      'A. 甲',
+      'B. 乙',
+      'C. 丙',
+      'D. 丁',
+      '2. 第二题题干足够长可以入库。',
+      'A. 甲',
+      'B. 乙',
+      'C. 丙',
+      'D. 丁',
+      '答案：1-2：CA',
+      // 分册缺第 2 套：印制套号跳号，但答案册按内嵌答案行的次序记章
+      '练习题03套',
+      '1. 第三题题干足够长可以入库。',
+      'A. 甲',
+      'B. 乙',
+      'C. 丙',
+      'D. 丁',
+      '2. 第四题题干足够长可以入库。',
+      'A. 甲',
+      'B. 乙',
+      'C. 丙',
+      'D. 丁',
+      '答案：1-2：DB'
+    ]
+    const questions = parseQuestionBook(lines)
+    expect(questions.map((question) => [question.set, question.num])).toEqual([
+      [1, 1],
+      [1, 2],
+      [2, 1],
+      [2, 2]
+    ])
+    const answers = parseAnswerGroupsDetailed(lines)
+    const merged = mergeDirectQuestions(questions, new Map(), answers.bySet, MERGE_OPTIONS)
+    expect(merged.items.map((item) => [item.set, item.num, item.answer.join('')])).toEqual([
+      [1, 1, 'C'],
+      [1, 2, 'A'],
+      [2, 1, 'D'],
+      [2, 2, 'B']
+    ])
+  })
+
+  it('内嵌答案行与段标题之间夹着非标题行时，段标题仍只给内嵌答案行开启的新套命名', () => {
+    const lines = [
+      '类比刷题1',
+      '【例1】（2020联考）某厂生产甲乙丙三种机型，求产量比：',
+      'A. 2:1:3',
+      'B. 2:3:4',
+      'C. 3:2:1',
+      'D. 3:2:4',
+      '【例2】（2023联考）两冰块相撞，原来体积是10倍，现在是几倍？',
+      'A. 16',
+      'B. 10',
+      'C. 8',
+      'D. 6',
+      '答案：1-2：CA',
+      // 章标题行不是套/段边界：新套仍由上面的内嵌答案行开启
+      '# 第一章 判断推理',
+      '# 类比刷题2',
+      '【例1】（2021联考）甲乙两人从两地相向而行，几小时后相遇？',
+      'A. 2',
+      'B. 3',
+      'C. 4',
+      'D. 5',
+      '【例2】（2022联考）三种商品打折后的售价分别是多少元？',
+      'A. 20',
+      'B. 30',
+      'C. 40',
+      'D. 50',
+      '答案：1-2：DB'
+    ]
+    const questions = parseQuestionBook(lines)
+    expect(
+      questions.map((question) => [question.set, question.num, question.sectionTitle])
+    ).toEqual([
+      [1, 1, '类比刷题1'],
+      [1, 2, '类比刷题1'],
+      [2, 1, '类比刷题2'],
+      [2, 2, '类比刷题2']
+    ])
+    // 段标题同时清掉其间累积的章标题行，不渗入首题材料
+    expect(questions[2]?.material).toBeUndefined()
+    // 新套一旦有题落地，待命名标记即失效：再遇段标题照常前进套号
+    const followed = parseQuestionBook([
+      // 去掉末尾的内嵌答案行：第二组题直接落在「类比刷题2」里，其后再出现新段标题
+      ...lines.slice(0, -1),
+      '【例3】（2022联考）第三问：某商品打八折后的售价是多少元？',
+      'A. 24',
+      'B. 32',
+      'C. 40',
+      'D. 48',
+      '类比刷题3',
+      '【例1】（2019联考）某班学生的平均身高是多少厘米？',
+      'A. 160',
+      'B. 165',
+      'C. 170',
+      'D. 175'
+    ])
+    expect(
+      followed.slice(4).map((question) => [question.set, question.num, question.sectionTitle])
+    ).toEqual([
+      [2, 3, '类比刷题2'],
+      [3, 1, '类比刷题3']
+    ])
+  })
+
+  it('【实战解析】标记同行的剩余文本写入解析，不再丢失', () => {
+    const solutions = parseSolutionBook([
+      '1. (2019年安徽省考 62%)',
+      '【参考答案】A',
+      '【题型与文段类型】中心理解题',
+      '【实战解析】解析与标记同行。',
+      '解析正文第二行。'
+    ])
+    expect(solutions.get('1-1')?.qtype).toBe('中心理解题')
+    // 解析清洗阶段按既有拼段规则输出，这里只断言同行的解析首行与后续行都进入了解析
+    expect(solutions.get('1-1')?.explanation).toContain('解析与标记同行。')
+    expect(solutions.get('1-1')?.explanation).toContain('解析正文第二行。')
+    expect(solutions.get('1-1')?.explanation).not.toContain('实战解析')
+    expect(solutions.get('1-1')?.cleanupWarnings).toBeUndefined()
+  })
+
+  it('【参考答案】与【实战解析】同行：答案与解析各自归位', () => {
+    const solutions = parseSolutionBook([
+      '1. (2019年安徽省考 62%)',
+      '【参考答案及正确率】C，89%',
+      '【题型与文段类型】细节判断题',
+      '【实战解析】定位材料第二段，'
+    ])
+    expect(solutions.get('1-1')).toMatchObject({
+      answer: 'C',
+      answerRate: 0.89,
+      qtype: '细节判断题',
+      explanation: '定位材料第二段，'
+    })
+    const merged = parseSolutionBook([
+      '1. (2019年安徽省考 62%)',
+      '【参考答案及正确率】C，89%【实战解析】定位材料第二段，同比增速为负。'
+    ])
+    expect(merged.get('1-1')?.answer).toBe('C')
+    expect(merged.get('1-1')?.answerRate).toBe(0.89)
+    expect(merged.get('1-1')?.explanation).toContain('定位材料第二段，同比增速为负。')
+  })
+
+  it('【题型】与【实战解析】同行：题型截到解析标记前，其后文本进入解析', () => {
+    const solutions = parseSolutionBook([
+      '1. (2019年安徽省考 62%)',
+      '【参考答案】A',
+      '【题型与文段类型】中心理解题【实战解析】解析与题型同行。'
+    ])
+    expect(solutions.get('1-1')?.qtype).toBe('中心理解题')
+    expect(solutions.get('1-1')?.explanation).toBe('解析与题型同行。')
+  })
+
+  it('解析册块未开启时按期望号或不超过 5 的跳号恢复（对称于题本）', () => {
+    const solutions = parseSolutionBook([
+      '练习题01套',
+      '1. (2019年安徽省考 62%)',
+      '【参考答案】A',
+      '【实战解析】解析一。',
+      '练习题02套',
+      // 首条题号行被 OCR 吞掉：块未开启，第 2 题不得连累整套丢失
+      '【参考答案】A',
+      '【实战解析】被吞题号那一题的解析。',
+      '2. (2020年北京市考 65%)',
+      '【参考答案】B',
+      '【实战解析】解析二。',
+      '3. (2020年北京市考 60%)',
+      '【参考答案】C',
+      '【实战解析】解析三。'
+    ])
+    expect([...solutions.keys()]).toEqual(['1-1', '2-2', '2-3'])
+    expect(solutions.get('2-2')?.answer).toBe('B')
+    expect(solutions.get('2-3')?.answer).toBe('C')
+
+    // 解析体内的无序题号行终止当前块后，下一条期望题号仍能开块（此前整段被丢到下一套）
+    const terminated = parseSolutionBook([
+      '练习题01套',
+      '1. (2019年安徽省考 62%)',
+      '【参考答案】A',
+      '【实战解析】解析一。',
+      '2. (2019年安徽省考 60%)',
+      '【参考答案】B',
+      '【实战解析】解析二：',
+      '9. 这里是解析里的无序编号行。',
+      '3. (2019年安徽省考 58%)',
+      '【参考答案】C',
+      '【实战解析】解析三。'
+    ])
+    expect([...terminated.keys()]).toEqual(['1-1', '1-2', '1-3'])
+    expect(terminated.get('1-3')?.answer).toBe('C')
+  })
+
+  it('解析体内的正文分点「1.」不触发套号递增，下一套答案不串套', () => {
+    const lines = [
+      '练习题01套',
+      '1. (2019年安徽省考 62%)',
+      '【参考答案】A',
+      '【实战解析】解析一。',
+      '2. (2019年安徽省考 60%)',
+      '【参考答案】B',
+      '【实战解析】解析二。',
+      '3. (2019年安徽省考 58%)',
+      '【参考答案】C',
+      '【实战解析】解析三。',
+      '4. (2019年安徽省考 56%)',
+      '【参考答案】D',
+      '【实战解析】解析四。',
+      '5. (2019年安徽省考 54%)',
+      '【参考答案】A',
+      '【实战解析】解析五。',
+      '6. (2019年安徽省考 52%)',
+      '【参考答案】B',
+      '【实战解析】解析六分三步：',
+      '1. 第一步，确定基期量。',
+      '2. 第二步，确定增长率。',
+      '3. 第三步，计算现期量。',
+      '练习题02套',
+      '1. (2020年北京市考 71%)',
+      '【参考答案】C',
+      '【实战解析】新套第一题解析。',
+      '2. (2020年北京市考 65%)',
+      '【参考答案】D',
+      '【实战解析】新套第二题解析。',
+      '3. (2020年北京市考 63%)',
+      '【参考答案】A',
+      '【实战解析】新套第三题解析。'
+    ]
+    const solutions = parseSolutionBook(lines)
+    expect([...solutions.keys()]).toEqual([
+      '1-1',
+      '1-2',
+      '1-3',
+      '1-4',
+      '1-5',
+      '1-6',
+      '2-1',
+      '2-2',
+      '2-3'
+    ])
+    expect(solutions.get('2-1')?.answer).toBe('C')
+    expect(solutions.get('2-2')?.answer).toBe('D')
+    expect(solutions.get('2-3')?.answer).toBe('A')
+    expect(solutions.get('1-6')?.explanation).toContain('第一步，确定基期量。')
+  })
+
+  it('解析体内带真题出处或答案前导结构的新套首题仍然开新套', () => {
+    const head = [
+      '练习题01套',
+      '1. (2019年安徽省考 62%)',
+      '【参考答案】A',
+      '【实战解析】解析一。',
+      '2. (2019年安徽省考 60%)',
+      '【参考答案】B',
+      '【实战解析】解析二。',
+      '3. (2019年安徽省考 58%)',
+      '【参考答案】C',
+      '【实战解析】解析三。',
+      '4. (2019年安徽省考 56%)',
+      '【参考答案】D',
+      '【实战解析】解析四。',
+      '5. (2019年安徽省考 54%)',
+      '【参考答案】A',
+      '【实战解析】解析五。',
+      '6. (2019年安徽省考 52%)',
+      '【参考答案】B',
+      '【实战解析】解析六。'
+    ]
+    // 同行真题出处括号
+    const withOrigin = parseSolutionBook([
+      ...head,
+      '1.（2020联考）下列关于地球大气层的说法正确的是：',
+      '【参考答案】C',
+      '【实战解析】新套第一题解析。'
+    ])
+    expect([...withOrigin.keys()]).toEqual(['1-1', '1-2', '1-3', '1-4', '1-5', '1-6', '2-1'])
+    expect(withOrigin.get('2-1')?.answer).toBe('C')
+
+    // 无出处：重印题干与选项之后紧跟答案标记，同样是新套首题
+    const withAnswerLead = parseSolutionBook([
+      ...head,
+      '1. 下列关于地球大气层的说法正确的是：',
+      'A. 对流层气温随高度升高而降低',
+      'B. 平流层天气现象复杂多变',
+      'C. 中间层是飞机巡航的主要区域',
+      'D. 电离层位于对流层以下',
+      '【参考答案】A',
+      '【实战解析】新套第一题解析。'
+    ])
+    expect([...withAnswerLead.keys()]).toEqual(['1-1', '1-2', '1-3', '1-4', '1-5', '1-6', '2-1'])
+    expect(withAnswerLead.get('2-1')?.answer).toBe('A')
+  })
+
+  it('答案册的段内分组标题（第一组/第二组）重置题号并延续段内连续号', () => {
+    const detail = parseAnswerGroupsDetailed([
+      '【四海】海海刷判断推理题本答案',
+      '图推刷题 1',
+      '第一组',
+      '1-2：CA',
+      '第二组',
+      '1-2：DB'
+    ])
+    expect(detail.count).toBe(4)
+    expect(detail.bySet.get('1-1')).toBe('C')
+    expect(detail.bySet.get('1-2')).toBe('A')
+    expect(detail.bySet.get('2-1')).toBe('D')
+    expect(detail.bySet.get('2-2')).toBe('B')
+    expect(detail.bySection.get('图推刷题1-1')).toBe('C')
+    expect(detail.bySection.get('图推刷题1-2')).toBe('A')
+    expect(detail.bySection.get('图推刷题1-3')).toBe('D')
+    expect(detail.bySection.get('图推刷题1-4')).toBe('B')
+
+    // 与题本的分组题号对齐：第二组第 1 题的段内连续号是 3，拿到第二组答案 D
+    const shQs = parseQuestionBook([
+      '图推刷题1',
+      '第一组',
+      '1. 从所给的四个选项中选择最合适的一项填入问号处：',
+      'A. 见图',
+      'B. 见图',
+      '2. 把下面的六个图形分为两类使得每一类图形都有各自共同特征：',
+      'A. ①②③',
+      'B. ①②④',
+      '第二组',
+      '1. 左边给定的是正方体展开图，右边哪一项能由它折叠而成：',
+      'A. 见图',
+      'B. 见图'
+    ])
+    const merged = mergeDirectQuestions(shQs, new Map(), detail.bySet, {
+      subject: 'xingce',
+      category: '判断推理',
+      sourceFile: '四海判断.pdf',
+      tags: [],
+      sectionAnswers: detail.bySection
+    })
+    expect(merged.items.map((item) => [item.set, item.num, item.answer.join('')])).toEqual([
+      [1, 1, 'C'],
+      [1, 2, 'A'],
+      [2, 1, 'D']
+    ])
+  })
+
+  it('答案册分组标题后题号连续（未重置）时只当视觉分隔，章节号与段内连续号不变', () => {
+    const detail = parseAnswerGroupsDetailed([
+      '【四海】海海刷判断推理题本答案',
+      '图推刷题 1',
+      '第一组',
+      '1-5：CADAD',
+      '第二组',
+      '6-10：BABBD'
+    ])
+    expect(detail.count).toBe(10)
+    expect(detail.bySet.get('1-1')).toBe('C')
+    expect(detail.bySet.get('1-6')).toBe('B')
+    expect(detail.bySet.get('1-10')).toBe('D')
+    expect(detail.bySet.has('2-6')).toBe(false)
+    expect(detail.bySection.get('图推刷题1-6')).toBe('B')
+    expect(detail.bySection.get('图推刷题1-10')).toBe('D')
+  })
+
+  it('分组标题与答案同行（「第二组 1-2：DB」）同样按题号重置处理', () => {
+    const detail = parseAnswerGroupsDetailed([
+      '参考答案',
+      '图推刷题 1',
+      '第一组 1-2：CA',
+      '第二组 1-2：DB'
+    ])
+    expect(detail.bySet.get('1-1')).toBe('C')
+    expect(detail.bySet.get('1-2')).toBe('A')
+    expect(detail.bySet.get('2-1')).toBe('D')
+    expect(detail.bySet.get('2-2')).toBe('B')
+    expect(detail.bySection.get('图推刷题1-3')).toBe('D')
+    expect(detail.bySection.get('图推刷题1-4')).toBe('B')
+  })
+
+  it('章节/段标题与答案合并同行（表格行或 OCR 粘连）时先切章再提取同行答案', () => {
+    const detail = parseAnswerGroupsDetailed([
+      '参考答案',
+      '<table><tr><td>第一篇 中心理解</td><td>1-5:BBDBC</td><td>6-10:BACCA</td></tr><tr><td>第二篇 标题填入</td><td>1-5:CACAB</td></tr></table>',
+      '考点刷题 1 1-5 ACDDA 6-10 BDDCC',
+      '考点刷题 2 1-5 DCDBB 6-10 DACBA'
+    ])
+    expect(detail.bySet.get('1-1')).toBe('B')
+    expect(detail.bySet.get('1-6')).toBe('B')
+    expect(detail.bySet.get('1-10')).toBe('A')
+    expect(detail.bySet.get('2-1')).toBe('C')
+    expect(detail.bySet.get('2-5')).toBe('B')
+    expect(detail.bySection.get('考点刷题1-1')).toBe('A')
+    expect(detail.bySection.get('考点刷题1-6')).toBe('B')
+    expect(detail.bySection.get('考点刷题1-10')).toBe('C')
+    expect(detail.bySection.get('考点刷题2-1')).toBe('D')
+    expect(detail.bySection.get('考点刷题2-10')).toBe('A')
+    expect(detail.count).toBe(35)
+  })
+
+  it('题本目录页的「参考答案」条目不再终止整本切题', () => {
+    const questions = parseQuestionBook([
+      '目录',
+      '练习题01套…… 1',
+      '参考答案',
+      '120',
+      '练习题01套',
+      '1. 题干一足够长可以入库。',
+      'A. 甲',
+      'B. 乙',
+      'C. 丙',
+      'D. 丁'
+    ])
+    expect(questions).toHaveLength(1)
+    expect(questions[0]).toMatchObject({ set: 1, num: 1 })
+    expect(questions[0]?.material).toBeUndefined()
+  })
+
+  it('独立答案册答案区之后的「N.X」残行仍不产出伪题目', () => {
+    expect(parseQuestionBook(['参考答案', '1.B 2.D 3.A', '4.C 5.A'])).toHaveLength(0)
+    // 带选项真题之后出现的答案区仍是书尾答案区：照常截断，答案区内容不进入题干
+    const withTail = parseQuestionBook([
+      '练习题01套',
+      '1. 题干一足够长可以入库。',
+      'A. 甲',
+      'B. 乙',
+      '参考答案',
+      '1-2:AB',
+      '2. 这是答案区里形似题号的残行，不应被切成题目。',
+      'A. 甲',
+      'B. 乙'
+    ])
+    expect(withTail).toHaveLength(1)
+    expect(withTail[0]?.stem).toBe('题干一足够长可以入库。')
+  })
+
+  it('目录「参考答案」之前只有封面伪题（无选项）时同样重切，伪题不吞正文', () => {
+    const questions = parseQuestionBook([
+      '2027 行测刷题',
+      '1. 本书使用说明',
+      '目录',
+      '练习题01套…… 1',
+      '参考答案',
+      '120',
+      '练习题01套',
+      '1. 题干一足够长可以入库。',
+      'A. 甲',
+      'B. 乙',
+      'C. 丙',
+      'D. 丁'
+    ])
+    expect(questions.map((question) => [question.set, question.num, question.stem])).toEqual([
+      [1, 1, '题干一足够长可以入库。']
+    ])
+    expect(questions[0]?.options).toHaveLength(4)
+  })
+
+  it('alignmentScore：重印片段重复出现的二元组只计一次，得分不超过 1', () => {
+    expect(alignmentScore('甲乙丙丁', '甲乙甲乙甲乙甲乙')).toBe(1 / 3)
+    expect(alignmentScore('甲乙丙丁戊己', '甲乙丙丁戊己')).toBe(1)
+  })
+
+  it('alignmentScore：先剥离图片引用与 HTML 标签再比较', () => {
+    // 旧实现把图片路径的字符也算进二元组，同样的题干只得 9/21≈0.43，低于 0.55 阈值被误判错位
+    const withImage = '![](images/p1_2.jpg)甲乙丙丁戊己庚辛壬癸'
+    expect(alignmentScore(withImage, '甲乙丙丁戊己庚辛壬癸')).toBe(1)
+    // 两侧各带不同的标记：题本带图片、解析册带表格，不因标记差异拉低相似度
+    expect(alignmentScore(withImage, '甲乙丙丁戊己庚辛壬癸<table><tr><td></td></tr></table>')).toBe(
+      1
+    )
+    // 比较符号「<」不是标签：数学表达式照常参与比较
+    expect(alignmentScore('若x<y且y<z则下列结论正确的是', '若x<y且y<z则下列结论正确的是')).toBe(1)
+  })
+
+  it('directSignature：三参签名保持不变，可选的首选项图片引用参与签名', () => {
+    expect(directSignature('下列说法正确的是？', '材料', '选项甲')).toBe(
+      '下列说法正确的是？|材料|选项甲'
+    )
+    expect(directSignature('题干', '', '', undefined)).toBe('题干||')
+    expect(directSignature('题干', '', '', '')).toBe('题干||')
+    expect(directSignature('题干', '', '', 'images/a.png')).toBe('题干|||images/a.png')
+    expect(directSignature('题干', '', '', ' images/a.png ')).toBe(
+      directSignature('题干', '', '', 'images/a.png')
+    )
+    expect(directSignature('题干', '', '', 'images/a.png')).not.toBe(
+      directSignature('题干', '', '', 'images/b.png')
+    )
+  })
+
+  it('类比推理短题干（词语：词语）不再被 8 字门禁丢弃；空题干与标点残渣仍丢弃', () => {
+    const build = (num: number, stem: string) => ({
+      set: 1,
+      num,
+      stem,
+      options: [
+        { key: 'A', text: '甲' },
+        { key: 'B', text: '乙' }
+      ]
+    })
+    const answers = new Map([
+      ['1-1', 'A'],
+      ['1-2', 'B'],
+      ['1-3', 'A'],
+      ['1-4', 'B'],
+      ['1-5', 'C']
+    ])
+    const merged = mergeDirectQuestions(
+      [
+        build(1, '水：冰'),
+        build(2, '盐：咸'),
+        build(3, ''),
+        build(4, '：。？？！！'),
+        build(5, '！')
+      ],
+      new Map(),
+      answers,
+      MERGE_OPTIONS
+    )
+    expect(merged.items.map((item) => [item.num, item.stem, item.answer.join('')])).toEqual([
+      [1, '水：冰', 'A'],
+      [2, '盐：咸', 'B']
+    ])
+    expect(merged.skippedIncomplete).toBe(3)
+
+    // 图形题：题干只有图片引用时同样保留（选项不足仍丢弃）
+    const graphic = mergeDirectQuestions(
+      [
+        { ...build(1, '![](images/p1.jpg)'), options: [{ key: 'A', text: '' }] },
+        build(2, '![](images/p2.jpg)')
+      ],
+      new Map(),
+      new Map([
+        ['1-1', 'A'],
+        ['1-2', 'B']
+      ]),
+      MERGE_OPTIONS
+    )
+    expect(graphic.items.map((item) => item.num)).toEqual([2])
+    expect(graphic.skippedIncomplete).toBe(1)
+  })
+
+  it('材料组分隔头声明的题号范围越界后，后续题不再携带该组材料', () => {
+    const qs = parseQuestionBook([
+      '# 套题训练1',
+      '# 一、根据所给材料，回答1～2题。',
+      '2022年1～7月，全国发电量4.77万亿千瓦时，同比增长1.4%。其中7月发电8059亿千瓦时，同比增长4.5%。',
+      '1. 2021年7月全国发电量约是多少亿千瓦时？',
+      'A. 6570',
+      'B. 6920',
+      'C. 7712',
+      'D. 7800',
+      // 第 2 题题号行被 OCR 吞掉：第 3 题跳号续切，但不该拿到 1～2 题组的材料
+      '3. 下列哪项可以推出？',
+      'A. 选项甲',
+      'B. 选项乙',
+      'C. 选项丙',
+      'D. 选项丁'
+    ])
+    expect(qs.map((question) => question.num)).toEqual([1, 3])
+    expect(qs[0]?.material).toContain('发电量')
+    expect(qs[1]?.material).toBeUndefined()
+    expect(qs[1]?.materialLineRange).toBeUndefined()
+  })
+
+  it('单题前置材料不受上一个材料组题号范围的影响', () => {
+    const qs = parseQuestionBook([
+      '# 一、根据所给材料，回答1～2题。',
+      '2019年，全国棉花产量588.9万吨，比上年减少21.3万吨，其中新疆棉花产量500.2万吨，同比下降2.1%。',
+      '1. 2019年全国棉花产量约为多少万吨？',
+      'A. 567.6',
+      'B. 610.2',
+      'C. 625.0',
+      'D. 640.5',
+      '2. 2018年全国棉花产量约为多少万吨？',
+      'A. 567.6',
+      'B. 610.2',
+      'C. 625.0',
+      'D. 640.5',
+      '2020年，全国棉花产量600.5万吨，比上年增加12万吨，其中新疆棉花产量520.2万吨，同比增长3.5%。',
+      '3. 2020年全国棉花产量约为多少万吨？',
+      'A. 600.5',
+      'B. 610.2',
+      'C. 625.0',
+      'D. 640.5'
+    ])
+    expect(qs.map((question) => question.num)).toEqual([1, 2, 3])
+    expect(qs[0]?.material).toContain('2019年')
+    expect(qs[2]?.material).toContain('2020年')
+    expect(qs[2]?.material).not.toContain('2019年')
+  })
+
+  it('carried 题号不拼到材料组标题行/题号行前面', () => {
+    const lines = [
+      '1.第一题题干内容？',
+      'A.甲',
+      'B.乙',
+      'C.丙',
+      'D.丁',
+      '上一题的尾巴文字，然后 2.',
+      '# 二、根据所给材料，回答3～4题。',
+      '3.第三题题干内容？',
+      'A.丙',
+      'B.丁'
+    ]
+    const repaired = repairDriftedQuestionNumbers(lines)
+    expect(repaired[5]).toBe('上一题的尾巴文字，然后')
+    expect(repaired[6]).toBe('# 二、根据所给材料，回答3～4题。')
+    expect(parseQuestionBook(repaired).map((question) => question.num)).toEqual([1, 3])
+
+    const numbered = repairDriftedQuestionNumbers([
+      '1.第一题题干内容？',
+      'A.甲',
+      'B.乙',
+      'C.丙',
+      'D.丁',
+      '上一题的尾巴文字，然后 2.',
+      '# 3. 第三题的题干内容在这里？',
+      'A.戊',
+      'B.己'
+    ])
+    expect(numbered[5]).toBe('上一题的尾巴文字，然后')
+    expect(numbered[6]).toBe('# 3. 第三题的题干内容在这里？')
+    expect(parseQuestionBook(numbered).map((question) => question.num)).toEqual([1, 3])
+  })
+
+  it('阿拉伯序号的材料组标题行按分隔头同步期望题号，不被当成题号行', () => {
+    const lines = [
+      '1.第一题题干内容？',
+      'A.甲',
+      'B.乙',
+      'C.丙',
+      'D.丁',
+      '2、根据所给材料，回答6～7题。',
+      '2022年发电量约增长 3.4 个百分点。',
+      '第四题前半句 6.后半句？',
+      'A.丙',
+      'B.丁'
+    ]
+    const repaired = repairDriftedQuestionNumbers(lines)
+    expect(repaired[5]).toBe('2、根据所给材料，回答6～7题。')
+    // 小数 3.4 不动；分隔头把期望题号同步到 6，行中漂移的第 6 题题号归位
+    expect(repaired[6]).toBe('2022年发电量约增长 3.4 个百分点。')
+    expect(repaired[7]).toBe('6.第四题前半句后半句？')
+  })
+
+  it('申论「要求：」单独成行时内容取自后续行，不混入材料', () => {
+    const book = parseEssayBook([
+      '第一章 归纳概括',
+      '【训练一】提升基层社会治理水平经验做法',
+      '资料2',
+      'W市经济技术开发区在实践中探索设立社区基金，吸纳驻区单位、企业园区、社会组织、居民群众中的红色力量参与社区基金的筹建，搭建社区需求与资源对接的公益平台，形成精准化对接、项目化运作、品牌化带动新格局。目前我们已成立街道级社区基金2支、社区级基金32支，累计募捐资金达到130余万元。',
+      '根据“给定资料2”，归纳W市经开区依托社区基金提升基层社会治理水平的经验做法。',
+      '(2023年山东B卷）',
+      '要求：',
+      '全面，准确，有条理，',
+      '不超过300字。'
+    ])
+    expect(book.units).toHaveLength(1)
+    const unit = book.units[0]!
+    expect(unit.stem).toContain('归纳W市经开区依托社区基金提升基层社会治理水平的经验做法。')
+    expect(unit.stem).toContain('要求：全面，准确，有条理，不超过300字。')
+    expect(unit.material).not.toContain('不超过300字')
+    expect(unit.material).not.toContain('归纳W市经开区')
+    expect(unit.material).toContain('社区基金的筹建')
+    expect(unit.year).toBe(2023)
+    expect(unit.paper).toBe('山东B卷')
+  })
+
+  it('超长粘连段拆出的设问段从材料中剥离', () => {
+    // 材料各视觉行都不以句末标点收束，OCR 拼段后与紧随其后的设问句粘成一个超长段
+    const materialRows = [
+      '某市围绕群众办事堵点推进政务服务改革，整合各部门分散的服务窗口设立综合受理区，',
+      '推行一窗受理、并联审批，把企业开办压缩至一个工作日内办结，同时上线掌上办事大厅，',
+      '把社保医保、户政出入境等高频事项搬到线上办理，并在各街道布设自助服务终端，',
+      '为老年人保留人工引导和代办帮办服务，群众办事平均等待时间较改革前明显缩短，',
+      '该市还建立了政务服务好差评制度，办事群众可以对窗口人员的服务态度和办事效率打分，',
+      '差评结果直接推送给所在部门负责人限期整改，整改情况纳入年度绩效考核予以通报，',
+      '与此同时该市梳理了上百个跨部门办理事项形成一件事一次办清单明确牵头单位责任，',
+      '依托政务数据共享平台核验身份证明和电子证照减少重复提交材料的环节与跑动次数，',
+      '企业群众对政务服务的满意度持续提升，改革经验被多家媒体报道并逐步向外地推广'
+    ]
+    const book = parseEssayBook([
+      '第一章 归纳概括',
+      '【训练一】政务服务改革',
+      '资料1',
+      ...materialRows,
+      '请你根据给定资料，概括该市推进政务服务改革的主要做法。',
+      '要求：全面准确，不超过200字。'
+    ])
+    expect(book.units).toHaveLength(1)
+    const unit = book.units[0]!
+    expect(unit.stem).toContain('请你根据给定资料，概括该市推进政务服务改革的主要做法。')
+    expect(unit.stem).toContain('要求：全面准确，不超过200字。')
+    expect(unit.material).toContain('推进政务服务改革，整合各部门分散的服务窗口')
+    expect(unit.material).toContain('改革经验被多家媒体报道并逐步向外地推广')
+    expect(unit.material).not.toContain('请你根据给定资料')
+    expect(unit.material).not.toContain('要求：全面准确')
   })
 })

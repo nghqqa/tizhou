@@ -926,11 +926,12 @@ export function listQuestionSignatures(db: DatabaseSync, vaultId: string): strin
     .prepare('SELECT stem, material, options_json FROM questions WHERE vault_id = ?')
     .all(vaultId) as Row[]
   return rows.map((row) => {
-    const options = parseJson(row.options_json, []) as Array<{ text?: string }>
+    const options = parseJson(row.options_json, []) as Array<{ text?: string; image?: string }>
     return directSignature(
       String(row.stem ?? ''),
       row.material == null ? '' : String(row.material),
-      options[0]?.text ?? ''
+      options[0]?.text ?? '',
+      options[0]?.image ?? ''
     )
   })
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -204,6 +204,54 @@ dest.save(r'${pdfPath.replace(/\\/g, '\\\\')}')`
     execFileSync(VENV_PYTHON, ['-c', script], { timeout: 30000 })
     return pdfPath
   }
+
+  // 合成 PDF 构建器（仅标准库，手写 PDF 对象）：供快路径门槛 / 渲染上限 / 协议纯净性用例复用
+  const SYNTHETIC_PDF_BUILDER = String.raw`
+def build_pdf(path, pages, page_size=(595, 842)):
+    """每页一个 dict：text=文字层行列表，full_image=整页底图，body_image=正文配图，rects=正文矢量矩形数，top_rects=页眉带矢量矩形数"""
+    width, height = page_size
+    image_no = 4
+    kids = []
+    objects = [
+        (1, b'<< /Type /Catalog /Pages 2 0 R >>'),
+        (2, b''),
+        (3, b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'),
+        (image_no, b'<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\nstream\n' + bytes([255, 255, 255]) + b'\nendstream'),
+    ]
+    for index, spec in enumerate(pages):
+        page_no = 5 + index * 2
+        content_no = page_no + 1
+        kids.append('%d 0 R' % page_no)
+        ops = []
+        if spec.get('full_image'):
+            ops.append('q %s 0 0 %s 0 0 cm /Im0 Do Q' % (width, height))
+        if spec.get('body_image'):
+            ops.append('q %.1f 0 0 %.1f %.1f %.1f cm /Im0 Do Q' % (width * 0.3, height * 0.2, width * 0.2, height * 0.35))
+        for r in range(spec.get('rects', 0)):
+            ops.append('%d %d 90 50 re S' % (60 + (r % 4) * 100, 300 + (r // 4) * 60))
+        for r in range(spec.get('top_rects', 0)):
+            ops.append('%d %d 90 10 re S' % (60 + r * 100, height - 30))
+        y = height - 60
+        for line in spec.get('text', []):
+            ops.append('BT /F1 11 Tf 1 0 0 1 40 %d Tm (%s) Tj ET' % (y, line))
+            y -= 16
+        stream = '\n'.join(ops).encode('latin-1', 'replace')
+        objects.append((page_no, ('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s %s] /Resources << /Font << /F1 3 0 R >> /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>' % (width, height, image_no, content_no)).encode()))
+        objects.append((content_no, b'<< /Length ' + str(len(stream)).encode() + b' >>\nstream\n' + stream + b'\nendstream'))
+    objects[1] = (2, ('<< /Type /Pages /Kids [%s] /Count %d >>' % (' '.join(kids), len(pages))).encode())
+    out = [b'%PDF-1.4']
+    offsets = {}
+    for obj_no, body in objects:
+        offsets[obj_no] = sum(len(part) + 1 for part in out)
+        out.append(('%d 0 obj\n' % obj_no).encode() + body + b'\nendobj')
+    xref_pos = sum(len(part) + 1 for part in out)
+    max_no = max(no for no, _ in objects)
+    out.append(('xref\n0 %d\n' % (max_no + 1)).encode() + b'0000000000 65535 f \n')
+    for no in range(1, max_no + 1):
+        out.append(('%010d 00000 n \n' % offsets.get(no, 0)).encode())
+    out.append(('trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF' % (max_no + 1, xref_pos)).encode())
+    Path(path).write_bytes(b'\n'.join(out))
+`
 
   it('processes pure text-layer PDF and reports textLayerPages > 0', { timeout: 120000 }, () => {
     const dir = temporaryDirectory('tizhou-ocr-text-')
@@ -596,5 +644,245 @@ assert all('【参考答案】B' in p for p in kept_sol), f'lost answer line: {k
 assert all('花生十三言语理解解析' not in p for p in kept_sol), f'header not removed: {kept_sol}'
 `
     execFileSync(VENV_PYTHON, ['-c', script], { timeout: 30000 })
+  })
+
+  it('split_inline_options 不误拆汉字枚举标签与图表编号，仍拆题干粘连的真选项', () => {
+    const script = `
+import importlib.util
+spec = importlib.util.spec_from_file_location('ocr_worker', r'${WORKER.replace(/\\/g, '\\\\')}')
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+# 汉字紧贴字母 + 顿号，且各字母前的词干相同：枚举标签，不拆
+for label in ('如图，连接点A、点B、点C三点共线', '富含维生素A、维生素B、维生素C的食物', '型号A、型号B、型号C'):
+    assert mod.split_inline_options(label) == [label], label
+# 汉字紧贴字母 + 点号 + 紧跟数字：图表编号，不拆
+for figure in ('数据见表A.1和图B.2', '详见附表A.1、附表B.2所示', '如图A.1 B.2所示', '如图A.1所示，B.2为'):
+    assert mod.split_inline_options(figure) == [figure], figure
+# 题干紧贴的真选项（顿号 / 无空格数字 / 单字选项）照常拆分
+assert mod.split_inline_options('下列正确的是A、甲B、乙C、丙D、丁') == [
+    '下列正确的是', 'A、甲', 'B、乙', 'C、丙', 'D、丁'
+]
+assert mod.split_inline_options('结果为A.2 B.3 C.4 D.5') == ['结果为', 'A.2', 'B.3', 'C.4', 'D.5']
+assert mod.split_inline_options('结果为A.1B.2C.3D.4') == ['结果为', 'A.1', 'B.2', 'C.3', 'D.4']
+assert mod.split_inline_options('的是A、是B、否') == ['的是', 'A、是', 'B、否']
+# 同行先出现枚举标签、后出现真选项：放弃标签序列，退而拆出真选项
+assert mod.split_inline_options('连接点A、点B、点C，下列正确的是A、甲B、乙') == [
+    '连接点A、点B、点C，下列正确的是', 'A、甲', 'B、乙'
+]
+# filter_lines 链路同样保留枚举标签整行
+kept, _ = mod.filter_lines(
+    [[{'text': '如图，连接点A、点B、点C三点共线', 'top': 0, 'bottom': 0, 'score': 1.0}]], [None], ['text-layer']
+)
+assert kept[0] == ['如图，连接点A、点B、点C三点共线']
+`
+    execFileSync(VENV_PYTHON, ['-c', script], { timeout: 30000 })
+  })
+
+  it('strip_edge_noise 剥离页眉小图按完整文件名匹配，且不吞掉换行拼接相邻行', () => {
+    const script = `
+import copy, importlib.util
+spec = importlib.util.spec_from_file_location('ocr_worker', r'${WORKER.replace(/\\/g, '\\\\')}')
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+# 2 页同槽位页眉 Logo：跨页重复 >= 2 页即判为页眉小图（strip_edge_noise 会就地改写 region，故逐次深拷贝）
+regions = [
+  {'type': 'image', 'page': 0, 'bbox': [50, 20, 180, 90], 'imgPath': 'images/logo.png', 'text': ''},
+  {'type': 'image', 'page': 1, 'bbox': [50, 22, 180, 92], 'imgPath': 'images/logo.png', 'text': ''},
+]
+# 路径边界：仅末段文件名完全相同的引用被剥离，my-logo.png / logo.png.bak 等正文图不受牵连
+md = '\\n'.join(['前文', '', '![](images/my-logo.png)', '', '![](images/logo.png)', '', '![](images/logo.png.bak)', '', '后文'])
+cleaned, removed, _ = mod.strip_edge_noise(md, copy.deepcopy(regions))
+assert cleaned.splitlines() == ['前文', '', '![](images/my-logo.png)', '', '![](images/logo.png.bak)', '', '后文']
+assert removed == 1
+# 嵌在文字行内的页眉小图：保留换行，不把题干与下一行选项拼成一行
+md2 = '\\n'.join(['题干文字![](images/logo.png)', '', 'A. 选项一', 'B. 选项二'])
+cleaned2, removed2, _ = mod.strip_edge_noise(md2, copy.deepcopy(regions))
+assert cleaned2.splitlines() == ['题干文字', '', 'A. 选项一', 'B. 选项二'] and removed2 == 1
+cleaned3, removed3, _ = mod.strip_edge_noise('题干 ![](images/logo.png)\\n下一行', copy.deepcopy(regions))
+assert cleaned3.splitlines() == ['题干', '下一行'] and removed3 == 1
+# 独占一行的页眉小图：连同其后空白一并清除，保持既有输出
+cleaned4, removed4, _ = mod.strip_edge_noise('![](images/logo.png)\\n\\n# 标题\\n\\n正文', copy.deepcopy(regions))
+assert cleaned4.splitlines() == ['# 标题', '', '正文'] and removed4 == 1
+`
+    execFileSync(VENV_PYTHON, ['-c', script], { timeout: 30000 })
+  })
+
+  it('can_use_text_layer_fast_path 收紧门槛：小文档零配图、矢量密集页与整页大图短文字层不走快路径', () => {
+    const script = `
+import importlib.util, tempfile
+from pathlib import Path
+import pypdfium2 as pdfium
+${SYNTHETIC_PDF_BUILDER}
+spec = importlib.util.spec_from_file_location('ocr_worker', r'${WORKER.replace(/\\/g, '\\\\')}')
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+LONG_TEXT = ['Question line %02d with enough words for the text layer check' % i for i in range(10)]
+SHORT_TEXT = ['Watermark text overlay line AB', 'Watermark text overlay line CD']
+
+def decide(pages):
+    with tempfile.TemporaryDirectory() as td:
+        pdf_path = Path(td) / 'case.pdf'
+        build_pdf(pdf_path, pages)
+        document = pdfium.PdfDocument(str(pdf_path))
+        try:
+            return mod.can_use_text_layer_fast_path(document)
+        finally:
+            document.close()
+
+# 纯文字层（少量装饰矢量 / 页眉横线）仍走快路径并返回逐页文字层
+ok, texts = decide([{'text': LONG_TEXT, 'rects': 3, 'top_rects': 2}] * 3)
+assert ok is True and len(texts) == 3 and all(len(t) >= 50 for t in texts)
+# 小文档（<= 6 页）出现 1 页正文配图：不再宽容，整本不走快路径
+assert decide([{'text': LONG_TEXT}, {'text': LONG_TEXT, 'body_image': True}, {'text': LONG_TEXT}])[0] is False
+# 更大文档保持既有 15% 宽容：20 页中 1 页正文配图仍走快路径，4 页则不走
+ok, texts = decide([{'text': LONG_TEXT}] * 19 + [{'text': LONG_TEXT, 'body_image': True}])
+assert ok is True and len(texts) == 20
+assert decide([{'text': LONG_TEXT, 'body_image': True}] * 4 + [{'text': LONG_TEXT}] * 16)[0] is False
+# 矢量密集页（正文区 12 个矢量矩形，形如矢量表格 / 图形）不走快路径
+assert decide([{'text': LONG_TEXT}, {'text': LONG_TEXT, 'rects': 12}, {'text': LONG_TEXT}])[0] is False
+assert decide([{'text': LONG_TEXT, 'rects': 12}] * 2 + [{'text': LONG_TEXT}] * 5)[0] is False
+# 带整页底图水印的纯文字层题本（文字层充足）仍走快路径；少数稀疏页不误判
+ok, texts = decide([{'text': LONG_TEXT, 'full_image': True}] * 4)
+assert ok is True and len(texts) == 4
+ok, texts = decide([{'text': LONG_TEXT, 'full_image': True}] * 3 + [{'text': SHORT_TEXT, 'full_image': True}])
+assert ok is True and len(texts) == 4
+# 整页大图 + 文字层偏短：带水印文字层的扫描件不走快路径（真实内容只在位图里）
+assert decide([{'text': SHORT_TEXT, 'full_image': True}] * 4)[0] is False
+assert decide([{'text': SHORT_TEXT, 'full_image': True}])[0] is False
+# 文字层不足 50 字符：维持既有行为
+assert decide([{'text': ['short']}])[0] is False
+`
+    execFileSync(VENV_PYTHON, ['-c', script], { timeout: 60000 })
+  })
+
+  it('OCR 质量统计对 0 置信度如实上报并告警，超大页渲染受最长边与总像素上限约束', () => {
+    const script = `
+import contextlib, importlib.util, io, json, sys, tempfile
+from pathlib import Path
+import pypdfium2 as pdfium
+${SYNTHETIC_PDF_BUILDER}
+spec = importlib.util.spec_from_file_location('ocr_worker', r'${WORKER.replace(/\\/g, '\\\\')}')
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+# filter_lines：0.0 是实测置信度，不能与「没有 OCR 行」的 None 混为一谈
+kept, quality = mod.filter_lines([[{'text': 'A. x', 'top': 1, 'bottom': 2, 'score': 0.0}]], [100], ['ocr'])
+assert quality['averageConfidence'] == 0.0, quality
+kept, quality = mod.filter_lines([[{'text': 'A. x', 'top': 0, 'bottom': 0, 'score': 1.0}]], [None], ['text-layer'])
+assert quality['averageConfidence'] is None, quality
+
+rendered = []
+def fake_ocr(engine, image):
+    rendered.append((int(image.shape[1]), int(image.shape[0])))
+    return [
+        {'text': '1. Question content line', 'left': 100, 'right': 900, 'top': 100, 'bottom': 140, 'score': 0.0},
+        {'text': 'A. Option one', 'left': 100, 'right': 500, 'top': 160, 'bottom': 200, 'score': 0.0},
+    ]
+mod.create_pdf_ocr_engine = lambda: None
+mod.preprocess_for_ocr = lambda rgb: rgb
+mod.ocr_page = fake_ocr
+
+with tempfile.TemporaryDirectory() as td:
+    td = Path(td)
+    scan_pdf, huge_pdf = td / 'scan.pdf', td / 'huge.pdf'
+    build_pdf(scan_pdf, [{'full_image': True}])
+    build_pdf(huge_pdf, [{}], page_size=(14400, 14400))
+
+    def run_main(pdf):
+        sys.argv = ['ocr-worker.py', str(pdf), str(td / (pdf.stem + '.md'))]
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            assert mod.main() == 0
+        return [json.loads(line) for line in buffer.getvalue().split('\\n') if line.strip()][-1]
+
+    # A4 扫描页：渲染比例不变；全部 OCR 行置信度为 0 时如实上报并追加低置信度告警
+    final = run_main(scan_pdf)
+    width, height = rendered[-1]
+    assert abs(width - 2149) <= 1 and abs(height - 3041) <= 1, (width, height)
+    assert final['done'] is True and final['ocrPages'] == 1 and final['ocrLineCount'] == 2
+    assert final['averageConfidence'] == 0.0, final
+    assert any('OCR 平均置信度 0.0%' in warning for warning in final['warnings']), final['warnings']
+    # 超大页（200 英寸见方）：260DPI 本应渲染约 52000 x 52000 像素，现按上限降采样
+    run_main(huge_pdf)
+    width, height = rendered[-1]
+    assert max(width, height) <= mod.RENDER_MAX_SIDE_PX, (width, height)
+    assert width * height <= int(mod.RENDER_MAX_PIXELS * 1.001), (width, height)
+    document = pdfium.PdfDocument(str(scan_pdf))
+    assert mod.ocr_render_scale(document[0]) == mod.RENDER_DPI / 72
+    document.close()
+`
+    execFileSync(VENV_PYTHON, ['-c', script], { timeout: 60000 })
+  })
+
+  it('run_structured 在结构解析期间把库与子进程的 stdout 噪声改道 stderr，协议行保持纯净', () => {
+    const script = String.raw`
+import importlib.util, json, os, subprocess, sys, tempfile, types
+from pathlib import Path
+${SYNTHETIC_PDF_BUILDER}
+spec = importlib.util.spec_from_file_location('ocr_worker', r'${WORKER}')
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class FakeResult:
+    content_list_json = []
+    middle_json = None
+    markdown = '# 标题\n\n正文内容'
+
+class FakeRapidDoc:
+    def __init__(self, *args, **kwargs):
+        pass
+    def __call__(self, path):
+        print('LIB-PY-PRINT')
+        sys.stdout.flush()
+        os.write(1, b'LIB-FD1-WRITE\n')
+        subprocess.run([sys.executable, '-c', "print('CHILD-STDOUT-NOISE', flush=True)"])
+        os.write(1, b'NO-TRAILING-NEWLINE')
+        return FakeResult()
+
+def inject(name, **attrs):
+    module = types.ModuleType(name)
+    for key, value in attrs.items():
+        setattr(module, key, value)
+    sys.modules[name] = module
+
+# 用伪造的 rapid_doc 包替换真实结构解析组件：覆盖库内 print、C 库经 fd1 写入、子进程继承 stdout、末尾无换行的噪声
+inject('rapid_doc')
+inject('rapid_doc.main', RapidDoc=FakeRapidDoc)
+inject('rapid_doc.data')
+inject('rapid_doc.data.data_reader_writer', FileBasedDataWriter=lambda path: None)
+inject('rapid_doc.backend')
+inject('rapid_doc.backend.pipeline')
+inject('rapid_doc.backend.pipeline.pipeline_middle_json_mkcontent', union_make=None)
+inject('rapid_doc.utils')
+inject('rapid_doc.utils.enum_class', MakeMode=types.SimpleNamespace(MM_MD='mm_md'))
+
+with tempfile.TemporaryDirectory() as td:
+    td = Path(td)
+    pdf_path, out_md, stdout_path = td / 'scan.pdf', td / 'output.md', td / 'stdout.txt'
+    build_pdf(pdf_path, [{'full_image': True}])
+    # 模拟宿主以管道读取 worker 的 stdout：真实 fd1 接到临时文件
+    sys.stdout.flush()
+    saved_fd = os.dup(1)
+    handle = os.open(str(stdout_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_BINARY', 0))
+    os.dup2(handle, 1)
+    os.close(handle)
+    try:
+        assert mod.run_structured(pdf_path, out_md) == 0
+    finally:
+        sys.stdout.flush()
+        os.dup2(saved_fd, 1)
+        os.close(saved_fd)
+    lines = [line for line in stdout_path.read_text(encoding='utf-8', errors='replace').split('\n') if line.strip()]
+    assert len(lines) == 1, lines
+    payload = json.loads(lines[0])
+    assert payload['done'] is True and payload['structured'] is True and payload['characters'] > 0
+    assert out_md.read_text(encoding='utf-8') == '# 标题\n\n正文内容'
+`
+    // stderr 用管道收集而非透传到控制台，顺便断言噪声确实改道到了 stderr
+    const result = spawnSync(VENV_PYTHON, ['-c', script], { encoding: 'utf8', timeout: 60000 })
+    expect(result.status).toBe(0)
+    expect(result.stderr).toContain('LIB-PY-PRINT')
+    expect(result.stderr).toContain('LIB-FD1-WRITE')
+    expect(result.stderr).toContain('CHILD-STDOUT-NOISE')
+    expect(result.stderr).toContain('NO-TRAILING-NEWLINE')
   })
 })
