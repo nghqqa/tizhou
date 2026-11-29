@@ -337,16 +337,22 @@ def aggregate_website_stats(lines, days=14, include_bots=False, today_key=None):
     }
 
 
-def iter_access_log_lines(log_prefix):
-    gz_files = sorted(glob.glob("{}-*.gz".format(log_prefix)))
-    plain_rotated = sorted(
-        f for f in glob.glob("{}-*".format(log_prefix)) if not f.endswith(".gz")
-    )
-    all_files = gz_files + plain_rotated
-    if os.path.isfile(log_prefix):
-        all_files.append(log_prefix)
+def collect_access_log_files(log_prefix):
+    """当前日志与全部历史轮转日志的文件清单（去重排序）。
 
-    for path in all_files:
+    同时覆盖两类 logrotate 轮转命名，避免服务器改用默认方案后历史访问记录被漏读：
+    - 连字符轮转：access.log-20261101、access.log-20261101.gz；
+    - Debian/Ubuntu 默认的点号轮转：access.log.1、access.log.2.gz。
+    """
+    candidates = set(glob.glob("{}-*".format(log_prefix)))
+    candidates.update(glob.glob("{}.*".format(log_prefix)))
+    if os.path.isfile(log_prefix):
+        candidates.add(log_prefix)
+    return sorted(candidates)
+
+
+def iter_access_log_lines(log_prefix):
+    for path in collect_access_log_files(log_prefix):
         try:
             if path.endswith(".gz"):
                 with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:

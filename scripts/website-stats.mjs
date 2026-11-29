@@ -440,6 +440,30 @@ function resolveBashExecutable() {
   return 'bash'
 }
 
+/**
+ * 汇总访问日志的 shell 片段（以 `bash -s -- <日志路径前缀>` 方式执行，$1 为日志路径前缀）：
+ * 同时收集连字符轮转（access.log-*、access.log-*.gz）与 Debian/Ubuntu logrotate 默认的点号轮转
+ * （access.log.1、access.log.2.gz），去重排序后逐个输出，避免服务器改用默认轮转方案后历史访问记录被漏读。
+ */
+export function buildRotatedLogDumpScript() {
+  return [
+    'set -euo pipefail',
+    'LOG_PREFIX="$1"',
+    'shopt -s nullglob',
+    'LOG_FILES=("${LOG_PREFIX}"-* "${LOG_PREFIX}".*)',
+    'if [ -f "$LOG_PREFIX" ]; then LOG_FILES+=("${LOG_PREFIX}"); fi',
+    'if [ "${#LOG_FILES[@]}" -gt 0 ]; then',
+    '  mapfile -t LOG_FILES < <(printf \'%s\\n\' "${LOG_FILES[@]}" | sort -u)',
+    '  for f in "${LOG_FILES[@]}"; do',
+    '    case "$f" in',
+    '      *.gz) zcat "$f" || true ;;',
+    '      *) [ -f "$f" ] && cat "$f" || true ;;',
+    '    esac',
+    '  done',
+    'fi'
+  ]
+}
+
 function readRemoteLogsViaSsh(logPrefixOverride) {
   const envFile = join(ROOT, 'website', 'deploy', '.env.deploy')
   if (!existsSync(envFile)) {
@@ -457,18 +481,7 @@ function readRemoteLogsViaSsh(logPrefixOverride) {
     'SSH_OPTS=(-p "${DEPLOY_PORT:-22}" -o BatchMode=yes -o ConnectTimeout=10)',
     'if [ -n "${DEPLOY_SSH_KEY:-}" ]; then SSH_OPTS+=(-i "$DEPLOY_SSH_KEY"); fi',
     'ssh "${SSH_OPTS[@]}" "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$LOG_PREFIX" <<\'REMOTE\'',
-    'set -euo pipefail',
-    'LOG_PREFIX="$1"',
-    'for f in "${LOG_PREFIX}"-*.gz; do',
-    '  [ -f "$f" ] && zcat "$f" || true',
-    'done',
-    'for f in "${LOG_PREFIX}"-*; do',
-    '  case "$f" in',
-    '    *.gz) ;;',
-    '    *) [ -f "$f" ] && cat "$f" || true ;;',
-    '  esac',
-    'done',
-    '[ -f "$LOG_PREFIX" ] && cat "$LOG_PREFIX" || true',
+    ...buildRotatedLogDumpScript(),
     'REMOTE'
   ].join('\n')
 

@@ -24,6 +24,7 @@ import type {
   VaultInfo
 } from '../../shared/contracts'
 import { DatabaseService } from './database'
+import { relativeDirectoryInVault } from './db/mappers'
 import { atomicWriteFile, serializeFrontmatter } from './knowledge-builder/markdown-helpers'
 
 const IGNORED_DIRECTORIES = new Set([
@@ -39,6 +40,9 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024
 const MAX_WALK_DEPTH = 32
 // 磁盘变更防抖：批量写入（导入脚本落几千个文件）期间事件连续到达，静默到最后一次事件后再重索引一次
 const AUTO_REINDEX_DEBOUNCE_MS = 3000
+// 题库解析版本：地区等推导字段的解析规则变更时递增（v1 为旧版地区推导：绝对路径与题干文件名也会污染地区）。
+// 按题库记录在 app_meta（键 question_parse_version:<vaultId>）；版本落后的题库下次索引强制全量重新解析一次
+const QUESTION_PARSE_VERSION = 2
 
 function normalizeText(value: unknown): string {
   return typeof value === 'string'
@@ -472,6 +476,11 @@ export class VaultService {
     }
     const realRoot = realpathSync(root)
     const vaultId = `vault-${hash(realRoot.toLowerCase()).slice(0, 20)}`
+    // 解析版本落后的题库（旧版本索引过、或恢复了旧备份）本次不复用库中记录：全量重新解析一次，
+    // 让地区按修正后的来源重新推导（replaceVaultContent 会重写地区发生变化的行）；成功后写入新版本，
+    // 之后恢复 mtime+size / content_hash 增量复用
+    const parseVersionKey = `question_parse_version:${vaultId}`
+    const forceFullParse = this.isParseVersionStale(vaultId)
     const warnings: string[] = []
     const paths = this.walkMarkdown(realRoot, warnings)
     if (paths.length === 0) throw new Error('目录中没有找到 Markdown 文件')
@@ -487,8 +496,11 @@ export class VaultService {
         fileSize?: number
       }
     >()
-    for (const meta of this.database.listVaultQuestionIndexMeta(vaultId)) {
-      if (meta.filePath) previousByPath.set(meta.filePath, meta)
+    const previousRows = this.database.listVaultQuestionIndexMeta(vaultId)
+    if (!forceFullParse) {
+      for (const meta of previousRows) {
+        if (meta.filePath) previousByPath.set(meta.filePath, meta)
+      }
     }
     const questions: Array<
       | Question
@@ -599,7 +611,26 @@ export class VaultService {
       isBuiltin: false
     }
     const changes = this.database.replaceVaultContent(vault, questions, documents)
+    // 落库成功后才写入解析版本，保证每个题库只强制重新解析一次
+    if (forceFullParse) this.database.setMeta(parseVersionKey, String(QUESTION_PARSE_VERSION))
     return { vault, ...changes, skipped, reused, warnings: vault.warnings }
+  }
+
+  /** 题库的解析版本是否落后于当前规则（从未记录视为 v1） */
+  private isParseVersionStale(vaultId: string): boolean {
+    const stored = Number(this.database.getMeta(`question_parse_version:${vaultId}`) ?? 0)
+    return !(Number.isFinite(stored) && stored >= QUESTION_PARSE_VERSION)
+  }
+
+  /**
+   * 活动库的解析版本落后时重新索引一次（见 QUESTION_PARSE_VERSION），在应用引导数据前调用：
+   * 旧版本把绝对路径与题干文件名里的省份写成了地区，这类「形似规范名」的污染只能靠重新解析纠正。
+   * 内置示例库与版本已对齐的题库为空操作；返回 undefined 表示未做任何事。
+   */
+  reindexIfParseVersionStale(): VaultIndexResult | undefined {
+    const vault = this.database.getActiveVault()
+    if (!vault || vault.isBuiltin || !this.isParseVersionStale(vault.id)) return undefined
+    return this.reindex()
   }
 
   /** 目标目录对应知识库的既有题目去重签名集合（目录未注册时为空集） */
@@ -945,7 +976,8 @@ export class VaultService {
         ...(papers?.map((item) => item.paper) ?? []),
         sourceFile,
         source,
-        relativePath
+        // 只看题库内目录段：题干文件名与绝对路径里的用户目录/安装目录名不可信
+        relativeDirectoryInVault(root, filePath)
       ) ||
       ''
     const year = data.year && Number.isFinite(Number(data.year)) ? Number(data.year) : undefined

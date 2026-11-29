@@ -1,9 +1,15 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import type { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DatabaseService } from '../src/main/services/database'
 import { VaultService } from '../src/main/services/vault'
+import {
+  expandRegionAliases,
+  extractRegionFromText,
+  normalizeRegionName
+} from '../src/shared/region'
 
 describe('DatabaseService learning loop', () => {
   let directory: string
@@ -1154,5 +1160,527 @@ describe('DatabaseService local-date statistics and exam edge cases', () => {
       svc2.close()
       rmSync(migDir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('shared/region 地区规范化、同义词展开与文本提取', () => {
+  it.each([
+    // 自治区全称归并为简称
+    ['广西壮族自治区', '广西'],
+    ['新疆维吾尔自治区', '新疆'],
+    ['宁夏回族自治区', '宁夏'],
+    ['内蒙古自治区', '内蒙古'],
+    ['西藏自治区', '西藏'],
+    ['广西自治区', '广西'],
+    // 兵团作为独立考区保留规范名，同义写法归并
+    ['新疆生产建设兵团', '新疆生产建设兵团'],
+    ['新疆兵团', '新疆生产建设兵团'],
+    ['兵团', '新疆生产建设兵团'],
+    // 国考的非标准写法
+    ['国家公务员考试', '国考'],
+    ['国家公务员', '国考'],
+    ['中央机关', '国考'],
+    ['2025国考', '国考'],
+    // 既有口径：省/市后缀
+    ['江苏省', '江苏'],
+    ['北京市', '北京'],
+    ['深圳市', '深圳'],
+    ['联考', '联考'],
+    ['多省联考', '联考'],
+    // 非地区标签原样保留（仅去首尾空白），不被硬拼后缀
+    ['事业单位', '事业单位'],
+    ['  事业单位 ', '事业单位'],
+    ['   ', '']
+  ])('normalizeRegionName(%j) 规整为 %j', (raw, expected) => {
+    expect(normalizeRegionName(raw)).toBe(expected)
+  })
+
+  it.each([
+    // 含具体省份时省份优先，国考词/联考词不得抢占
+    ['国家公务员考试网-2024江苏省考', '江苏'],
+    ['2025年多省联考（安徽卷）', '安徽'],
+    ['2025年多省联考', '联考'],
+    // 没有任何省份才判国考词
+    ['2024年国家公务员考试申论', '国考'],
+    ['2024年国考行测（副省级）', '国考'],
+    ['2024年广东省考申论（县级）', '广东'],
+    // 自治区全称与兵团：长词优先，不被「新疆」抢先命中
+    ['2024年新疆维吾尔自治区公务员考试', '新疆'],
+    ['2024年新疆生产建设兵团公务员考试', '新疆生产建设兵团'],
+    ['2024年新疆兵团公务员考试', '新疆生产建设兵团'],
+    ['2024年广西壮族自治区公务员考试', '广西'],
+    ['普通练习卷', undefined],
+    ['', undefined],
+    [undefined, undefined]
+  ])('extractRegionFromText(%j) 提取为 %j', (text, expected) => {
+    expect(extractRegionFromText(text)).toBe(expected)
+  })
+
+  it('extractRegionFromText 按入参顺序取第一个能解析出地区的来源', () => {
+    expect(extractRegionFromText(undefined, '', '2025年多省联考', '2024年江苏省考')).toBe('联考')
+    expect(extractRegionFromText('通用卷', '2024年山东省考')).toBe('山东')
+  })
+
+  it('expandRegionAliases 与 normalizeRegionName 同源对称', () => {
+    expect(expandRegionAliases('国考')).toEqual(
+      expect.arrayContaining(['国考', '国家公务员', '中央机关', '国家公务员考试'])
+    )
+    expect(expandRegionAliases('广西')).toEqual(expect.arrayContaining(['广西', '广西壮族自治区']))
+    expect(expandRegionAliases('新疆')).toEqual(
+      expect.arrayContaining(['新疆', '新疆维吾尔自治区'])
+    )
+    expect(expandRegionAliases('新疆生产建设兵团')).toEqual(
+      expect.arrayContaining(['新疆生产建设兵团', '新疆兵团', '兵团'])
+    )
+    expect(expandRegionAliases('北京')).toEqual(expect.arrayContaining(['北京', '北京市']))
+    expect(expandRegionAliases('江苏')).toEqual(expect.arrayContaining(['江苏', '江苏省']))
+    expect(expandRegionAliases('联考')).toEqual(expect.arrayContaining(['联考', '多省联考']))
+    // 非地区标签不硬拼「省」
+    expect(expandRegionAliases('事业单位')).toEqual(['事业单位'])
+    expect(expandRegionAliases('   ')).toEqual([])
+
+    // 任一历史同义写法：都能归并回规范名，且以它为筛选值与以规范名为筛选值展开出同一组写法
+    const synonyms: Array<[string, string]> = [
+      ['国考', '国家公务员考试'],
+      ['国考', '国家公务员'],
+      ['国考', '中央机关'],
+      ['广西', '广西壮族自治区'],
+      ['新疆', '新疆维吾尔自治区'],
+      ['宁夏', '宁夏回族自治区'],
+      ['内蒙古', '内蒙古自治区'],
+      ['西藏', '西藏自治区'],
+      ['新疆生产建设兵团', '新疆兵团'],
+      ['新疆生产建设兵团', '兵团'],
+      ['北京', '北京市'],
+      ['江苏', '江苏省'],
+      ['深圳', '深圳市'],
+      ['联考', '多省联考']
+    ]
+    for (const [canonical, synonym] of synonyms) {
+      expect(normalizeRegionName(synonym)).toBe(canonical)
+      expect(expandRegionAliases(canonical)).toContain(synonym)
+      expect(new Set(expandRegionAliases(synonym))).toEqual(new Set(expandRegionAliases(canonical)))
+    }
+  })
+})
+
+describe('地区回填去污染、事务回滚与联考地区串台', () => {
+  let directory: string
+  let database: DatabaseService
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'tizhou-database-region-'))
+    database = new DatabaseService(
+      join(directory, 'workbench.sqlite'),
+      directory,
+      join(directory, 'backups')
+    )
+    new VaultService(database).ensureBuiltinVault()
+  })
+
+  afterEach(() => {
+    database.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+
+  const rawDatabaseFor = (service: DatabaseService): DatabaseSync =>
+    (service as unknown as { db: DatabaseSync }).db
+
+  type SampleRow = {
+    id: string
+    subject?: 'xingce' | 'shenlun'
+    region?: string | null
+    paper?: string | null
+    papers?: string | null
+    source?: string
+    filePath?: string | null
+  }
+
+  function insertQuestions(db: DatabaseSync, vaultId: string, rows: SampleRow[]): void {
+    const insert = db.prepare(
+      `INSERT INTO questions(
+        id, vault_id, subject, category, type, stem, options_json, answer_json, explanation,
+        difficulty, source, year, region, paper, papers_json, tags_json, file_path,
+        content_hash, indexed_at
+      ) VALUES (?, ?, ?, '归纳概括', 'essay', ?, '[]', '[]', '解析',
+        3, ?, 2024, ?, ?, ?, '[]', ?, ?, '2024-01-01')`
+    )
+    for (const row of rows)
+      insert.run(
+        row.id,
+        vaultId,
+        row.subject ?? 'shenlun',
+        `题干-${row.id}`,
+        row.source ?? '用户知识库',
+        row.region ?? null,
+        row.paper ?? null,
+        row.papers ?? null,
+        row.filePath ?? null,
+        `hash-${row.id}`
+      )
+  }
+
+  function registerVault(
+    db: DatabaseSync,
+    vault: { id: string; name: string; path: string; active?: boolean }
+  ): void {
+    db.prepare(
+      `INSERT INTO vault_registry(
+        id, name, path, connected_at, last_indexed_at, question_count, document_count,
+        warnings_json, is_builtin, active
+      ) VALUES (?, ?, ?, '2025-01-01', '2025-01-01', 0, 0, '[]', 0, ?)`
+    ).run(vault.id, vault.name, vault.path, vault.active ? 1 : 0)
+  }
+
+  /** 题库根目录的上级目录含省份名：`<临时目录>/江苏资料/题库` */
+  function pollutedVaultRoot(parent: string): string {
+    const root = join(parent, '江苏资料', '题库')
+    mkdirSync(join(root, '浙江省考', '行测', '2024年多省联考（安徽卷）'), { recursive: true })
+    return root
+  }
+
+  /** 绝对路径与题干文件名都带省份名的样本：只有题库内目录段、卷名和存量地区能决定地区 */
+  function sampleRows(root: string, outside: string): SampleRow[] {
+    return [
+      // 题干文件名含省份、位于题库根目录：不得回填
+      { id: 'dir-root-file', filePath: join(root, '2024年北京市公务员考试行测第1题.md') },
+      // 题库内目录段含省份：回填该地区（含多级目录段）
+      { id: 'dir-zhejiang', filePath: join(root, '浙江省考', 'q.md') },
+      {
+        id: 'dir-anhui',
+        filePath: join(root, '行测', '2024年多省联考（安徽卷）', 'q.md')
+      },
+      // 库外路径：不得回填
+      { id: 'dir-outside', filePath: join(outside, '江苏资料', '题库外', 'q.md') },
+      // 卷名仍是合法来源
+      {
+        id: 'dir-paper',
+        filePath: join(root, '2024年北京市公务员考试行测第2题.md'),
+        paper: '2024年广东省考申论（县级）'
+      },
+      // 存量非规范地区：规整为规范名
+      { id: 'dir-national', filePath: join(root, 'q1.md'), region: '国家公务员考试' },
+      { id: 'dir-guangxi', filePath: join(root, 'q2.md'), region: '广西壮族自治区' },
+      // 非地区标签原样保留
+      { id: 'dir-public', filePath: join(root, 'q3.md'), region: '事业单位' }
+    ]
+  }
+
+  const EXPECTED_REGIONS: Record<string, string | undefined> = {
+    'dir-root-file': undefined,
+    'dir-zhejiang': '浙江',
+    'dir-anhui': '安徽',
+    'dir-outside': undefined,
+    'dir-paper': '广东',
+    'dir-national': '国考',
+    'dir-guangxi': '广西',
+    'dir-public': '事业单位'
+  }
+
+  function expectRegions(service: DatabaseService): void {
+    for (const [id, region] of Object.entries(EXPECTED_REGIONS))
+      expect({ id, region: service.getQuestion(id)?.region }, id).toEqual({ id, region })
+  }
+
+  it('normalizeActiveVaultRegions 只从题库内目录段回填，并规整存量非规范地区', () => {
+    const root = pollutedVaultRoot(directory)
+    const db = rawDatabaseFor(database)
+    db.prepare('UPDATE vault_registry SET active = 0').run()
+    registerVault(db, { id: 'v-dir', name: '题库', path: root, active: true })
+    insertQuestions(db, 'v-dir', sampleRows(root, directory))
+
+    const normalized = database.normalizeActiveVaultRegions()
+
+    expect(normalized.updated).toBe(5) // 浙江段/安徽段/广东卷名回填 + 国考/广西规整
+    expectRegions(database)
+    // 内置库（非磁盘路径 builtin://starter）不参与路径提取；非地区标签「事业单位」照常出现在 facets
+    const regions = database.getQuestionFacets('shenlun').regions
+    expect(regions).toEqual(
+      expect.arrayContaining(['安徽', '广东', '国考', '浙江', '广西', '事业单位'])
+    )
+    expect(regions).toHaveLength(6)
+  })
+
+  it('migrateDatabase 回填只看题库内目录段，region_repair_dirs_v2 一次性规整存量地区且幂等', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const migDir = mkdtempSync(join(tmpdir(), 'tizhou-mig-region-v2-'))
+    const migDbPath = join(migDir, 'workbench.sqlite')
+    const root = pollutedVaultRoot(migDir)
+    const raw = new DatabaseSync(migDbPath)
+    raw.exec(`
+      CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE vault_registry (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
+        connected_at TEXT NOT NULL, last_indexed_at TEXT NOT NULL,
+        question_count INTEGER NOT NULL DEFAULT 0, document_count INTEGER NOT NULL DEFAULT 0,
+        warnings_json TEXT NOT NULL DEFAULT '[]', is_builtin INTEGER NOT NULL DEFAULT 0,
+        active INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE questions (
+        id TEXT PRIMARY KEY, vault_id TEXT NOT NULL, subject TEXT NOT NULL, category TEXT NOT NULL,
+        type TEXT NOT NULL, stem TEXT NOT NULL, options_json TEXT NOT NULL, answer_json TEXT NOT NULL,
+        explanation TEXT NOT NULL, difficulty INTEGER NOT NULL, tags_json TEXT NOT NULL,
+        source TEXT NOT NULL, year INTEGER, region TEXT, paper TEXT, papers_json TEXT,
+        file_path TEXT NOT NULL, content_hash TEXT NOT NULL, indexed_at TEXT NOT NULL
+      );
+      INSERT INTO app_meta(key, value) VALUES ('schema_version', '1');
+    `)
+    registerVault(raw, { id: 'v1', name: '测试库', path: root, active: true })
+    insertQuestions(raw, 'v1', sampleRows(root, migDir))
+    raw.close()
+
+    const open = (): DatabaseService =>
+      new DatabaseService(migDbPath, migDir, join(migDir, 'backups'))
+    const svc1 = open()
+    try {
+      expectRegions(svc1)
+      const flags = (
+        rawDatabaseFor(svc1)
+          .prepare("SELECT key, value FROM app_meta WHERE key LIKE 'region_%' ORDER BY key")
+          .all() as Array<{ key: string; value: string }>
+      ).map((row) => [row.key, row.value])
+      expect(flags).toEqual([
+        ['region_backfill_papers_v1', '1'],
+        ['region_repair_dirs_v2', '1']
+      ])
+    } finally {
+      svc1.close()
+    }
+
+    // 幂等：再次打开不重复迁移（手工改回的非规范地区不会被二次改写）
+    const raw2 = new DatabaseSync(migDbPath)
+    raw2.prepare("UPDATE questions SET region = '广西壮族自治区' WHERE id = 'dir-guangxi'").run()
+    raw2.close()
+    const svc2 = open()
+    try {
+      expect(svc2.getQuestion('dir-guangxi')?.region).toBe('广西壮族自治区')
+      expect(svc2.getQuestion('dir-root-file')?.region).toBeUndefined()
+    } finally {
+      svc2.close()
+      rmSync(migDir, { recursive: true, force: true })
+    }
+  })
+
+  it('upsertVault 激活其他题库后清空 facets 与申论质量缓存', () => {
+    const db = rawDatabaseFor(database)
+    insertQuestions(db, 'builtin-vault', [{ id: 'cache-a', region: '江苏' }])
+    registerVault(db, { id: 'v-cache-b', name: '乙库', path: join(directory, 'vault-b') })
+    insertQuestions(db, 'v-cache-b', [{ id: 'cache-b', region: '广东' }])
+    expect(database.getQuestionFacets('shenlun').regions).toEqual(['江苏'])
+    expect(database.listQuestionSummaries({ subject: 'shenlun' }).map((item) => item.id)).toContain(
+      'cache-a'
+    )
+    const caches = (database as unknown as { caches: { shenlunQuality: unknown } }).caches
+    expect(caches.shenlunQuality).not.toBeNull()
+
+    database.upsertVault(
+      database.listVaults().find((item) => item.id === 'v-cache-b')!,
+      true
+    )
+
+    expect(database.getActiveVault()?.id).toBe('v-cache-b')
+    expect(caches.shenlunQuality).toBeNull()
+    expect(database.getQuestionFacets('shenlun').regions).toEqual(['广东'])
+    const summaries = database.listQuestionSummaries({ subject: 'shenlun' }).map((item) => item.id)
+    expect(summaries).toContain('cache-b')
+    expect(summaries).not.toContain('cache-a')
+    expect(database.listQuestions({ region: '江苏' })).toEqual([])
+  })
+
+  it('runInTransaction 回滚失败时仍抛出原始异常，回滚成功后连接可继续使用', async () => {
+    const { runInTransaction } = await import('../src/main/services/db/mappers')
+    const original = new Error('业务操作失败')
+    const fakeDb = {
+      exec: (sql: string): void => {
+        if (sql === 'ROLLBACK') throw new Error('回滚也失败了')
+      }
+    } as unknown as Parameters<typeof runInTransaction>[0]
+
+    let thrown: unknown
+    try {
+      runInTransaction(fakeDb, () => {
+        throw original
+      })
+    } catch (error) {
+      thrown = error
+    }
+    expect(thrown).toBe(original)
+
+    // 真实库：操作抛错即回滚，原始异常透传，随后同一连接仍可正常提交事务
+    const db = rawDatabaseFor(database)
+    db.prepare(
+      "INSERT OR REPLACE INTO settings(key, value, updated_at) VALUES ('tx-probe', '0', 'x')"
+    ).run()
+    const probe = (): string =>
+      String(
+        (db.prepare("SELECT value FROM settings WHERE key = 'tx-probe'").get() as { value: string })
+          .value
+      )
+    let realThrown: unknown
+    try {
+      database.transaction(() => {
+        db.prepare("UPDATE settings SET value = '1' WHERE key = 'tx-probe'").run()
+        throw original
+      })
+    } catch (error) {
+      realThrown = error
+    }
+    expect(realThrown).toBe(original)
+    expect(probe()).toBe('0')
+    expect(
+      database.transaction(() => {
+        db.prepare("UPDATE settings SET value = '2' WHERE key = 'tx-probe'").run()
+        return 'committed'
+      })
+    ).toBe('committed')
+    expect(probe()).toBe('2')
+  })
+
+  it('listPapers / listShenlunPapers / listPaperProgressMatrix 容忍 papers_json 非数组脏数据', () => {
+    const vaultId = database.getActiveVault()!.id
+    const db = rawDatabaseFor(database)
+    const jointPapers = JSON.stringify([
+      { paper: '2025年多省联考', order: 1 },
+      { paper: '2025年安徽省考', order: 1 }
+    ])
+    const garbage = ['{}', 'null', '"text"', '{"paper":"2025年广东省考"}', 'not-json']
+    insertQuestions(
+      db,
+      vaultId,
+      Array.from({ length: 35 }, (_, index) => ({
+        id: `dirty-${index}`,
+        subject: 'xingce' as const,
+        region: '国考',
+        papers: index < garbage.length ? garbage[index] : jointPapers
+      }))
+    )
+    insertQuestions(db, vaultId, [
+      { id: 'dirty-sl-1', region: '国考', paper: '2024年国考申论', papers: '{}' },
+      { id: 'dirty-sl-2', region: '国考', paper: '2024年国考申论', papers: 'null' }
+    ])
+
+    // 脏数据行被跳过且不中断统计，合法 papers_json 照常聚合
+    expect(database.listPapers()).toEqual([
+      { paper: '2025年多省联考', count: 30, year: 2024 },
+      { paper: '2025年安徽省考', count: 30, year: 2024 }
+    ])
+    expect(database.listShenlunPapers()).toEqual([
+      { paper: '2024年国考申论', count: 2, year: 2024, region: '国考' }
+    ])
+    const progress = database.listPaperProgressMatrix()
+    expect(progress.map((item) => `${item.subject}:${item.paper}`)).toEqual(
+      expect.arrayContaining([
+        'xingce:2025年多省联考',
+        'xingce:2025年安徽省考',
+        'shenlun:2024年国考申论'
+      ])
+    )
+    expect(progress).toHaveLength(3)
+  })
+
+  it('联考卷与省份卷共用题时，单值地区不会串到联考卷上', () => {
+    const vaultId = database.getActiveVault()!.id
+    const db = rawDatabaseFor(database)
+    insertQuestions(
+      db,
+      vaultId,
+      Array.from({ length: 30 }, (_, index) => ({
+        id: `joint-shared-${index}`,
+        subject: 'xingce' as const,
+        region: '安徽',
+        papers: JSON.stringify([
+          { paper: '2025年多省联考', order: index + 1 },
+          { paper: '2025年安徽省考', order: index + 1 }
+        ])
+      }))
+    )
+    insertQuestions(
+      db,
+      vaultId,
+      Array.from({ length: 30 }, (_, index) => ({
+        id: `joint-anhui-${index}`,
+        subject: 'xingce' as const,
+        region: '安徽',
+        papers: JSON.stringify([{ paper: '2025年多省联考（安徽卷）', order: index + 1 }])
+      }))
+    )
+    insertQuestions(db, vaultId, [
+      // 申论共用题：联考卷与安徽省考卷各出现两次
+      {
+        id: 'sl-shared-1',
+        region: '安徽',
+        paper: '2025年多省联考申论',
+        papers: JSON.stringify([{ paper: '2025年安徽省考申论', order: 1 }])
+      },
+      {
+        id: 'sl-shared-2',
+        region: '安徽',
+        paper: '2025年多省联考申论',
+        papers: JSON.stringify([{ paper: '2025年安徽省考申论', order: 2 }])
+      },
+      { id: 'sl-anhui', region: '安徽', paper: '2025年安徽省考申论' },
+      // 单卷题：卷名解析不出地区时沿用题目地区
+      { id: 'sl-single-1', region: '浙江', paper: '申论真题卷（甲）' },
+      { id: 'sl-single-2', region: '浙江', paper: '申论真题卷（甲）' },
+      // 多卷共用题且两张卷名都解析不出地区：单值地区不写给任何一张
+      {
+        id: 'sl-multi-1',
+        region: '浙江',
+        paper: '申论真题卷（丙）',
+        papers: JSON.stringify([{ paper: '申论真题卷（丁）', order: 1 }])
+      },
+      {
+        id: 'sl-multi-2',
+        region: '浙江',
+        paper: '申论真题卷（丙）',
+        papers: JSON.stringify([{ paper: '申论真题卷（丁）', order: 2 }])
+      }
+    ])
+
+    const progress = database.listPaperProgressMatrix()
+    const regionOf = (subject: string, paper: string): string | undefined =>
+      progress.find((item) => item.subject === subject && item.paper === paper)?.region
+    expect(regionOf('xingce', '2025年多省联考')).toBe('联考')
+    expect(regionOf('xingce', '2025年安徽省考')).toBe('安徽')
+    expect(regionOf('xingce', '2025年多省联考（安徽卷）')).toBe('安徽')
+    expect(regionOf('shenlun', '2025年多省联考申论')).toBe('联考')
+    expect(regionOf('shenlun', '2025年安徽省考申论')).toBe('安徽')
+    expect(regionOf('shenlun', '申论真题卷（甲）')).toBe('浙江')
+    expect(regionOf('shenlun', '申论真题卷（丙）')).toBeUndefined()
+    expect(regionOf('shenlun', '申论真题卷（丁）')).toBeUndefined()
+
+    const shenlunPapers = database.listShenlunPapers()
+    expect(shenlunPapers).toEqual(
+      expect.arrayContaining([
+        { paper: '2025年多省联考申论', count: 2, year: 2024, region: '联考' },
+        { paper: '2025年安徽省考申论', count: 3, year: 2024, region: '安徽' },
+        { paper: '申论真题卷（甲）', count: 2, year: 2024, region: '浙江' }
+      ])
+    )
+    expect(shenlunPapers).toHaveLength(5)
+    expect(
+      shenlunPapers
+        .filter(
+          (item) =>
+            item.paper.startsWith('申论真题卷（丙') || item.paper.startsWith('申论真题卷（丁')
+        )
+        .map((item) => item.region)
+    ).toEqual([undefined, undefined])
+    // 返回结构保持不变
+    expect(Object.keys(progress[0]!).sort()).toEqual([
+      'bestScore',
+      'examCount',
+      'hasActiveExam',
+      'latestDurationMinutes',
+      'latestExamId',
+      'latestFinishedAt',
+      'latestScore',
+      'paper',
+      'practicedQuestionCount',
+      'questionCount',
+      'region',
+      'subject',
+      'year'
+    ])
   })
 })

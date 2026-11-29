@@ -29,6 +29,16 @@ export function setSetting<T>(db: DatabaseSync, key: string, value: T): void {
   ).run(key, JSON.stringify(value), now())
 }
 
+/** app_meta 存放内部迁移标记（schema_version、一次性回填标记、题库解析版本等），与用户设置分表 */
+export function getAppMeta(db: DatabaseSync, key: string): string | undefined {
+  const row = db.prepare('SELECT value FROM app_meta WHERE key = ?').get(key) as Row | undefined
+  return row?.value == null ? undefined : String(row.value)
+}
+
+export function setAppMeta(db: DatabaseSync, key: string, value: string): void {
+  db.prepare('INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)').run(key, value)
+}
+
 export function getAppSettings(db: DatabaseSync): AppSettings {
   return { ...DEFAULT_SETTINGS, ...getSetting<Partial<AppSettings>>(db, 'app_settings', {}) }
 }

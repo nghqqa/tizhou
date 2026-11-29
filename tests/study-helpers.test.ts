@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { escapeSqlLike, matchesSearchTerms, splitSearchTerms } from '../src/shared/search'
+import { UNLABELED_REGION_FILTER } from '../src/shared/region'
 import { isEventComposing } from '../src/renderer/src/services/search-input'
 import {
   classifyDocumentFilters,
@@ -8,8 +9,19 @@ import {
   extractWordLimit,
   filterDocumentsByCategory,
   formatMaterialSource,
+  formatRegionPaperScopeLabel,
+  isDataAnalysisCategory,
   isMaterialFragmentDoc,
-  sortDocumentsForReading
+  reconcileCategory,
+  reconcilePaper,
+  reconcileRegion,
+  reconcileYear,
+  resolvePracticeEntryCount,
+  resolvePracticeEntryRegion,
+  runFilterCascade,
+  snapDataAnalysisCount,
+  sortDocumentsForReading,
+  withCurrentCategoryOption
 } from '../src/renderer/src/services/study-helpers'
 
 describe('study-helpers（申论字数识别、正文检索、考试倒计时）', () => {
@@ -182,5 +194,287 @@ describe('study-helpers（申论字数识别、正文检索、考试倒计时）
     expect(
       filterDocumentsByCategory(methodDocs, 'tag:资料分析', 'xingce', 'method').map((d) => d.id)
     ).toEqual(['m1', 'm2'])
+  })
+})
+
+describe('study-helpers（专项练习 / 模考筛选联动）', () => {
+  const regions = ['国考', '江苏', '浙江']
+
+  it('reconcileRegion：失效地区回退为空，空值与哨兵放行，同义旧写法仍可用', () => {
+    // 记住的地区已不在当前题库：回退为全部地区
+    expect(reconcileRegion('山东', regions)).toBe('')
+    expect(reconcileRegion('', regions)).toBe('')
+    // 「专项教材 / 未标注」哨兵不在 facets.regions 里属正常，不得被清空
+    expect(reconcileRegion(UNLABELED_REGION_FILTER, regions)).toBe(UNLABELED_REGION_FILTER)
+    expect(reconcileRegion(UNLABELED_REGION_FILTER, [])).toBe(UNLABELED_REGION_FILTER)
+    // 有效地区原样保留
+    expect(reconcileRegion('江苏', regions)).toBe('江苏')
+    // 旧库未重索引前的「江苏省」仍能被主进程按别名识别，不误清
+    expect(reconcileRegion('江苏省', regions)).toBe('江苏省')
+    // 题库没有任何已标注地区时，已记住的地区回退为空
+    expect(reconcileRegion('国考', [])).toBe('')
+  })
+
+  it('resolvePracticeEntryRegion：深链入口不套用上次练习记住的地区，普通入口保持现状', () => {
+    // 深链带的是明确意图：上次记住的「浙江」不得覆盖进来，只回落到设置里的默认考区
+    expect(
+      resolvePracticeEntryRegion({
+        review: false,
+        deepLink: true,
+        defaultRegion: '国考',
+        storedRegion: '浙江'
+      })
+    ).toBe('国考')
+    expect(
+      resolvePracticeEntryRegion({
+        review: false,
+        deepLink: true,
+        defaultRegion: '',
+        storedRegion: '浙江'
+      })
+    ).toBe('')
+    // 普通入口沿用上次记住的地区，未记住时回落默认考区
+    expect(
+      resolvePracticeEntryRegion({
+        review: false,
+        deepLink: false,
+        defaultRegion: '国考',
+        storedRegion: '浙江'
+      })
+    ).toBe('浙江')
+    expect(
+      resolvePracticeEntryRegion({
+        review: false,
+        deepLink: false,
+        defaultRegion: '国考',
+        storedRegion: ''
+      })
+    ).toBe('国考')
+    // 错题复习不带地区
+    expect(
+      resolvePracticeEntryRegion({
+        review: true,
+        deepLink: false,
+        defaultRegion: '国考',
+        storedRegion: '浙江'
+      })
+    ).toBe('')
+  })
+
+  it('reconcileYear / reconcilePaper：当前值不在最新候选列表中时清空', () => {
+    expect(reconcileYear('2024', [2025, 2023])).toBe('')
+    expect(reconcileYear('2023', [2025, 2023])).toBe('2023')
+    expect(reconcileYear('', [2025])).toBe('')
+    expect(reconcilePaper('2024年国考行测', ['2025年国考行测'])).toBe('')
+    expect(reconcilePaper('2025年国考行测', ['2025年国考行测'])).toBe('2025年国考行测')
+    expect(reconcilePaper('', [])).toBe('')
+  })
+
+  it('reconcileCategory：父模块在列表里的二级分类保留，其余失效模块照旧清空', () => {
+    const names = ['言语理解与表达', '判断推理', '资料分析']
+    // 主进程 selectPractice 会按父模块取池再按标签过滤，不能被前端清空架空
+    expect(reconcileCategory('判断推理-图形推理', names)).toBe('判断推理-图形推理')
+    // 父模块别名（言语理解 对应 言语理解与表达）
+    expect(reconcileCategory('言语理解-逻辑填空', names)).toBe('言语理解-逻辑填空')
+    // 资料分析在主进程不走标签回退（tests/study.test.ts 断言返回空），保留只会得到空池，仍按失效清空
+    expect(reconcileCategory('资料分析-综合分析', names)).toBe('')
+    // 父模块不在列表里、缺少父模块、普通失效值：清空
+    expect(reconcileCategory('数量关系-数学运算', names)).toBe('')
+    expect(reconcileCategory('-图形推理', names)).toBe('')
+    expect(reconcileCategory('不存在的模块', names)).toBe('')
+    expect(reconcileCategory('', names)).toBe('')
+    // 过期筛选返回空列表时，二级分类同样失去父模块支撑
+    expect(reconcileCategory('判断推理-图形推理', [])).toBe('')
+    // 既有行为：精确命中保留，别名切换为列表里的写法
+    expect(reconcileCategory('判断推理', names)).toBe('判断推理')
+    expect(reconcileCategory('言语理解', names)).toBe('言语理解与表达')
+    expect(reconcileCategory('政治理论', ['常识判断'])).toBe('常识判断')
+  })
+
+  it('withCurrentCategoryOption：当前模块不在列表里时补临时项，保证受控 select 有对应 option', () => {
+    const categories = [
+      { name: '言语理解与表达', count: 40 },
+      { name: '判断推理', count: 60 }
+    ]
+    const next = withCurrentCategoryOption(categories, '判断推理-图形推理')
+    expect(next).toEqual([
+      { name: '言语理解与表达', count: 40 },
+      { name: '判断推理', count: 60 },
+      { name: '判断推理-图形推理', count: 0 }
+    ])
+    // 临时项不重复计数，「全部模块」合计不变
+    expect(next.reduce((sum, item) => sum + item.count, 0)).toBe(100)
+    // 已在列表里或未选模块时原样返回
+    expect(withCurrentCategoryOption(categories, '判断推理')).toBe(categories)
+    expect(withCurrentCategoryOption(categories, '')).toBe(categories)
+  })
+
+  it('runFilterCascade：切换地区后模块列表只用校正过的年份 / 试卷请求，不被过期值清空', async () => {
+    // 地区「江苏」下选了 2024 年与某份江苏试卷，切到「浙江」后两者都不存在
+    const zhejiangFacets = { years: [2025], regions, papers: ['2025年浙江行测'] }
+    const categoryCalls: Array<{ year: string; paper: string }> = []
+    const reset = await runFilterCascade({
+      region: '浙江',
+      year: '2024',
+      paper: '2024年江苏行测',
+      loadFacets: async () => zhejiangFacets,
+      loadCategories: async (valid) => {
+        categoryCalls.push(valid)
+        return []
+      }
+    })
+    expect(reset).toEqual({
+      kind: 'reset',
+      facets: zhejiangFacets,
+      region: '浙江',
+      year: '',
+      paper: ''
+    })
+    // 关键断言：没有带着过期的 2024 / 2024年江苏行测 请求模块列表
+    expect(categoryCalls).toEqual([])
+
+    // 以校正后的值重跑才会请求模块列表
+    const settled = await runFilterCascade({
+      region: '浙江',
+      year: '',
+      paper: '',
+      loadFacets: async () => zhejiangFacets,
+      loadCategories: async (valid) => {
+        categoryCalls.push(valid)
+        return [{ name: '判断推理', count: 12 }]
+      }
+    })
+    expect(settled).toEqual({
+      kind: 'ready',
+      facets: zhejiangFacets,
+      region: '浙江',
+      year: '',
+      paper: '',
+      categories: [{ name: '判断推理', count: 12 }]
+    })
+    expect(categoryCalls).toEqual([{ year: '', paper: '' }])
+
+    // 年份 / 试卷在新地区下仍有效：一次通过，直接用有效值请求
+    const directCalls: Array<{ year: string; paper: string }> = []
+    const direct = await runFilterCascade({
+      region: '浙江',
+      year: '2025',
+      paper: '2025年浙江行测',
+      loadFacets: async () => zhejiangFacets,
+      loadCategories: async (valid) => {
+        directCalls.push(valid)
+        return [{ name: '判断推理', count: 12 }]
+      }
+    })
+    expect(direct.kind).toBe('ready')
+    expect(directCalls).toEqual([{ year: '2025', paper: '2025年浙江行测' }])
+
+    // 已记住的地区不在题库：先只重置地区，年份 / 试卷不拿失效地区的 facets 误清，也不请求模块列表
+    const resetRegion = await runFilterCascade({
+      region: '山东',
+      year: '2025',
+      paper: '2025年浙江行测',
+      loadFacets: async () => ({ years: [], regions, papers: [] }),
+      loadCategories: async () => {
+        throw new Error('筛选值被校正时不应请求模块列表')
+      }
+    })
+    expect(resetRegion).toEqual({
+      kind: 'reset',
+      facets: { years: [], regions, papers: [] },
+      region: '',
+      year: '2025',
+      paper: '2025年浙江行测'
+    })
+  })
+
+  it('runFilterCascade：facets 失败不阻断模块列表请求，模块列表失败单独上报', async () => {
+    const calls: Array<{ year: string; paper: string }> = []
+    const facetsFailed = await runFilterCascade({
+      region: '浙江',
+      year: '2025',
+      paper: '2025年浙江行测',
+      loadFacets: async () => {
+        throw new Error('facets 不可用')
+      },
+      loadCategories: async (valid) => {
+        calls.push(valid)
+        return [{ name: '判断推理', count: 12 }]
+      }
+    })
+    // facets 失败时无法校正，沿用原筛选值继续请求
+    expect(facetsFailed).toEqual({
+      kind: 'ready',
+      facets: undefined,
+      region: '浙江',
+      year: '2025',
+      paper: '2025年浙江行测',
+      categories: [{ name: '判断推理', count: 12 }]
+    })
+    expect(calls).toEqual([{ year: '2025', paper: '2025年浙江行测' }])
+
+    const categoriesFailed = await runFilterCascade({
+      region: '浙江',
+      year: '',
+      paper: '',
+      loadFacets: async () => ({ years: [], regions, papers: [] }),
+      loadCategories: async () => {
+        throw new Error('模块列表不可用')
+      }
+    })
+    expect(categoriesFailed).toEqual({
+      kind: 'categories-failed',
+      facets: { years: [], regions, papers: [] },
+      region: '浙江',
+      year: '',
+      paper: ''
+    })
+  })
+
+  it('resolvePracticeEntryCount：只练未做时资料分析题数不再强制按 5 取整', () => {
+    // 只练未做凑不齐整套 5 题，不应取整
+    expect(
+      resolvePracticeEntryCount({ category: '资料分析', count: 12, onlyUnattempted: true })
+    ).toBe(12)
+    expect(resolvePracticeEntryCount({ category: '资料分析', count: 12, onlyWrong: true })).toBe(12)
+    expect(resolvePracticeEntryCount({ category: '资料分析', count: 12, onlyFavorite: true })).toBe(
+      12
+    )
+    // 整组资料分析训练仍按整套取整
+    expect(resolvePracticeEntryCount({ category: '资料分析', count: 12 })).toBe(10)
+    expect(resolvePracticeEntryCount({ category: '资料分析-综合分析', count: 12 })).toBe(10)
+    // 其它模块与无初始配置保持原题数
+    expect(resolvePracticeEntryCount({ category: '判断推理', count: 12 })).toBe(12)
+    expect(resolvePracticeEntryCount({ count: 12 })).toBe(12)
+    expect(resolvePracticeEntryCount()).toBe(10)
+    expect(snapDataAnalysisCount(3)).toBe(5)
+    expect(snapDataAnalysisCount(104)).toBe(100)
+  })
+
+  it('isDataAnalysisCategory：与主进程同口径，覆盖二级前缀与独立子类目', () => {
+    // 渲染层与主进程必须一致：主进程把「表格资料」5 题套锁成整组时，题数取整也要按整套处理
+    for (const category of [
+      '资料分析',
+      '资料分析-综合分析',
+      '文字资料',
+      '表格资料',
+      '图形资料',
+      '综合资料',
+      '行测-资料分析'
+    ]) {
+      expect(isDataAnalysisCategory(category)).toBe(true)
+    }
+    for (const category of ['判断推理', '图形推理', '言语理解', '数量关系', '资料', '', '其他']) {
+      expect(isDataAnalysisCategory(category)).toBe(false)
+    }
+  })
+
+  it('formatRegionPaperScopeLabel：哨兵值不出现在可见文案里', () => {
+    expect(formatRegionPaperScopeLabel(UNLABELED_REGION_FILTER)).toBe(
+      '专项教材 / 未标注 · 全部试卷'
+    )
+    expect(formatRegionPaperScopeLabel(UNLABELED_REGION_FILTER)).not.toContain('__NONE__')
+    expect(formatRegionPaperScopeLabel('国考')).toBe('国考 · 全部试卷')
+    expect(formatRegionPaperScopeLabel('')).toBe('全部试卷')
   })
 })

@@ -1,5 +1,8 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import {
   buildNginxRedirectsConfig,
@@ -7,11 +10,63 @@ import {
 } from '../website/scripts/gen-nginx-redirects.mjs'
 import {
   aggregateWebsiteStats,
+  buildRotatedLogDumpScript,
   formatStatsReport,
   isLikelyBot,
   parseNginxLogLine
 } from '../scripts/website-stats.mjs'
 import { renderStatsDashboardHtml, startStatsUiServer } from '../scripts/website-stats-ui.mjs'
+
+/** 在临时目录里造出「当前日志 + 连字符轮转 + 点号轮转 + 不相干文件」的日志目录 */
+function seedRotatedLogDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'tizhou-log-rot-'))
+  const prefix = join(dir, 'tizhou-website.access.log')
+  writeFileSync(prefix, 'live-line\n')
+  // 连字符轮转（dateext 方案）
+  writeFileSync(`${prefix}-20261101.gz`, gzipSync('hyphen-gz-line\n'))
+  writeFileSync(`${prefix}-20261102`, 'hyphen-plain-line\n')
+  // Debian/Ubuntu logrotate 默认的点号轮转
+  writeFileSync(`${prefix}.1`, 'dot-plain-line\n')
+  writeFileSync(`${prefix}.2.gz`, gzipSync('dot-gz-line\n'))
+  // 前缀相近但不应被读取的文件
+  writeFileSync(join(dir, 'tizhou-website.access.lo'), 'decoy-line\n')
+  writeFileSync(join(dir, 'tizhou-website.access.logx'), 'decoy-line\n')
+  return dir
+}
+
+const ROTATED_LOG_LINES = [
+  'dot-gz-line',
+  'dot-plain-line',
+  'hyphen-gz-line',
+  'hyphen-plain-line',
+  'live-line'
+]
+
+function toBashPath(path: string): string {
+  return process.platform === 'win32'
+    ? path
+        .replace(/\\/g, '/')
+        .replace(/^([A-Za-z]):/, (_match, drive: string) => `/${drive.toLowerCase()}`)
+    : path
+}
+
+function resolveBash(): string | undefined {
+  if (process.platform === 'win32') {
+    const gitBash = 'C:\\Program Files\\Git\\bin\\bash.exe'
+    return existsSync(gitBash) ? gitBash : undefined
+  }
+  return 'bash'
+}
+
+function findPython(): string | undefined {
+  for (const command of ['python', 'python3']) {
+    if (spawnSync(command, ['-c', 'import sys'], { encoding: 'utf8' }).status === 0) return command
+  }
+  return undefined
+}
+
+const BASH = resolveBash()
+const PYTHON = findPython()
 
 describe('Nginx 302 跳转片段生成与官网访问统计', () => {
   it('能从真实 website/src/release.ts 生成五条安全的 302 no-store 跳转规则', () => {
@@ -197,5 +252,87 @@ describe('Nginx 302 跳转片段生成与官网访问统计', () => {
     expect(rendered).not.toMatch(/__[A-Z_]+__/)
     expect(rendered).toContain('nonce="abc123=="')
     expect(rendered).toContain("const API_BASE = '/stats/api'")
+  })
+
+  it.skipIf(!BASH)(
+    '远端日志汇总脚本同时覆盖连字符轮转与点号轮转，去重排序后每条记录恰好读取一次',
+    () => {
+      const script = buildRotatedLogDumpScript().join('\n')
+      // 两类轮转命名都必须在收集范围内，且先去重排序再输出
+      expect(script).toContain('"${LOG_PREFIX}"-*')
+      expect(script).toContain('"${LOG_PREFIX}".*')
+      expect(script).toContain('sort -u')
+
+      const dir = seedRotatedLogDir()
+      try {
+        const run = (prefix: string) =>
+          spawnSync(BASH!, ['-s', '--', toBashPath(prefix)], {
+            input: script,
+            encoding: 'utf8'
+          })
+        const prefix = join(dir, 'tizhou-website.access.log')
+        const mixed = run(prefix)
+        expect(mixed.status).toBe(0)
+        const lines = mixed.stdout.split(/\r?\n/).filter(Boolean)
+        // 修复前只读 access.log-*，点号轮转的 .1 / .2.gz 两条历史记录会丢
+        expect([...new Set(lines)].sort()).toEqual(ROTATED_LOG_LINES)
+        expect(lines).toHaveLength(ROTATED_LOG_LINES.length)
+        expect(lines).not.toContain('decoy-line')
+
+        // 只有当前日志、甚至一个日志都没有时，脚本必须正常结束（set -e 下不因空匹配而失败）
+        const loneDir = mkdtempSync(join(tmpdir(), 'tizhou-log-lone-'))
+        try {
+          const lonePrefix = join(loneDir, 'access.log')
+          const none = run(lonePrefix)
+          expect(none.status).toBe(0)
+          expect(none.stdout).toBe('')
+          writeFileSync(lonePrefix, 'only-live\n')
+          const lone = run(lonePrefix)
+          expect(lone.status).toBe(0)
+          expect(lone.stdout).toBe('only-live\n')
+        } finally {
+          rmSync(loneDir, { recursive: true, force: true })
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  )
+
+  it.skipIf(!PYTHON)('stats-server 同时读取连字符轮转与点号轮转日志，不读取前缀相近的文件', () => {
+    const dir = seedRotatedLogDir()
+    try {
+      const serverPath = join(process.cwd(), 'website', 'deploy', 'stats-server.py')
+      const snippet = [
+        'import importlib.util, json, os, sys',
+        'spec = importlib.util.spec_from_file_location("stats_server", sys.argv[1])',
+        'mod = importlib.util.module_from_spec(spec)',
+        'spec.loader.exec_module(mod)',
+        'prefix = sys.argv[2]',
+        'files = [os.path.basename(p) for p in mod.collect_access_log_files(prefix)]',
+        'lines = [line.strip() for line in mod.iter_access_log_lines(prefix) if line.strip()]',
+        'print(json.dumps({"files": files, "lines": lines}))'
+      ].join('\n')
+      const result = JSON.parse(
+        execFileSync(
+          PYTHON!,
+          ['-I', '-c', snippet, serverPath, join(dir, 'tizhou-website.access.log')],
+          {
+            encoding: 'utf8'
+          }
+        )
+      ) as { files: string[]; lines: string[] }
+      expect(result.files).toEqual([
+        'tizhou-website.access.log',
+        'tizhou-website.access.log-20261101.gz',
+        'tizhou-website.access.log-20261102',
+        'tizhou-website.access.log.1',
+        'tizhou-website.access.log.2.gz'
+      ])
+      expect([...result.lines].sort()).toEqual(ROTATED_LOG_LINES)
+      expect(result.lines).toHaveLength(ROTATED_LOG_LINES.length)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

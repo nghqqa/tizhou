@@ -402,6 +402,186 @@ describe('图形题选项（图片选项）', () => {
   })
 })
 
+// 题库根目录的上级目录带省份名：`<临时目录>/江苏资料/题库`
+describe('VaultService 地区回填去污染与解析版本', () => {
+  let directory: string
+  let vaultRoot: string
+  let database: DatabaseService
+  let vaults: VaultService
+
+  const rawDatabase = (): {
+    db: {
+      prepare: (sql: string) => {
+        run: (...v: unknown[]) => unknown
+        get: (...v: unknown[]) => unknown
+      }
+    }
+  } =>
+    database as unknown as {
+      db: {
+        prepare: (sql: string) => {
+          run: (...v: unknown[]) => unknown
+          get: (...v: unknown[]) => unknown
+        }
+      }
+    }
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'tizhou-vault-region-'))
+    vaultRoot = join(directory, '江苏资料', '题库')
+    mkdirSync(join(vaultRoot, '浙江省考'), { recursive: true })
+    database = new DatabaseService(
+      join(directory, 'workbench.sqlite'),
+      directory,
+      join(directory, 'backups')
+    )
+    vaults = new VaultService(database)
+  })
+
+  afterEach(() => {
+    vaults.stopWatching()
+    database.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+
+  const questionAt = (name: string): { id: string; region?: string; filePath?: string } => {
+    const matched = database
+      .listQuestions()
+      .find((question) => question.filePath?.replace(/\\/g, '/').endsWith(name))
+    expect(matched, `未找到文件 ${name} 对应的题目`).toBeDefined()
+    return matched!
+  }
+
+  it('索引时只从题库内目录段推导地区：绝对路径与题干文件名不污染地区', () => {
+    // 题干文件名含省份、位于题库根目录：不得推导出地区
+    writeFileSync(join(vaultRoot, '2024年北京市公务员考试行测第1题.md'), QUESTION, 'utf8')
+    writeFileSync(
+      join(vaultRoot, '广东省考.md'),
+      QUESTION.replace('小王不是乙', '小王1不是乙'),
+      'utf8'
+    )
+    // 题库内目录段含省份：回填该地区
+    writeFileSync(
+      join(vaultRoot, '浙江省考', 'q.md'),
+      QUESTION.replace('小王不是乙', '小王2不是乙'),
+      'utf8'
+    )
+
+    vaults.connect(vaultRoot)
+
+    expect(questionAt('2024年北京市公务员考试行测第1题.md').region).toBeUndefined()
+    expect(questionAt('广东省考.md').region).toBeUndefined()
+    expect(questionAt('浙江省考/q.md').region).toBe('浙江')
+  })
+
+  it('解析版本落后时全量重新解析一次并修正存量地区，版本一致后恢复增量复用', () => {
+    writeFileSync(join(vaultRoot, '2024年北京市公务员考试行测第1题.md'), QUESTION, 'utf8')
+    writeFileSync(
+      join(vaultRoot, '浙江省考', 'q.md'),
+      QUESTION.replace('小王不是乙', '小王1不是乙'),
+      'utf8'
+    )
+    writeFileSync(join(vaultRoot, 'q3.md'), QUESTION.replace('小王不是乙', '小王2不是乙'), 'utf8')
+    const first = vaults.connect(vaultRoot)
+    expect(first.reused).toBe(0)
+    const polluted = questionAt('2024年北京市公务员考试行测第1题.md').id
+    const zhejiang = questionAt('浙江省考/q.md').id
+    const plain = questionAt('q3.md').id
+    const pollutedHash = database.getQuestion(polluted)?.contentHash
+
+    // 模拟旧版本索引留下的存量：文件名里的省份被写成了地区、目录段地区缺失、解析版本标记不存在
+    const raw = rawDatabase()
+    raw.db.prepare('UPDATE questions SET region = ? WHERE id = ?').run('北京', polluted)
+    raw.db.prepare('UPDATE questions SET region = NULL WHERE id = ?').run(zhejiang)
+    raw.db
+      .prepare('DELETE FROM app_meta WHERE key = ?')
+      .run(`question_parse_version:${first.vault.id}`)
+
+    const forced = vaults.connect(vaultRoot)
+
+    expect(forced.reused).toBe(0)
+    expect(forced.added).toBe(0)
+    // 内容哈希未变、只有地区变化的两行也被重写并计入「更新」（replaceVaultContent 的跳过条件同时比对地区）
+    expect(forced.updated).toBe(2)
+    expect(forced.removed).toBe(0)
+    expect(database.getQuestion(polluted)?.region).toBeUndefined()
+    expect(database.getQuestion(zhejiang)?.region).toBe('浙江')
+    expect(database.getQuestion(plain)?.region).toBeUndefined()
+    // 文件哈希不变（作答记录/错题/收藏/笔记关联不受影响）
+    expect(database.getQuestion(polluted)?.id).toBe(polluted)
+    expect(database.getQuestion(polluted)?.contentHash).toBe(pollutedHash)
+    // 解析版本是内部迁移标记：记在 app_meta，不混入用户设置表
+    expect(
+      raw.db
+        .prepare('SELECT value FROM app_meta WHERE key = ?')
+        .get(`question_parse_version:${first.vault.id}`)
+    ).toEqual({ value: '2' })
+    expect(
+      raw.db
+        .prepare("SELECT COUNT(*) AS count FROM settings WHERE key LIKE 'question_parse_version:%'")
+        .get()
+    ).toEqual({ count: 0 })
+
+    // 版本已对齐：恢复 mtime + size 增量复用
+    const incremental = vaults.connect(vaultRoot)
+    expect(incremental.reused).toBe(3)
+    expect(incremental.added).toBe(0)
+  })
+
+  it('reindexIfParseVersionStale：活动库版本落后时重新索引一次，对齐后与内置库均为空操作', () => {
+    writeFileSync(join(vaultRoot, 'base.md'), QUESTION, 'utf8')
+    const first = vaults.connect(vaultRoot)
+    expect(first.added).toBe(1)
+    // 首次连接已写入当前解析版本：引导时不做任何事
+    expect(vaults.reindexIfParseVersionStale()).toBeUndefined()
+
+    // 模拟旧版本索引过的活动库（无解析版本标记，且库里漏了后来新增的文件）
+    const raw = rawDatabase()
+    const active = database.getActiveVault()!
+    raw.db.prepare('DELETE FROM app_meta WHERE key = ?').run(`question_parse_version:${active.id}`)
+    writeFileSync(join(vaultRoot, 'late.md'), QUESTION.replace('小王不是乙', '小王9不是乙'), 'utf8')
+
+    const repaired = vaults.reindexIfParseVersionStale()
+    expect(repaired).toBeDefined()
+    expect(repaired?.added).toBe(1)
+    expect(repaired?.reused).toBe(0)
+    expect(questionAt('late.md')).toBeDefined()
+    // 已对齐：再次引导不再重新解析
+    expect(vaults.reindexIfParseVersionStale()).toBeUndefined()
+
+    // 内置示例库不涉及解析版本
+    const bareDatabase = new DatabaseService(
+      join(directory, 'bare.sqlite'),
+      directory,
+      join(directory, 'bare-backups')
+    )
+    try {
+      const bareVaults = new VaultService(bareDatabase)
+      expect(bareVaults.ensureBuiltinVault().isBuiltin).toBe(true)
+      expect(bareVaults.reindexIfParseVersionStale()).toBeUndefined()
+      expect(bareDatabase.getMeta('question_parse_version:builtin-vault')).toBeUndefined()
+    } finally {
+      bareDatabase.close()
+    }
+  })
+
+  it('内置示例库的重新索引不涉及解析版本标记', () => {
+    vaults.ensureBuiltinVault()
+
+    const result = vaults.reindex()
+
+    expect(result.vault.isBuiltin).toBe(true)
+    expect(result.vault.questionCount).toBe(8)
+    expect(
+      rawDatabase()
+        .db.prepare(
+          "SELECT COUNT(*) AS count FROM app_meta WHERE key LIKE 'question_parse_version:%'"
+        )
+        .get()
+    ).toEqual({ count: 0 })
+  })
+})
+
 // 真实大库基准：VAULT_BENCH_DIR=<知识库目录> npx vitest run tests/vault.test.ts
 describe.skipIf(!process.env.VAULT_BENCH_DIR)('增量索引基准（VAULT_BENCH_DIR）', () => {
   it('第二次索引全量复用且显著快于首次', () => {

@@ -40,6 +40,7 @@ import {
   mapVault,
   numberValue,
   parseJson,
+  relativeDirectoryInVault,
   runInTransaction
 } from './mappers'
 
@@ -157,12 +158,16 @@ export function replaceVaultContent(
 ): { added: number; updated: number; removed: number } {
   const previousRows = db
     .prepare(
-      'SELECT id, content_hash, file_path, file_mtime_ms, file_size FROM questions WHERE vault_id = ?'
+      'SELECT id, content_hash, file_path, file_mtime_ms, file_size, region FROM questions WHERE vault_id = ?'
     )
     .all(vault.id) as Row[]
   const previous = new Map(previousRows.map((row) => [String(row.id), String(row.content_hash)]))
   const previousPaths = new Map(
     previousRows.map((row) => [String(row.id), row.file_path == null ? '' : String(row.file_path)])
+  )
+  // 库中地区：解析规则升级后的强制重新解析只改地区（内容哈希不变），这些行同样要重写
+  const previousRegions = new Map(
+    previousRows.map((row) => [String(row.id), row.region == null ? '' : String(row.region)])
   )
   const previousStat = new Map(
     previousRows.map((row) => [
@@ -177,7 +182,12 @@ export function replaceVaultContent(
   let updated = 0
   for (const question of questions) {
     if (!previous.has(question.id)) added += 1
-    else if (previous.get(question.id) !== question.contentHash) updated += 1
+    else if ('_reused' in question) continue
+    else if (
+      previous.get(question.id) !== question.contentHash ||
+      previousRegions.get(question.id) !== (question.region ?? '')
+    )
+      updated += 1
   }
   const incomingIds = new Set(questions.map((question) => question.id))
   const removed = previousRows.filter((row) => !incomingIds.has(String(row.id))).length
@@ -234,10 +244,12 @@ export function replaceVaultContent(
     )
     for (const question of questions) {
       // 内容哈希与路径都未变的题不重写：全量 upsert 在大库上是重索引的主要开销之一；
-      // 路径也参与比较，文件被移动时哈希虽同仍需更新 file_path（题图按文件位置定位）
+      // 路径也参与比较，文件被移动时哈希虽同仍需更新 file_path（题图按文件位置定位）。
+      // 复用条目不带地区、只能跳过；完整解析的题还要求库中地区一致（解析规则升级后仅地区变化的行也要重写）
       if (
         previous.get(question.id) === question.contentHash &&
-        previousPaths.get(question.id) === (question.filePath ?? '')
+        previousPaths.get(question.id) === (question.filePath ?? '') &&
+        ('_reused' in question || previousRegions.get(question.id) === (question.region ?? ''))
       ) {
         const prevStat = previousStat.get(question.id)
         if (
@@ -668,7 +680,9 @@ export function listPapers(
     .all() as Row[]
   const papers = new Map<string, { count: number; year?: number }>()
   for (const row of rows) {
-    const refs = parseJson(row.papers_json, []) as Array<{ paper: string }>
+    // papers_json 可能被写成对象/null 等非数组脏数据：视为无复现记录，不让整卷统计崩掉
+    const parsed = parseJson<Array<{ paper: string }>>(row.papers_json, [])
+    const refs = Array.isArray(parsed) ? parsed : []
     for (const ref of refs) {
       if (!ref?.paper) continue
       const entry = papers.get(ref.paper) ?? {
@@ -696,25 +710,29 @@ export function listShenlunPapers(db: DatabaseSync): ShenlunPaperSummary[] {
   const byPaper = new Map<string, { ids: Set<string>; year?: number; region?: string }>()
   for (const row of rows) {
     const qId = String(row.id)
+    // papers_json 可能被写成对象/null 等非数组脏数据：视为无复现记录
     const refs = parseJson<Array<{ paper?: string }>>(row.papers_json, [])
     const paperNames = new Set<string>()
     if (row.paper && String(row.paper).trim()) paperNames.add(String(row.paper).trim())
-    for (const ref of refs) {
+    for (const ref of Array.isArray(refs) ? refs : []) {
       if (ref?.paper?.trim()) paperNames.add(ref.paper.trim())
     }
     const year = row.year === null ? undefined : numberValue(row.year)
     const region = row.region
       ? normalizeRegionName(String(row.region)) || String(row.region)
       : undefined
+    // 多卷共用题的单值地区不能代表每一张卷（联考卷与省份卷共用一题时会串台）：
+    // 只有单卷题把地区写给所在卷，多卷共用题交给卷名自身解析
+    const sharedByPapers = paperNames.size > 1
     for (const paper of paperNames) {
       let bucket = byPaper.get(paper)
       if (!bucket) {
-        bucket = { ids: new Set(), year, region }
+        bucket = { ids: new Set(), year, region: sharedByPapers ? undefined : region }
         byPaper.set(paper, bucket)
       }
       bucket.ids.add(qId)
       if (!bucket.year && year) bucket.year = year
-      if (!bucket.region && region) bucket.region = region
+      if (!sharedByPapers && !bucket.region && region) bucket.region = region
     }
   }
   return [...byPaper.entries()]
@@ -722,7 +740,8 @@ export function listShenlunPapers(db: DatabaseSync): ShenlunPaperSummary[] {
       paper,
       count: info.ids.size,
       year: info.year,
-      region: info.region || extractRegionFromText(paper) || undefined
+      // 卷名自身能解析出地区时以卷名为准
+      region: extractRegionFromText(paper) || info.region || undefined
     }))
     .filter((item) => item.count >= 2)
     .sort(
@@ -781,11 +800,15 @@ export function listPaperProgressMatrix(db: DatabaseSync, subject?: Subject): Pa
     const reg = row.region ? normalizeRegionName(String(row.region)) || String(row.region) : ''
     const names = new Set<string>()
     if (row.paper && String(row.paper).trim()) names.add(String(row.paper).trim())
-    for (const ref of parseJson<Array<{ paper?: string }>>(row.papers_json, [])) {
+    const refs = parseJson<Array<{ paper?: string }>>(row.papers_json, [])
+    for (const ref of Array.isArray(refs) ? refs : []) {
       if (ref?.paper?.trim()) names.add(ref.paper.trim())
     }
+    // 多卷共用题的单值地区不盲目写给每一张卷（联考卷与省份卷共用一题时会串台）：
+    // 这类卷的地区以卷名自身解析为准；单卷题保持首个写入者胜
+    const sharedByPapers = names.size > 1
     for (const name of names) {
-      if (reg && !regionMap.has(name)) regionMap.set(name, reg)
+      if (reg && !sharedByPapers && !regionMap.has(name)) regionMap.set(name, reg)
       if (attemptedSet.has(qId)) {
         const key = `${qSub}\u0000${name}`
         let set = practicedByPaperSubject.get(key)
@@ -854,8 +877,9 @@ export function listPaperProgressMatrix(db: DatabaseSync, subject?: Subject): Pa
         paper: paperItem.paper,
         subject: 'xingce',
         year: paperItem.year,
+        // 卷名自身能解析出地区时以卷名为准
         region:
-          regionMap.get(paperItem.paper) || extractRegionFromText(paperItem.paper) || undefined,
+          extractRegionFromText(paperItem.paper) || regionMap.get(paperItem.paper) || undefined,
         questionCount: paperItem.count,
         examCount: ex?.finishedCount ?? 0,
         hasActiveExam: ex?.hasActiveExam ?? false,
@@ -1093,7 +1117,11 @@ export function normalizeActiveVaultRegions(
           row.paper ? String(row.paper) : undefined,
           ...extractPaperNamesFromJson(row.papers_json),
           row.source ? String(row.source) : undefined,
-          row.file_path ? String(row.file_path) : undefined
+          // 只看题库内目录段：绝对路径里的用户目录/安装目录名与题干文件名不可信
+          relativeDirectoryInVault(
+            active.path,
+            row.file_path == null ? undefined : String(row.file_path)
+          )
         ) ||
         ''
       if (normalized && normalized !== current) {

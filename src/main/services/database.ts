@@ -84,6 +84,15 @@ export class DatabaseService {
     systemRepo.setSetting(this.db, key, value)
   }
 
+  /** 读写 app_meta 内部迁移标记（与用户设置分表） */
+  getMeta(key: string): string | undefined {
+    return systemRepo.getAppMeta(this.db, key)
+  }
+
+  setMeta(key: string, value: string): void {
+    systemRepo.setAppMeta(this.db, key, value)
+  }
+
   getAppSettings(): AppSettings {
     return systemRepo.getAppSettings(this.db)
   }
@@ -94,6 +103,9 @@ export class DatabaseService {
 
   upsertVault(vault: VaultInfo, active = true): void {
     questionRepo.upsertVault(this.db, vault, active)
+    // 题库内容/活动库已变化：与 switchVault、replaceVaultContent 一致地清空查询缓存
+    this.caches.facets.clear()
+    this.caches.shenlunQuality = null
   }
 
   getActiveVault(): VaultInfo | undefined {

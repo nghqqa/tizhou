@@ -1,6 +1,11 @@
 import { DatabaseSync } from 'node:sqlite'
-import { extractRegionFromText } from '../../../shared/region'
-import { type Row, extractPaperNamesFromJson, runInTransaction } from './mappers'
+import { extractRegionFromText, normalizeRegionName } from '../../../shared/region'
+import {
+  type Row,
+  extractPaperNamesFromJson,
+  relativeDirectoryInVault,
+  runInTransaction
+} from './mappers'
 
 export function openDatabase(databasePath: string): DatabaseSync {
   const database = new DatabaseSync(databasePath)
@@ -278,18 +283,11 @@ export function migrateDatabase(db: DatabaseSync): void {
   if (!backfilled) {
     runInTransaction(db, () => {
       const rows = db
-        .prepare(
-          "SELECT id, paper, papers_json, source, file_path FROM questions WHERE region IS NULL OR trim(region) = ''"
-        )
+        .prepare(`${REGION_ROWS_SQL} WHERE q.region IS NULL OR trim(q.region) = ''`)
         .all() as Row[]
       const updateRegion = db.prepare('UPDATE questions SET region = ? WHERE id = ?')
       for (const row of rows) {
-        const inferred = extractRegionFromText(
-          row.paper ? String(row.paper) : undefined,
-          ...extractPaperNamesFromJson(row.papers_json),
-          row.source ? String(row.source) : undefined,
-          row.file_path ? String(row.file_path) : undefined
-        )
+        const inferred = inferRegionFromRow(row)
         if (inferred) {
           updateRegion.run(inferred, String(row.id))
         }
@@ -300,4 +298,47 @@ export function migrateDatabase(db: DatabaseSync): void {
       )
     })
   }
+  // 早期回填把绝对路径（用户目录、安装目录）与题干文件名也喂给了地区提取，存量地区可能被污染或仍是
+  // 「国家公务员考试」「广西壮族自治区」这类非规范写法：一次性对全部题目重算。
+  // 已有地区只做规整（来源无从判断，被污染的规范名交给解析版本触发的重新解析纠正），
+  // 为空的才按卷名 / papers / 来源 / 题库内目录段回填。
+  const repaired = db
+    .prepare("SELECT value FROM app_meta WHERE key = 'region_repair_dirs_v2'")
+    .get() as Row | undefined
+  if (!repaired) {
+    runInTransaction(db, () => {
+      const rows = db.prepare(REGION_ROWS_SQL).all() as Row[]
+      const updateRegion = db.prepare('UPDATE questions SET region = ? WHERE id = ?')
+      for (const row of rows) {
+        const current = row.region ? String(row.region).trim() : ''
+        const next = current ? normalizeRegionName(current) : inferRegionFromRow(row)
+        if (next && next !== current) {
+          updateRegion.run(next, String(row.id))
+        }
+      }
+      db.prepare('INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)').run(
+        'region_repair_dirs_v2',
+        '1'
+      )
+    })
+  }
+}
+
+/** 地区回填/规整取数：JOIN vault_registry 拿到题库根目录，文件路径才能截成题库内目录段 */
+const REGION_ROWS_SQL = `SELECT q.id, q.region, q.paper, q.papers_json, q.source, q.file_path,
+    v.path AS vault_path
+  FROM questions q LEFT JOIN vault_registry v ON v.id = q.vault_id`
+
+function inferRegionFromRow(row: Row): string {
+  return (
+    extractRegionFromText(
+      row.paper ? String(row.paper) : undefined,
+      ...extractPaperNamesFromJson(row.papers_json),
+      row.source ? String(row.source) : undefined,
+      relativeDirectoryInVault(
+        row.vault_path == null ? undefined : String(row.vault_path),
+        row.file_path == null ? undefined : String(row.file_path)
+      )
+    ) ?? ''
+  )
 }

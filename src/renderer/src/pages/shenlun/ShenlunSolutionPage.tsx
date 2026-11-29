@@ -37,7 +37,12 @@ import {
 } from '../../services/ai-stream'
 import { hasOpenModal, isEditableTarget } from '../../services/shortcuts'
 import { useImeSearchInput } from '../../services/search-input'
-import { extractWordLimit, readStoredRegion, writeStoredRegion } from '../../services/study-helpers'
+import {
+  extractWordLimit,
+  readStoredRegion,
+  reconcileRegion,
+  writeStoredRegion
+} from '../../services/study-helpers'
 import { useAppStore } from '../../store'
 import { QUALITY_FILTER_CODEC, SHEET_MODE_CODEC, type ShenlunQualityFilter } from './constants'
 import { ShenlunEvaluationPanel } from './ShenlunEvaluationPanel'
@@ -225,9 +230,11 @@ export function ShenlunSolutionPage(): React.JSX.Element {
       .then((facets) => {
         setRegions(facets.regions)
         setRegionCounts(facets.regionCounts ?? [])
-        if (region && !facets.regions.includes(region)) {
-          setRegion('')
-          writeStoredRegion('tizhou:shenlun-region', '')
+        // 「专项教材 / 未标注」哨兵不在候选地区里属正常，不误清；其余失效地区照旧清空
+        const nextRegion = reconcileRegion(region, facets.regions)
+        if (nextRegion !== region) {
+          setRegion(nextRegion)
+          writeStoredRegion('tizhou:shenlun-region', nextRegion)
         }
       })
       .catch(() => {

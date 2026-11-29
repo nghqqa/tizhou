@@ -1,3 +1,4 @@
+import { isShenlunCategoryName } from './study-constants'
 import type { ShenlunMaterialQualityLevel } from './shenlun'
 
 export type Subject = 'xingce' | 'shenlun'
@@ -521,9 +522,7 @@ export function planItemRoute(item: LearningPlanItem): string {
       : ''
   switch (item.type) {
     case 'read_knowledge':
-      return item.category && /申论|公文|写作|概括|对策|贯彻/.test(item.category)
-        ? '/thinking/shenlun'
-        : '/thinking/xingce'
+      return isShenlunCategoryName(item.category ?? '') ? '/thinking/shenlun' : '/thinking/xingce'
     case 'official_practice':
       return `/practice?mode=adaptive&count=${item.target || 10}${catQuery}`
     case 'official_review':

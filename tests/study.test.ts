@@ -5,8 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   buildQuestionUnits,
+  expandQuotaCategories,
+  isDataAnalysisCategory,
+  isLockedDataAnalysisUnit,
   isLockedReasoningGroupUnit,
   isOrphanReasoningGroupQuestion,
+  isReasoningCategory,
   normalizeDataAnalysisUnits,
   normalizePracticeUnits,
   orderExamQuestionsByModule,
@@ -16,6 +20,8 @@ import {
 import { DatabaseService } from '../src/main/services/database'
 import { VaultService } from '../src/main/services/vault'
 import { buildShenlunSheetGrid } from '../src/shared/shenlun'
+import { isShenlunCategoryName, normalizeXingceModule } from '../src/shared/study-constants'
+import { planItemRoute } from '../src/shared/contracts'
 import type { Question } from '../src/shared/contracts'
 
 function question(
@@ -44,6 +50,53 @@ function question(
     ...(groupOrder !== undefined ? { groupOrder } : {}),
     ...extra
   }
+}
+
+type RawDb = { prepare: (sql: string) => { run: (...values: unknown[]) => unknown } }
+
+function rawDbOf(database: DatabaseService): RawDb {
+  return (database as unknown as { db: RawDb }).db
+}
+
+/** 直接写入一道行测单选题（可选分组 / 材料 / 标签列），供抽题池测试造数 */
+function seedQuestionRow(
+  database: DatabaseService,
+  row: {
+    id: string
+    category: string
+    stem: string
+    explanation?: string
+    difficulty?: number
+    groupId?: string
+    groupOrder?: number
+    material?: string
+    tags?: string[]
+  }
+): void {
+  rawDbOf(database)
+    .prepare(
+      `INSERT INTO questions(
+        id, vault_id, subject, category, type, stem, options_json, answer_json, explanation,
+        difficulty, source, group_id, group_order, material, tags_json, content_hash, indexed_at
+      ) VALUES (?, ?, 'xingce', ?, 'single', ?, ?, '["A"]', ?, ?, '抽题池测试', ?, ?, ?, ?, ?, '2026-01-01')`
+    )
+    .run(
+      row.id,
+      database.getActiveVault()!.id,
+      row.category,
+      row.stem,
+      JSON.stringify([
+        { key: 'A', text: '甲' },
+        { key: 'B', text: '乙' }
+      ]),
+      row.explanation ?? '解析',
+      row.difficulty ?? 3,
+      row.groupId ?? null,
+      row.groupOrder ?? null,
+      row.material ?? null,
+      JSON.stringify(row.tags ?? []),
+      `hash-${row.id}`
+    )
 }
 
 describe('buildQuestionUnits', () => {
@@ -524,6 +577,369 @@ describe('StudyService.selectPractice（抽题池与筛选）', () => {
     })
     expect(pickedDataAnalysis).toEqual([])
   })
+
+  it('selectExamByQuotas 的模块配比同时命中库内二级前缀子类目与独立子类目，子类目配比不扩散', () => {
+    const singles = [
+      ['quota-tu-1', '判断推理-图形推理'],
+      ['quota-tu-2', '判断推理-图形推理'],
+      ['quota-luo-1', '判断推理-逻辑判断'],
+      ['quota-luo-2', '判断推理-逻辑判断'],
+      ['quota-alone-tu', '图形推理'],
+      ['quota-alone-luo', '分析推理']
+    ] as const
+    for (const [id, category] of singles) {
+      seedQuestionRow(database, { id, category, stem: `配比子类目题干 ${id}` })
+    }
+    for (let order = 1; order <= 5; order += 1) {
+      seedQuestionRow(database, {
+        id: `quota-yituo-${order}`,
+        category: '判断推理-逻辑判断',
+        stem: `一拖五第${order}问`,
+        groupId: 'oe-quota-yituo',
+        groupOrder: order,
+        material: '某公司安排甲乙丙丁戊五人分赴五地出差的共用材料'
+      })
+      seedQuestionRow(database, {
+        id: `quota-table-${order}`,
+        category: '表格资料',
+        stem: `表格资料第${order}问`,
+        groupId: 'da-quota-table',
+        groupOrder: order,
+        material: '某市近五年社会消费品零售总额统计表'
+      })
+    }
+
+    // 修复前：配比「判断推理」只精确匹配一级类目，二级前缀子类目与独立子类目一题都抽不到
+    const reasoning = study.selectExamByQuotas([{ category: '判断推理', count: 20 }])
+    expect(reasoning.map((item) => item.id)).toEqual(
+      expect.arrayContaining(singles.map(([id]) => id))
+    )
+    expect(reasoning.every((item) => normalizeXingceModule(item.category) === '判断推理')).toBe(
+      true
+    )
+    expect(
+      reasoning.filter((item) => item.groupId === 'oe-quota-yituo').map((item) => item.id)
+    ).toEqual(['quota-yituo-1', 'quota-yituo-2', 'quota-yituo-3', 'quota-yituo-4', 'quota-yituo-5'])
+
+    // 题量 4：用关键词把一级类目下既有的题排除在池外，4 题全部来自子类目（修复前抽题为空）
+    const four = study.selectExamByQuotas([{ category: '判断推理', count: 4 }], {
+      query: '配比子类目题干'
+    })
+    expect(four).toHaveLength(4)
+    expect(four.every((item) => singles.some(([id]) => id === item.id))).toBe(true)
+
+    // 「资料分析」配比同样覆盖独立的「表格资料」子类目，整套 5 题按 1→5 连续
+    expect(
+      study.selectExamByQuotas([{ category: '资料分析', count: 5 }]).map((item) => item.id)
+    ).toEqual(['quota-table-1', 'quota-table-2', 'quota-table-3', 'quota-table-4', 'quota-table-5'])
+
+    // 配比本身是子类目时只精确命中，不扩散到整个模块
+    expect(
+      study
+        .selectExamByQuotas([{ category: '判断推理-图形推理', count: 10 }])
+        .map((item) => item.id)
+        .sort()
+    ).toEqual(['quota-tu-1', 'quota-tu-2'])
+  })
+
+  it('expandQuotaCategories：整模块配比按模块归并并入子类目，子类目配比只并入更细前缀', () => {
+    const existing = [
+      '判断推理',
+      '判断推理-图形推理',
+      '判断推理-逻辑判断-翻译推理',
+      '图形推理',
+      '表格资料',
+      '言语理解-逻辑填空',
+      '言语理解与表达-片段阅读',
+      '资料分析',
+      '归纳概括'
+    ]
+    expect(expandQuotaCategories(['判断推理'], existing)).toEqual([
+      '判断推理',
+      '判断推理-图形推理',
+      '判断推理-逻辑判断-翻译推理',
+      '图形推理'
+    ])
+    // 父模块别名前缀的子类目一并并入
+    expect(expandQuotaCategories(['言语理解与表达', '言语理解'], existing)).toEqual([
+      '言语理解与表达',
+      '言语理解',
+      '言语理解-逻辑填空',
+      '言语理解与表达-片段阅读'
+    ])
+    expect(expandQuotaCategories(['资料分析'], existing)).toEqual(['资料分析', '表格资料'])
+    expect(expandQuotaCategories(['判断推理-图形推理'], existing)).toEqual(['判断推理-图形推理'])
+    expect(expandQuotaCategories([], existing)).toEqual([])
+  })
+
+  it('只练未做题 / 难度筛选仍启用一拖五孤题与超长污染组拦截，onlyWrong 与关键词检索仍豁免', () => {
+    seedQuestionRow(database, {
+      id: 'guard-orphan-1',
+      category: '判断推理',
+      stem: '以下哪项安排是不可能的？'
+    })
+    for (let order = 1; order <= 12; order += 1) {
+      seedQuestionRow(database, {
+        id: `guard-pol-${order}`,
+        category: '判断推理',
+        stem: `污染组第${order}问`,
+        groupId: 'xz-guard-pol',
+        groupOrder: order,
+        material: '错误挂载到整卷的超长共用材料'
+      })
+    }
+    seedQuestionRow(database, {
+      id: 'guard-clean-1',
+      category: '判断推理',
+      stem: '翻译推理干净单题题干'
+    })
+
+    const assertGuarded = (picked: Question[]): void => {
+      expect(picked.map((item) => item.id)).not.toContain('guard-orphan-1')
+      expect(picked.some((item) => item.id.startsWith('guard-pol-'))).toBe(false)
+      expect(picked.map((item) => item.id)).toContain('guard-clean-1')
+    }
+    // 修复前：onlyUnattempted / difficulty 使 strictDataAnalysis=false，两道拦截被整体关闭
+    assertGuarded(
+      study.selectPractice({
+        mode: 'random',
+        count: 100,
+        feedbackMode: 'immediate',
+        filter: { onlyUnattempted: true }
+      })
+    )
+    assertGuarded(
+      study.selectPractice({
+        mode: 'random',
+        count: 100,
+        feedbackMode: 'immediate',
+        filter: { difficulty: 3 }
+      })
+    )
+    // 关键词精准检索与错题专项仍豁免拦截
+    expect(
+      study
+        .selectPractice({
+          mode: 'random',
+          count: 10,
+          feedbackMode: 'immediate',
+          filter: { query: '不可能的' }
+        })
+        .map((item) => item.id)
+    ).toContain('guard-orphan-1')
+    database.submitAttempt({
+      questionId: 'guard-orphan-1',
+      answer: ['B'],
+      durationSeconds: 5,
+      mode: 'practice'
+    })
+    expect(
+      study
+        .selectPractice({
+          mode: 'random',
+          count: 100,
+          feedbackMode: 'immediate',
+          filter: { onlyWrong: true }
+        })
+        .map((item) => item.id)
+    ).toContain('guard-orphan-1')
+  })
+
+  it('只练未做题：做过部分小题的一拖五 / 资料分析套题整组丢弃，完全未做的组整组按 1→5 连续抽出', () => {
+    const seedGroup = (prefix: string, category: string, material: string): void => {
+      for (let order = 1; order <= 5; order += 1) {
+        seedQuestionRow(database, {
+          id: `${prefix}-${order}`,
+          category,
+          stem: `${prefix} 第${order}问`,
+          groupId: `oe-${prefix}`,
+          groupOrder: order,
+          material
+        })
+      }
+    }
+    seedGroup(
+      'fresh-a',
+      '判断推理-逻辑判断',
+      '某超市从前到后整齐排列着 7 排货架，放置着 7 类商品的共用材料A'
+    )
+    seedGroup('fresh-b', '判断推理-逻辑判断', '某餐馆菜单上有 4 道菜，甲乙丙丁各点 2 道的共用材料B')
+    seedGroup('fresh-c', '资料分析', '某市 2024 年工业增加值统计材料C')
+    seedQuestionRow(database, {
+      id: 'fresh-single-1',
+      category: '判断推理-逻辑判断',
+      stem: '非锁定散题题干'
+    })
+    for (const id of ['fresh-a-2', 'fresh-a-4', 'fresh-c-1', 'fresh-single-1']) {
+      database.submitAttempt({
+        questionId: id,
+        answer: ['A'],
+        durationSeconds: 5,
+        mode: 'practice'
+      })
+    }
+    const attempted = database.getAttemptedQuestionIds()
+
+    for (const mode of ['sequence', 'random', 'adaptive'] as const) {
+      const picked = study.selectPractice({
+        mode,
+        count: 100,
+        feedbackMode: 'immediate',
+        filter: { onlyUnattempted: true }
+      })
+      const ids = picked.map((item) => item.id)
+      // 修复前：SQL 逐题过滤后抽出 fresh-a-1/3/5 残组与缺第 1 问的 4 题残套
+      expect(ids.some((id) => id.startsWith('fresh-a-'))).toBe(false)
+      expect(ids.some((id) => id.startsWith('fresh-c-'))).toBe(false)
+      // 非锁定单元沿用逐题语义
+      expect(ids).not.toContain('fresh-single-1')
+      expect(picked.every((item) => !attempted.has(item.id))).toBe(true)
+      // 完全未做的一拖五整组抽出且顺序 1→5 连续
+      const start = ids.indexOf('fresh-b-1')
+      expect(start).toBeGreaterThanOrEqual(0)
+      expect(ids.slice(start, start + 5)).toEqual([
+        'fresh-b-1',
+        'fresh-b-2',
+        'fresh-b-3',
+        'fresh-b-4',
+        'fresh-b-5'
+      ])
+    }
+  })
+
+  it('只练未做题的别名 / 标签回退分支同样按整组判断未做，不勾选时整组照常抽出', () => {
+    for (let order = 1; order <= 5; order += 1) {
+      seedQuestionRow(database, {
+        id: `fallback-fresh-${order}`,
+        category: '判断推理',
+        stem: `标签回退一拖五第${order}问`,
+        groupId: 'oe-fallback-fresh',
+        groupOrder: order,
+        material: '某办公室甲乙丙丁戊五人值班安排共用材料',
+        tags: ['判断推理-图形推理', '图形推理']
+      })
+    }
+    database.submitAttempt({
+      questionId: 'fallback-fresh-3',
+      answer: ['A'],
+      durationSeconds: 5,
+      mode: 'practice'
+    })
+    // 修复前：回退分支仍走 SQL 逐题过滤，抽出缺第 3 问的 4 题残组
+    expect(
+      study.selectPractice({
+        mode: 'sequence',
+        count: 100,
+        feedbackMode: 'immediate',
+        filter: { onlyUnattempted: true, category: '判断推理-图形推理' }
+      })
+    ).toEqual([])
+    expect(
+      study
+        .selectPractice({
+          mode: 'sequence',
+          count: 100,
+          feedbackMode: 'immediate',
+          filter: { category: '判断推理-图形推理' }
+        })
+        .map((item) => item.id)
+    ).toEqual([
+      'fallback-fresh-1',
+      'fallback-fresh-2',
+      'fallback-fresh-3',
+      'fallback-fresh-4',
+      'fallback-fresh-5'
+    ])
+  })
+})
+
+describe('isShenlunCategoryName（科目推断：先排除行测模块再识别申论信号词）', () => {
+  it.each<[string, boolean]>([
+    // 行测细分题型含「概括」「公文」「判断」等字样，不得误判为申论
+    ['主旨概括', false],
+    ['公文常识', false],
+    ['意图判断', false],
+    ['判断推理-逻辑判断', false],
+    ['资料分析', false],
+    ['综合能力', false],
+    // 申论题型保持申论
+    ['申论概括', true],
+    ['公文写作', true],
+    ['提出对策', true],
+    ['贯彻执行', true],
+    ['归纳概括', true],
+    ['申论-贯彻执行', true],
+    // 空串
+    ['', false],
+    ['   ', false]
+  ])('isShenlunCategoryName(%j) → %s', (category, expected) => {
+    expect(isShenlunCategoryName(category)).toBe(expected)
+  })
+})
+
+describe('isDataAnalysisCategory / isReasoningCategory 复用行测模块归一', () => {
+  it.each([
+    '资料分析',
+    '资料分析-文字资料',
+    '行测-资料分析',
+    '文字资料',
+    '表格资料',
+    '图形资料',
+    '综合资料'
+  ])('资料分析类目「%s」（含独立子类目）判真', (category) => {
+    expect(isDataAnalysisCategory(category)).toBe(true)
+  })
+
+  it.each([
+    '',
+    '言语理解',
+    '判断推理',
+    '逻辑判断',
+    '常识判断',
+    '数量关系',
+    '归纳概括',
+    '资料',
+    '综合分析'
+  ])('非资料分析类目「%s」判假', (category) => {
+    expect(isDataAnalysisCategory(category)).toBe(false)
+  })
+
+  it.each([
+    '判断推理',
+    '判断推理-逻辑判断',
+    '逻辑判断',
+    '分析推理',
+    '图形推理',
+    '定义判断',
+    '类比推理',
+    '翻译推理',
+    '削弱加强',
+    '一拖五',
+    '职测 判断推理'
+  ])('判断推理类目「%s」（含独立子类目）判真', (category) => {
+    expect(isReasoningCategory(category)).toBe(true)
+  })
+
+  it.each(['', '言语理解', '资料分析', '常识判断', '数量关系', '判断', '推理', '归纳概括'])(
+    '非判断推理类目「%s」判假',
+    (category) => {
+      expect(isReasoningCategory(category)).toBe(false)
+    }
+  )
+
+  it('独立子类目的材料组同样被识别为锁定单元（资料分析 5 题套 / 判断推理一拖五）', () => {
+    const tableSet = [1, 2, 3, 4, 5].map((order) =>
+      question(`tb-${order}`, 'da-tb', order, { category: '表格资料' })
+    )
+    expect(isLockedDataAnalysisUnit(tableSet)).toBe(true)
+    const logicGroup = [1, 2, 3, 4, 5].map((order) =>
+      question(`lg-${order}`, 'oe-lg', order, {
+        category: '逻辑判断',
+        material: '某超市从前到后整齐排列着 7 排货架，放置着 7 类商品。'
+      })
+    )
+    expect(isLockedReasoningGroupUnit(logicGroup)).toBe(true)
+  })
 })
 
 describe('StudyService.getDiagnosis（强弱项门槛与严格互斥）', () => {
@@ -628,6 +1044,28 @@ describe('StudyService.getDiagnosis（强弱项门槛与严格互斥）', () => 
     expect(diagnosis.strengths).toEqual([])
     expect(diagnosis.weaknesses.map((item) => item.category)).toEqual(['资料分析'])
   })
+
+  it('previewPlan / planItemRoute：行测细分题型走行测方法与训练路由，申论题型走申论', () => {
+    const plan = study.previewPlan({
+      durationDays: 2,
+      dailyMinutes: 30,
+      focus: ['主旨概括', '公文写作']
+    })
+    // 修复前：「主旨概括」含「概括」被正则误判为申论，阅读与专项训练都跳到申论
+    expect(
+      plan.items.filter((item) => item.type === 'read_knowledge').map((item) => item.route)
+    ).toEqual(['/thinking/xingce', '/thinking/shenlun'])
+    expect(
+      plan.items.filter((item) => item.type === 'official_practice').map((item) => item.route)
+    ).toEqual([
+      `/practice?mode=adaptive&count=10&category=${encodeURIComponent('主旨概括')}`,
+      `/practice?mode=adaptive&subject=shenlun&count=10&category=${encodeURIComponent('公文写作')}`
+    ])
+    // route 字段优先；缺省时按分类推导阅读路由
+    expect(planItemRoute({ ...plan.items[0]!, route: undefined })).toBe('/thinking/xingce')
+    expect(planItemRoute({ ...plan.items[3]!, route: undefined })).toBe('/thinking/shenlun')
+    expect(planItemRoute({ ...plan.items[0]! })).toBe('/thinking/xingce')
+  })
 })
 
 describe('判断推理「一拖五」防拆散、残题/污染组拦截与自定义模考按模块连排', () => {
@@ -687,6 +1125,166 @@ describe('判断推理「一拖五」防拆散、残题/污染组拦截与自定
     ]) {
       expect(isOrphanReasoningGroupQuestion(q)).toBe(false)
     }
+  })
+
+  it('isOrphanReasoningGroupQuestion 精修：豁免两词类比与翻译推理关联词、收窄行尾句号豁免、补查带 groupId 无材料的悬空题', () => {
+    const reasoning = (
+      id: string,
+      stem: string,
+      explanation = '解析',
+      groupId?: string
+    ): Question =>
+      question(id, groupId, groupId ? 1 : undefined, {
+        category: '判断推理',
+        stem,
+        explanation
+      })
+
+    // 1) 两词类比推理：单冒号短题干即使解析出现「根据条件」也不算孤题（修复前被判孤题）
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning('an-sun', '阳光：紫外线', '根据条件关系判断，紫外线是阳光的组成成分。')
+      )
+    ).toBe(false)
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning('an-nurse', '护士：患者', '根据条件（1）分析两者关系。')
+      )
+    ).toBe(false)
+    // 反例：单冒号但带问句的悬空题干仍判孤题
+    expect(
+      isOrphanReasoningGroupQuestion(reasoning('an-dangling', '补充条件：以下哪项安排是不可能的？'))
+    ).toBe(true)
+
+    // 2) 含逻辑关联词的翻译推理自带完整命题，解析里的「根据条件」只是推理步骤（修复前被判孤题）
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning(
+          'tr-only',
+          '只有通过笔试，才能进入面试，以下哪项可以推出？',
+          '根据条件翻译：通过笔试→进入面试。'
+        )
+      )
+    ).toBe(false)
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning('tr-all', '所有大学生都是学生，以下哪项判断正确？', '根据条件逐项代入。')
+      )
+    ).toBe(false)
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning('tr-if', '如果天下雨，那么地滑，以下哪项一定为真？', '根据条件翻译：下雨→地滑。')
+      )
+    ).toBe(false)
+    // 反例：依托共用材料的假设提问（如果X，那么/则下列哪项）仍判孤题
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning('hy-if', '如果E在周五值班，以下哪项一定为真？', '根据条件（2）排除。')
+      )
+    ).toBe(true)
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning(
+          'hy-then',
+          '如果零食类排在第 1 排，那么下列哪项不可能相邻？',
+          '结合条件（1）与条件（3）排除选项。'
+        )
+      )
+    ).toBe(true)
+    // 题干命中悬空特征时优先于关联词豁免
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning('hy-dangling', '如果甲在周一值班，那么乙不可能排在第3天')
+      )
+    ).toBe(true)
+
+    // 3) 行尾句号不再视为自足（修复前仅因含「。」被判非孤题）：悬空特征或编号条件引用都能判定
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning('tp-expl', '根据材料，以下哪项可能为真。', '根据条件（2）可知A错误。')
+      )
+    ).toBe(true)
+    expect(
+      isOrphanReasoningGroupQuestion(reasoning('tp-dangling', '以下哪项安排是不可能的。'))
+    ).toBe(true)
+    // 以句号收尾且解析只有泛泛「根据条件」的常规推理题：题干自带全部条件，不因收窄句号豁免而被误杀
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning(
+          'tp-tail-only',
+          '小张比小李高，小李比小王高，以下哪项判断一定为真。',
+          '根据条件推出小张最高。'
+        )
+      )
+    ).toBe(false)
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning('tp-tail-weak', '根据材料，以下哪项可能为真。', '根据条件逐项代入排除。')
+      )
+    ).toBe(false)
+    // 对照：同一题干不带行尾句号时沿用既有判定（解析引用共用条件即判孤题）
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning('tp-no-tail', '根据材料，以下哪项可能为真', '根据条件逐项代入排除。')
+      )
+    ).toBe(true)
+    // 反例：行中句号（题干自带背景）仍自足，行尾有没有句号结果一致
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning(
+          'tp-inner',
+          '小张比小李高，小李比小王高。以下哪项判断一定为真？',
+          '根据条件推出小张最高。'
+        )
+      )
+    ).toBe(false)
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning(
+          'tp-inner-end',
+          '小张比小李高，小李比小王高。以下哪项判断一定为真。',
+          '根据条件推出小张最高。'
+        )
+      )
+    ).toBe(false)
+
+    // 4) 带 groupId 但缺 material（同组其余小题未入池）：修复前只要有 groupId 就直接判非孤题
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning('gid-dangling', '以下哪项安排是不可能的？', '解析', 'oe-gid-a')
+      )
+    ).toBe(true)
+    // 仅解析引用条件、题干不悬空的不算孤题
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning(
+          'gid-expl-only',
+          '根据材料，以下哪项可能为真。',
+          '根据条件（2）可知B正确。',
+          'oe-gid-c'
+        )
+      )
+    ).toBe(false)
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning(
+          'gid-clean',
+          '海选，指一种不提名候选人的直接选举。下列不属于海选的是：',
+          '根据条件分析定义要件。',
+          'oe-gid-b'
+        )
+      )
+    ).toBe(false)
+    // 带 groupId 且有 material 的组员始终非孤题
+    expect(
+      isOrphanReasoningGroupQuestion(
+        question('gid-mat', 'oe-gid-d', 1, {
+          category: '判断推理',
+          stem: '以下哪项安排是不可能的？',
+          material: '某办公室甲乙丙丁戊五人值班安排共用材料'
+        })
+      )
+    ).toBe(false)
   })
 
   it('判断推理一拖五与一拖二锁定整组，在 count 不足或边界处绝不拆散截断且保持 1→5 顺序', () => {
@@ -764,6 +1362,59 @@ describe('判断推理「一拖五」防拆散、残题/污染组拦截与自定
     // 全池只剩孤题或污染组时兜底保留，避免返回空池
     expect(normalizePracticeUnits([orphanUnit], true)).toHaveLength(1)
     expect(normalizePracticeUnits([pollutedUnit], true)).toHaveLength(1)
+  })
+
+  it('normalizePracticeUnits 第三参 groupGuard 显式控制两道拦截，资料分析整组严格度仍只看 strict', () => {
+    const orphanUnit = [
+      question('opt-orphan', undefined, undefined, {
+        category: '判断推理',
+        stem: '以下哪项安排是不可能的？'
+      })
+    ]
+    const pollutedUnit = Array.from({ length: 7 }, (_, idx) =>
+      question(`opt-pol-${idx + 1}`, 'xz-opt-pol', idx + 1, {
+        category: '判断推理',
+        material: '串污染共用材料'
+      })
+    )
+    const cleanGroup = [1, 2, 3].map((order) =>
+      question(`opt-clean-${order}`, 'oe-opt-clean', order, {
+        category: '判断推理-逻辑判断',
+        material: '干净一拖五共用材料'
+      })
+    )
+    const fragDataAnalysis = [1, 2].map((order) =>
+      question(`opt-frag-${order}`, 'da-opt-frag', order)
+    )
+    const idsOf = (units: Question[][]): string[][] => units.map((unit) => unit.map((q) => q.id))
+
+    // 两参调用语义不变：strict 同时决定资料分析严格度与两道拦截
+    expect(
+      normalizePracticeUnits([fragDataAnalysis, orphanUnit, pollutedUnit, cleanGroup], true)
+    ).toEqual([cleanGroup])
+    expect(
+      normalizePracticeUnits([fragDataAnalysis, orphanUnit, pollutedUnit, cleanGroup], false)
+    ).toHaveLength(4)
+    expect(
+      normalizePracticeUnits([fragDataAnalysis, orphanUnit, pollutedUnit, cleanGroup])
+    ).toHaveLength(1)
+
+    // strict + 关闭拦截：仍按严格模式去掉资料分析残组，但孤题与污染组放行
+    expect(
+      idsOf(
+        normalizePracticeUnits([fragDataAnalysis, orphanUnit, pollutedUnit, cleanGroup], true, {
+          groupGuard: false
+        })
+      )
+    ).toEqual([['opt-orphan'], pollutedUnit.map((q) => q.id), cleanGroup.map((q) => q.id)])
+    // 非严格 + 开启拦截：资料分析残组保留，孤题与污染组被拦截
+    expect(
+      idsOf(
+        normalizePracticeUnits([fragDataAnalysis, orphanUnit, pollutedUnit, cleanGroup], false, {
+          groupGuard: true
+        })
+      )
+    ).toEqual([fragDataAnalysis.map((q) => q.id), cleanGroup.map((q) => q.id)])
   })
 
   it('orderExamQuestionsByModule 按行测五大模块顺序重排并保持材料组内 1→5 连续', () => {

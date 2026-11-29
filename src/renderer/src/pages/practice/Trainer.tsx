@@ -25,7 +25,7 @@ import type {
   Subject
 } from '@shared/contracts'
 import { composeWrongQuestionPrompt, taskDataEnvelope } from '@shared/prompts'
-import { expandCategoryAliases, isAnswerCorrect } from '@shared/study-constants'
+import { isAnswerCorrect } from '@shared/study-constants'
 import { invoke } from '../../api'
 import { HighlightableMaterial } from '../../components/HighlightableMaterial'
 import { MarkdownContent } from '../../components/MarkdownContent'
@@ -46,7 +46,14 @@ import { streamAiAsk } from '../../services/ai-stream'
 import { hasOpenModal } from '../../services/shortcuts'
 import {
   formatMaterialSource,
+  isDataAnalysisCategory,
   readStoredRegion,
+  reconcileCategory,
+  resolvePracticeEntryCount,
+  resolvePracticeEntryRegion,
+  runFilterCascade,
+  snapDataAnalysisCount,
+  withCurrentCategoryOption,
   writeStoredRegion
 } from '../../services/study-helpers'
 import { useAppStore } from '../../store'
@@ -58,14 +65,6 @@ import { TrainerSidebar } from './TrainerSidebar'
 
 function normalizeMaterialText(material?: string): string {
   return (material ?? '').replace(/\r\n?/g, '\n').trim()
-}
-
-function isDataAnalysisCategory(category: string): boolean {
-  return category === '资料分析' || category.startsWith('资料分析')
-}
-
-function snapDataAnalysisCount(value: number): number {
-  return Math.max(5, Math.min(100, Math.round(value / 5) * 5))
 }
 
 function isSameMaterialGroup(a: Question, b: Question): boolean {
@@ -98,7 +97,12 @@ export function Trainer({
   const [category, setCategory] = useState(initial?.category ?? '')
   const [year, setYear] = useState('')
   const [region, setRegion] = useState(() =>
-    review ? '' : readStoredRegion('tizhou:practice-region', defaultRegion)
+    resolvePracticeEntryRegion({
+      review,
+      deepLink: Boolean(initial),
+      defaultRegion,
+      storedRegion: readStoredRegion('tizhou:practice-region')
+    })
   )
   const [paper, setPaper] = useState('')
   const [difficulty, setDifficulty] = useState('')
@@ -114,15 +118,9 @@ export function Trainer({
   const [feedbackMode, setFeedbackMode] = useState<'immediate' | 'summary'>(
     initial?.feedbackMode ?? 'immediate'
   )
-  const [count, setCount] = useState(() => {
-    const baseCount = initial?.count ?? 10
-    return initial?.category &&
-      isDataAnalysisCategory(initial.category) &&
-      !initial.onlyWrong &&
-      !initial.onlyFavorite
-      ? snapDataAnalysisCount(baseCount)
-      : baseCount
-  })
+  const [count, setCount] = useState(() => resolvePracticeEntryCount(initial))
+  // 每次「退出训练回到配置面板」自增，驱动下方级联刷新重新拉取候选列表
+  const [configPanelRefreshKey, setConfigPanelRefreshKey] = useState(0)
   const [session, setSession] = useState<PracticeSession>()
   const [pendingSession, setPendingSession] = useState<PracticeSession>()
   const [questions, setQuestions] = useState<Question[]>([])
@@ -189,69 +187,58 @@ export function Trainer({
   }, [keyword])
 
   useEffect(() => {
-    // 科目与地区变动时级联刷新年份与试卷候选列表
+    // 科目、地区及其余筛选变动时级联刷新：先取 facets 校正失效的地区 / 年份 / 试卷，再用有效值请求模块列表，
+    // 避免切换地区时模块请求带着过期的年份 / 试卷返回空列表而误清当前模块
     let cancelled = false
     const subjectFilter = subject === 'xingce' || subject === 'shenlun' ? subject : undefined
-    void invoke<QuestionFacets>({
-      method: 'vault.facets',
-      params: { subject: review ? undefined : subjectFilter, region: region || undefined }
-    })
-      .then((nextFacets) => {
-        if (cancelled) return
-        setFacets(nextFacets)
-        setPaper((currentPaper) =>
-          currentPaper && !nextFacets.papers.includes(currentPaper) ? '' : currentPaper
-        )
-        setYear((currentYear) =>
-          currentYear && !nextFacets.years.includes(Number(currentYear)) ? '' : currentYear
-        )
-      })
-      .catch(() => {
-        if (!cancelled) setFacets({ years: [], regions: [], papers: [] })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [review, subject, region])
-
-  useEffect(() => {
-    // 专项模块题数跟随当前生效筛选条件实时联动
-    let cancelled = false
-    const subjectFilter = subject === 'xingce' || subject === 'shenlun' ? subject : undefined
-    const filterParams = review
-      ? {}
-      : {
-          subject: subjectFilter,
-          year: year ? Number(year) : undefined,
-          region: region || undefined,
-          paper: paper || undefined,
-          difficulty: difficulty ? (Number(difficulty) as 1 | 2 | 3 | 4 | 5) : undefined,
-          query: debouncedKeyword || undefined,
-          onlyWrong: onlyWrong || undefined,
-          onlyFavorite: onlyFavorite || undefined,
-          onlyUnattempted: onlyUnattempted || undefined
-        }
-    void invoke<Category[]>({
-      method: 'vault.categories',
-      params: filterParams
-    })
-      .then((nextCats) => {
-        if (cancelled) return
-        setCategories(nextCats)
-        setCategoriesLoaded(true)
-        setCategory((currentCat) => {
-          if (!currentCat || nextCats.some((item) => item.name === currentCat)) return currentCat
-          const aliases = expandCategoryAliases(currentCat)
-          const matched = nextCats.find((item) => aliases.includes(item.name))
-          return matched ? matched.name : ''
+    void runFilterCascade({
+      region,
+      year,
+      paper,
+      loadFacets: () =>
+        invoke<QuestionFacets>({
+          method: 'vault.facets',
+          params: { subject: review ? undefined : subjectFilter, region: region || undefined }
+        }),
+      loadCategories: (valid) =>
+        invoke<Category[]>({
+          method: 'vault.categories',
+          params: review
+            ? {}
+            : {
+                subject: subjectFilter,
+                year: valid.year ? Number(valid.year) : undefined,
+                region: region || undefined,
+                paper: valid.paper || undefined,
+                difficulty: difficulty ? (Number(difficulty) as 1 | 2 | 3 | 4 | 5) : undefined,
+                query: debouncedKeyword || undefined,
+                onlyWrong: onlyWrong || undefined,
+                onlyFavorite: onlyFavorite || undefined,
+                onlyUnattempted: onlyUnattempted || undefined
+              }
         })
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setCategories([])
-          setCategoriesLoaded(true)
-        }
-      })
+    }).then((step) => {
+      if (cancelled) return
+      setFacets(step.facets ?? { years: [], regions: [], papers: [] })
+      if (step.region !== region) setRegion(step.region)
+      if (step.year !== year) setYear(step.year)
+      if (step.paper !== paper) setPaper(step.paper)
+      if (step.kind === 'categories-failed') {
+        setCategories([])
+        setCategoriesLoaded(true)
+        return
+      }
+      if (step.kind === 'ready') {
+        setCategories(step.categories)
+        setCategoriesLoaded(true)
+        setCategory((currentCat) =>
+          reconcileCategory(
+            currentCat,
+            step.categories.map((item) => item.name)
+          )
+        )
+      }
+    })
     return () => {
       cancelled = true
     }
@@ -265,7 +252,10 @@ export function Trainer({
     debouncedKeyword,
     onlyWrong,
     onlyFavorite,
-    onlyUnattempted
+    onlyUnattempted,
+    // 题库重索引 / 切换后候选列表会变，回到配置面板时也重新拉取
+    vault?.lastIndexedAt,
+    configPanelRefreshKey
   ])
 
   // 会话恢复只在挂载时查一次；若带 questionId 或 resumeActive 则按需直达训练
@@ -781,6 +771,7 @@ export function Trainer({
       setEliminatedByQuestion({})
       setIndex(0)
       setShowFormulaCard(false)
+      setConfigPanelRefreshKey((value) => value + 1)
       return
     }
     await jumpTo(index + 1)
@@ -974,6 +965,7 @@ export function Trainer({
           setSession(undefined)
           setSessionResults([])
           setShowFormulaCard(false)
+          setConfigPanelRefreshKey((value) => value + 1)
         }}
       />
     )
@@ -1048,7 +1040,7 @@ export function Trainer({
             setCount((prev) => snapDataAnalysisCount(prev))
           }
         }}
-        categories={categories}
+        categories={withCurrentCategoryOption(categories, category)}
         categoriesLoaded={categoriesLoaded}
         difficulty={difficulty}
         onDifficultyChange={(nextDifficulty) => {
@@ -1110,7 +1102,10 @@ export function Trainer({
         title="题目快照不可用"
         description="该会话可能损坏，请放弃后重新生成。"
         actionLabel="返回配置"
-        onAction={() => setQuestions([])}
+        onAction={() => {
+          setQuestions([])
+          setConfigPanelRefreshKey((value) => value + 1)
+        }}
       />
     )
 

@@ -161,6 +161,13 @@ export function SettingsPage(): React.JSX.Element {
     ])
     setVaults(installed)
     setSnapshots(savedSnapshots)
+    // 连库 / 重索引 / 切库 / 回滚后题目与地区可能已变：同步刷新本页的地区候选。
+    // 刷新失败只保留旧候选，不覆盖连库等主流程的成功或错误提示
+    try {
+      setFacets(await invoke<QuestionFacets>({ method: 'vault.facets' }))
+    } catch {
+      /* 地区候选刷新失败不打断主流程 */
+    }
   }
 
   async function saveSettings(): Promise<void> {
@@ -227,7 +234,7 @@ export function SettingsPage(): React.JSX.Element {
       setFacets(await invoke<QuestionFacets>({ method: 'vault.facets' }))
       setMessage(
         result.updated > 0
-          ? `已整理 ${result.updated} 道题目的地区标签（同义省市已归并，未标注旧题已按文件名/来源补齐）。`
+          ? `已整理 ${result.updated} 道题目的地区标签（同义省市已归并，未标注旧题已按所在目录/来源补齐）。`
           : '当前题库地区标签已规范，无需调整。'
       )
     } catch (cause) {

@@ -5,6 +5,7 @@ import type { PracticeSelection, QuestionFacets, Subject } from '@shared/contrac
 import { RegionCascadePicker } from '../../components/RegionCascadePicker'
 import { SpeedCalcWarmupDialog } from '../../components/SpeedCalcWarmupDialog'
 import { ErrorState, Section } from '../../components/ui'
+import { isDataAnalysisCategory } from '../../services/study-helpers'
 import type { Category } from './constants'
 
 interface PracticeFilterPanelProps {
@@ -75,7 +76,7 @@ export function PracticeFilterPanel({
   onStart
 }: PracticeFilterPanelProps): React.JSX.Element {
   const [warmupOpen, setWarmupOpen] = useState(false)
-  const isDataAnalysis = category === '资料分析' || category.startsWith('资料分析')
+  const isDataAnalysis = isDataAnalysisCategory(category)
   const lockStep5 =
     isDataAnalysis &&
     !onlyWrong &&
@@ -129,7 +130,8 @@ export function PracticeFilterPanel({
               </option>
               {categories.map((item) => (
                 <option key={item.name} value={item.name}>
-                  {item.name}（{item.count}）
+                  {/* 计数为 0 的是当前选中但不在本次候选里的二级分类临时项（主进程按分类聚合，真实计数必不少于 1），不显示占位计数 */}
+                  {item.count > 0 ? `${item.name}（${item.count}）` : item.name}
                 </option>
               ))}
             </Select>

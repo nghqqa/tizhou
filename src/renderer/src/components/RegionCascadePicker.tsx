@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CaretDownIcon, CaretRightIcon, CheckIcon, MapPinIcon } from '@phosphor-icons/react'
 import { UNLABELED_REGION_FILTER } from '@shared/region'
+import { formatRegionPaperScopeLabel } from '../services/study-helpers'
 
 const SPECIAL_NON_CIVIL_REGIONS = new Set(['事业编', '事业单位', '军队文职', '三支一扶'])
 
@@ -290,7 +291,7 @@ export function RegionCascadePicker({
                       setOpen(false)
                     }}
                   >
-                    <span>{value ? `${value} · 全部试卷` : '全部试卷'}</span>
+                    <span>{formatRegionPaperScopeLabel(value)}</span>
                     <CheckIcon size={14} />
                   </button>
                   {papers.slice(0, visibleCount).map((paperName) => (

@@ -1,5 +1,6 @@
 import { useSearchParams } from 'react-router-dom'
 import type { PracticeSelection } from '@shared/contracts'
+import { isShenlunCategoryName } from '@shared/study-constants'
 import { PageHeader } from '../../components/ui'
 import type { TrainerInitial } from './constants'
 import { Trainer } from './Trainer'
@@ -28,7 +29,7 @@ export function PracticePage(): React.JSX.Element {
     subject ??
     (onlyWrong || onlyFavorite
       ? ''
-      : category && /申论|公文|写作|概括|对策|贯彻/.test(category)
+      : category && isShenlunCategoryName(category)
         ? 'shenlun'
         : 'xingce')
   const initial: TrainerInitial | undefined =

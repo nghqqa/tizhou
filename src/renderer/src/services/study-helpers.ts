@@ -1,5 +1,8 @@
-import { type EssayWordLimit, extractWordLimit } from '../../../shared/shenlun-rubric'
+import type { QuestionFacets } from '../../../shared/contracts'
+import { UNLABELED_REGION_FILTER, expandRegionAliases } from '../../../shared/region'
 import { splitSearchTerms } from '../../../shared/search'
+import { expandCategoryAliases, normalizeXingceModule } from '../../../shared/study-constants'
+import { type EssayWordLimit, extractWordLimit } from '../../../shared/shenlun-rubric'
 import {
   readLocalStorage,
   removeLocalStorage,
@@ -83,6 +86,185 @@ export function readStoredRegion(storageKey: string, fallbackRegion = ''): strin
 export function writeStoredRegion(storageKey: string, region: string): void {
   if (region) writeLocalStorage(storageKey, region)
   else removeLocalStorage(storageKey)
+}
+
+// ---- 专项练习 / 模考筛选联动：地区、年份、试卷、模块的纯逻辑 ----
+
+/** 判断是否为资料分析模块：与主进程 StudyService 同口径（经行测模块归一后比较），
+ *  同时覆盖「资料分析-xxx」二级前缀与「文字资料 / 表格资料」等独立子类目 */
+export function isDataAnalysisCategory(category: string): boolean {
+  return normalizeXingceModule(category) === '资料分析'
+}
+
+/** 资料分析按整套材料 5 题取整，并限制在 5 到 100 之间 */
+export function snapDataAnalysisCount(value: number): number {
+  return Math.max(5, Math.min(100, Math.round(value / 5) * 5))
+}
+
+/** 筛选地区是否仍可用：空值与「专项教材 / 未标注」哨兵始终可用（哨兵不在候选地区列表里属正常）；
+ *  其余地区须出现在候选列表中，兼容「江苏 / 江苏省」这类仍能被主进程识别的同义旧写法 */
+export function isRegionFilterUsable(region: string, regions: readonly string[]): boolean {
+  if (!region || region === UNLABELED_REGION_FILTER) return true
+  if (regions.includes(region)) return true
+  return expandRegionAliases(region).some((alias) => regions.includes(alias))
+}
+
+/** 地区不在候选列表中时回退为空（全部地区），否则原样保留 */
+export function reconcileRegion(region: string, regions: readonly string[]): string {
+  return isRegionFilterUsable(region, regions) ? region : ''
+}
+
+/** 年份不在候选列表中时清空 */
+export function reconcileYear(year: string, years: readonly number[]): string {
+  return year && !years.includes(Number(year)) ? '' : year
+}
+
+/** 试卷不在候选列表中时清空 */
+export function reconcilePaper(paper: string, papers: readonly string[]): string {
+  return paper && !papers.includes(paper) ? '' : paper
+}
+
+/** 专项练习进入时的初始地区：
+ *  - 错题复习不带地区；
+ *  - URL 深链（带模块 / 只练错题等初始筛选）表达的是明确意图，不套用上次练习记住的地区，
+ *    只回落到用户在设置里显式配置的「目标考区（默认地区）」；
+ *  - 普通入口沿用上次记住的地区，未记住时回落默认地区 */
+export function resolvePracticeEntryRegion(options: {
+  review: boolean
+  deepLink: boolean
+  defaultRegion: string
+  storedRegion: string
+}): string {
+  if (options.review) return ''
+  if (options.deepLink) return options.defaultRegion
+  return options.storedRegion || options.defaultRegion
+}
+
+/** 专项练习进入时的初始题数：仅资料分析整组训练按整套 5 题取整；
+ *  只练错题 / 只练收藏 / 只练未做凑不齐整套，保持原题数 */
+export function resolvePracticeEntryCount(initial?: {
+  count?: number
+  category?: string
+  onlyWrong?: boolean
+  onlyFavorite?: boolean
+  onlyUnattempted?: boolean
+}): number {
+  const baseCount = initial?.count ?? 10
+  return initial?.category &&
+    isDataAnalysisCategory(initial.category) &&
+    !initial.onlyWrong &&
+    !initial.onlyFavorite &&
+    !initial.onlyUnattempted
+    ? snapDataAnalysisCount(baseCount)
+    : baseCount
+}
+
+/** 拆出「父模块-子类目」里的父模块与子类目（与主进程 selectPractice 一致，只认第一个半角连字符） */
+function splitSubCategory(category: string): { parent: string; sub: string } | undefined {
+  const raw = category.trim()
+  const dashIndex = raw.indexOf('-')
+  if (dashIndex < 0) return undefined
+  const parent = raw.slice(0, dashIndex).trim()
+  const sub = raw.slice(dashIndex + 1).trim()
+  return parent && sub ? { parent, sub } : undefined
+}
+
+/** 模块候选列表刷新后校正当前选中的模块：
+ *  - 仍在列表里：原样保留；
+ *  - 别名在列表里（如「言语理解」对应「言语理解与表达」）：切换为列表里的写法；
+ *  - 「父模块-子类目」二级分类（如「判断推理-图形推理」）本身不在列表里，但父模块（或父模块别名）在列表里：
+ *    保留，交给主进程 selectPractice 按父模块取池再按标签过滤。资料分析在主进程不走该回退，仍按失效清空；
+ *  - 其余失效值：清空为全部模块 */
+export function reconcileCategory(category: string, names: readonly string[]): string {
+  if (!category || names.includes(category)) return category
+  const aliases = expandCategoryAliases(category)
+  const matched = names.find((name) => aliases.includes(name))
+  if (matched) return matched
+  if (!isDataAnalysisCategory(category)) {
+    const subCategory = splitSubCategory(category)
+    const parentAliases = subCategory ? expandCategoryAliases(subCategory.parent) : []
+    if (parentAliases.some((alias) => names.includes(alias))) return category
+  }
+  return ''
+}
+
+export interface CategoryOption {
+  name: string
+  count: number
+}
+
+/** 受控下拉框的当前模块不在候选列表里（如保留下来的二级分类）时，补一个同名临时项，
+ *  保证 select 的 value 始终有对应 option；临时项不重复计数（count 记 0，不影响「全部模块」合计） */
+export function withCurrentCategoryOption(
+  categories: CategoryOption[],
+  category: string
+): CategoryOption[] {
+  if (!category || categories.some((item) => item.name === category)) return categories
+  return [...categories, { name: category, count: 0 }]
+}
+
+export type FilterCascadeStep<C> =
+  | { kind: 'reset'; facets: QuestionFacets; region: string; year: string; paper: string }
+  | {
+      kind: 'ready'
+      /** facets 请求失败时为 undefined（此时不做校正，筛选值原样返回） */
+      facets?: QuestionFacets
+      region: string
+      year: string
+      paper: string
+      categories: C
+    }
+  | {
+      kind: 'categories-failed'
+      facets?: QuestionFacets
+      region: string
+      year: string
+      paper: string
+    }
+
+/** 筛选级联刷新：先取 facets 校正失效的地区 / 年份 / 试卷，再用校正后的有效值请求模块列表。
+ *  有筛选值被校正时不请求模块列表（返回 reset，调用方以新值重跑），
+ *  避免切换地区时模块请求带着过期的年份 / 试卷返回空列表而误清当前模块 */
+export async function runFilterCascade<C>(options: {
+  region: string
+  year: string
+  paper: string
+  loadFacets: () => Promise<QuestionFacets>
+  loadCategories: (valid: { year: string; paper: string }) => Promise<C>
+}): Promise<FilterCascadeStep<C>> {
+  const { region, year, paper, loadFacets, loadCategories } = options
+  const requestCategories = async (facets?: QuestionFacets): Promise<FilterCascadeStep<C>> => {
+    try {
+      const categories = await loadCategories({ year, paper })
+      return { kind: 'ready', facets, region, year, paper, categories }
+    } catch {
+      return { kind: 'categories-failed', facets, region, year, paper }
+    }
+  }
+  let facets: QuestionFacets
+  try {
+    facets = await loadFacets()
+  } catch {
+    // facets 失败不阻断模块列表：沿用未校正的筛选值继续请求
+    return requestCategories()
+  }
+  const nextRegion = reconcileRegion(region, facets.regions)
+  if (nextRegion !== region) {
+    // 地区已失效：先只重置地区，年份 / 试卷留待以新地区重跑时再校正
+    return { kind: 'reset', facets, region: nextRegion, year, paper }
+  }
+  const nextYear = reconcileYear(year, facets.years)
+  const nextPaper = reconcilePaper(paper, facets.papers)
+  if (nextYear !== year || nextPaper !== paper) {
+    return { kind: 'reset', facets, region, year: nextYear, paper: nextPaper }
+  }
+  return requestCategories(facets)
+}
+
+/** 地区级联选择器第三栏「全部试卷」摘要项的文案；哨兵值不得出现在可见文案里 */
+export function formatRegionPaperScopeLabel(value: string): string {
+  if (value === UNLABELED_REGION_FILTER) return '专项教材 / 未标注 · 全部试卷'
+  return value ? `${value} · 全部试卷` : '全部试卷'
 }
 
 export interface DocumentCategoryBucket {

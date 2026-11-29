@@ -173,6 +173,18 @@ export function normalizeXingceModule(category: string): string {
   return raw
 }
 
+/** 申论分类的正向信号词：仅当分类不属于行测五大模块时才据此判为申论 */
+const SHENLUN_CATEGORY_SIGNAL_RE = /申论|公文|写作|概括|对策|贯彻/
+
+/** 分类名是否属于申论科目：先用 normalizeXingceModule 排除行测五大模块（如「主旨概括」「公文常识」「意图判断」），
+ *  再沿用申论信号词判定，避免行测细分题型因含「概括」「公文」等字样被误判为申论 */
+export function isShenlunCategoryName(category: string): boolean {
+  const raw = String(category ?? '').trim()
+  if (!raw) return false
+  if ((XINGCE_MODULE_ORDER as readonly string[]).includes(normalizeXingceModule(raw))) return false
+  return SHENLUN_CATEGORY_SIGNAL_RE.test(raw)
+}
+
 /** 展开模块别名供按配比抽题查询兼容不同来源题库 */
 export function expandCategoryAliases(category: string): string[] {
   const raw = String(category ?? '').trim()

@@ -7,7 +7,13 @@ import { EXAM_PRESETS, type ExamPreset } from '@shared/study-constants'
 import { formatFullDate, invoke } from '../../api'
 import { RegionCascadePicker } from '../../components/RegionCascadePicker'
 import { EmptyState, ErrorState, LoadingState, PageHeader, Section } from '../../components/ui'
-import { readStoredRegion, writeStoredRegion } from '../../services/study-helpers'
+import {
+  readStoredRegion,
+  reconcilePaper,
+  reconcileRegion,
+  reconcileYear,
+  writeStoredRegion
+} from '../../services/study-helpers'
 import { useAppStore } from '../../store'
 import { PaperProgressWall } from './PaperProgressWall'
 import { pruneStaleExamUncertainKeys } from './shared'
@@ -51,17 +57,32 @@ export function ExamHomePage(): React.JSX.Element {
   }, [])
 
   useEffect(() => {
+    let cancelled = false
     void invoke<QuestionFacets>({
       method: 'vault.facets',
       params: { subject: 'xingce', region: region || undefined }
     })
       .then((nextFacets) => {
+        if (cancelled) return
         setFacets(nextFacets)
-        setPaper((currentPaper) =>
-          currentPaper && !nextFacets.papers.includes(currentPaper) ? '' : currentPaper
-        )
+        // 记住的地区已不在当前题库：回退为全部地区并同步写回存储，避免下次进入仍带着失效地区；
+        // 年份 / 试卷留待以新地区重新拉取后再校正
+        const nextRegion = reconcileRegion(region, nextFacets.regions)
+        if (nextRegion !== region) {
+          setRegion(nextRegion)
+          writeStoredRegion('tizhou:exam-region', nextRegion)
+          return
+        }
+        setPaper((currentPaper) => reconcilePaper(currentPaper, nextFacets.papers))
+        setYear((currentYear) => reconcileYear(currentYear, nextFacets.years))
       })
-      .catch(() => setFacets({ years: [], regions: [], papers: [] }))
+      .catch(() => {
+        if (cancelled) return
+        setFacets({ years: [], regions: [], papers: [] })
+      })
+    return () => {
+      cancelled = true
+    }
   }, [region])
 
   async function createPaperExam(): Promise<void> {

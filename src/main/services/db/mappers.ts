@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { dirname, isAbsolute, relative } from 'node:path'
 import type {
   ExamSession,
   KnowledgeDocument,
@@ -76,9 +77,32 @@ export function runInTransaction<T>(db: DatabaseSync, operation: () => T): T {
     db.exec('COMMIT')
     return result
   } catch (error) {
-    db.exec('ROLLBACK')
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      // 回滚本身失败（连接已断开、事务已被 SQLite 自动回滚）时不得掩盖原始异常
+    }
     throw error
   }
+}
+
+/**
+ * 题库内相对目录段（正斜杠、不含文件名），供地区回填从路径推断地区。
+ * 绝对路径里的用户目录名、安装目录名与题干文件名都可能带省份字样，只有这一段是可信的结构信息；
+ * 根目录下的文件、库外路径、以及内置库这类非磁盘题库（path 形如 builtin://starter）一律返回空串。
+ */
+export function relativeDirectoryInVault(
+  vaultPath: string | undefined,
+  filePath: string | undefined
+): string {
+  const root = vaultPath?.trim() ?? ''
+  const file = filePath?.trim() ?? ''
+  if (!root || !file || !isAbsolute(root) || !isAbsolute(file)) return ''
+  const rel = relative(root, file)
+  if (!rel || rel === '..' || rel.startsWith('..\\') || rel.startsWith('../') || isAbsolute(rel))
+    return ''
+  const directory = dirname(rel).replace(/\\/g, '/')
+  return directory === '.' ? '' : directory
 }
 
 /** 严格校验证实存在的公历日期 `YYYY-MM-DD`（拦截 `2026-02-31`、`2026-13-45` 等伪日期） */
