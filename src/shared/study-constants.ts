@@ -93,6 +93,35 @@ export const XINGCE_MODULE_ORDER = [
   '资料分析'
 ] as const
 
+export interface XingceOrderPreset {
+  id: string
+  label: string
+  description: string
+  order: readonly string[]
+}
+
+/** 考场常用作答模块顺序预设 */
+export const XINGCE_ORDER_PRESETS: readonly XingceOrderPreset[] = [
+  {
+    id: 'default',
+    label: '卷面默认',
+    description: '按标准行测卷面模块顺序作答',
+    order: ['常识判断', '言语理解与表达', '数量关系', '判断推理', '资料分析']
+  },
+  {
+    id: 'high-roi',
+    label: '稳分优先',
+    description: '先做高分值密度的资料/判断/言语，数量留最后选做',
+    order: ['常识判断', '资料分析', '判断推理', '言语理解与表达', '数量关系']
+  },
+  {
+    id: 'verbal-first',
+    label: '文字热身',
+    description: '先用言语/判断进入状态，再攻资料分析，数量放最后',
+    order: ['言语理解与表达', '判断推理', '资料分析', '常识判断', '数量关系']
+  }
+]
+
 /** 将不同题库的模块及细分题型名称归并到行测五大核心模块 */
 export function normalizeXingceModule(category: string): string {
   const raw = String(category ?? '').trim()

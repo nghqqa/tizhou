@@ -985,8 +985,7 @@ mark.tz-hl-red {
 }
 .formula-cheat-card {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-  gap: 14px;
+  gap: 10px;
   margin-bottom: 14px;
   padding: 12px 14px;
   border: 1px solid var(--tz-border);
@@ -994,11 +993,47 @@ mark.tz-hl-red {
   background: var(--tz-surface-2);
   font-size: var(--tz-text-xs);
 }
+.formula-cheat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.formula-cheat-tab {
+  padding: 3px 10px;
+  border: 1px solid var(--tz-border);
+  border-radius: var(--tz-radius-sm);
+  background: var(--tz-surface);
+  color: var(--tz-ink-2);
+  font-size: var(--tz-text-xs);
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    color 0.15s,
+    background 0.15s;
+}
+.formula-cheat-tab:hover {
+  border-color: var(--tz-border-strong);
+  color: var(--tz-ink);
+}
+.formula-cheat-tab.is-active {
+  border-color: var(--tz-vermillion-border);
+  background: var(--tz-vermillion-bg);
+  color: var(--tz-vermillion);
+  font-weight: 600;
+}
+.formula-cheat-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 14px;
+}
 .formula-cheat-col strong {
   display: block;
   margin-bottom: 8px;
   font-size: var(--tz-text-xs);
   color: var(--tz-ink);
+}
+.formula-cheat-sub {
+  margin-top: 10px;
 }
 .baiguafen-grid {
   display: flex;
@@ -1228,6 +1263,34 @@ mark.tz-hl-red {
 .module-nav-reset-btn:hover {
   border-color: var(--tz-border-strong);
   color: var(--tz-ink);
+}
+.module-nav-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.module-nav-preset-btn {
+  padding: 2px 8px;
+  border: 1px solid var(--tz-border);
+  border-radius: var(--tz-radius-sm);
+  background: var(--tz-surface);
+  color: var(--tz-ink-2);
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    color 0.15s,
+    background 0.15s;
+}
+.module-nav-preset-btn:hover {
+  border-color: var(--tz-border-strong);
+  color: var(--tz-ink);
+}
+.module-nav-preset-btn.is-active {
+  border-color: var(--tz-vermillion-border);
+  background: var(--tz-vermillion-bg);
+  color: var(--tz-vermillion);
+  font-weight: 600;
 }
 .module-nav-group {
   display: grid;

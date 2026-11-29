@@ -4,6 +4,7 @@ import { ArrowDownIcon, ArrowsClockwiseIcon, ArrowUpIcon } from '@phosphor-icons
 import type { Question } from '@shared/contracts'
 import {
   XINGCE_MODULE_ORDER,
+  XINGCE_ORDER_PRESETS,
   normalizeXingceModule,
   suggestedModuleSeconds
 } from '@shared/study-constants'
@@ -138,14 +139,37 @@ export function QuestionNavigatorGrid({
   return (
     <div className="module-nav-groups">
       {onModuleOrderChange && (
-        <div className="module-nav-order-hint">
-          <span>按个人习惯调整模块顺序</span>
-          {onResetModuleOrder && (
-            <button type="button" className="module-nav-reset-btn" onClick={onResetModuleOrder}>
-              <ArrowsClockwiseIcon size={12} /> 默认序
-            </button>
-          )}
-        </div>
+        <>
+          <div className="module-nav-order-hint">
+            <span>按个人习惯调整模块顺序</span>
+            {onResetModuleOrder && (
+              <button type="button" className="module-nav-reset-btn" onClick={onResetModuleOrder}>
+                <ArrowsClockwiseIcon size={12} /> 默认序
+              </button>
+            )}
+          </div>
+          <div className="module-nav-preset-row" role="group" aria-label="推荐作答顺序预设">
+            {XINGCE_ORDER_PRESETS.map((preset) => {
+              const currentTop = (
+                moduleOrder && moduleOrder.length > 0 ? moduleOrder : XINGCE_MODULE_ORDER
+              ).slice(0, preset.order.length)
+              const active =
+                currentTop.length === preset.order.length &&
+                preset.order.every((name, idx) => currentTop[idx] === name)
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  title={preset.description}
+                  className={`module-nav-preset-btn${active ? ' is-active' : ''}`}
+                  onClick={() => onModuleOrderChange([...preset.order])}
+                >
+                  {preset.label}
+                </button>
+              )
+            })}
+          </div>
+        </>
       )}
       {groupedSections.map((section, sectionIdx) => {
         let answeredInSection = 0

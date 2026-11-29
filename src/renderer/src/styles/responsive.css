@@ -171,7 +171,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .material-split-layout,
-  .formula-cheat-card,
+  .formula-cheat-body,
   .ai-chat-layout {
     grid-template-columns: 1fr;
     height: auto;

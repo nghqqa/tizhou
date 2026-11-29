@@ -12,6 +12,7 @@ import {
   isAnswerCorrect,
   normalizeXingceModule
 } from '../../shared/study-constants'
+import { lookupMethodGuide } from '../../shared/study-methods'
 import type { AgentToolDefinition } from './ai'
 import type { DatabaseService } from './database'
 import type { StudyService } from './study'
@@ -152,6 +153,24 @@ export const AGENT_TOOLS: AgentToolMeta[] = [
         type: 'object',
         properties: {
           onlyEnabled: { type: 'boolean', description: '是否仅返回当前启用的记忆，默认 false' }
+        }
+      }
+    }
+  },
+  {
+    label: '查阅考公解题方法与策略库',
+    mode: 'read',
+    definition: {
+      name: 'lookup_method_guide',
+      description:
+        '按模块或主题按需查阅通用考公解题方法、速算规则、易错陷阱与考场做题策略（不传参数返回目录，传入模块名如 资料分析/数量关系/判断推理/言语理解/常识判断/申论/考场策略 返回详情）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          topic: {
+            type: 'string',
+            description: '可选主题或模块名；留空返回全部可查专题目录'
+          }
         }
       }
     }
@@ -569,6 +588,20 @@ export function executeAgentTool(
           ok: true,
           outputJson: JSON.stringify({ count: memories.length, memories }),
           summary: `共 ${memories.length} 条学习记忆`
+        }
+      }
+
+      case 'lookup_method_guide': {
+        const topicArg = typeof args.topic === 'string' ? args.topic.trim() : ''
+        const guideResult = lookupMethodGuide(topicArg || undefined)
+        const summary =
+          guideResult.mode === 'detail'
+            ? `已载入专题「${guideResult.guide.title}」`
+            : `返回 ${guideResult.guides.length} 个备考方法专题目录`
+        return {
+          ok: true,
+          outputJson: JSON.stringify(guideResult),
+          summary
         }
       }
 

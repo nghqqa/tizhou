@@ -1382,4 +1382,32 @@ describe('Agent regression fixes', () => {
       ai.askToolTurn([{ role: 'user', content: '继续' }], [], { requestId: 'req-http200-err' })
     ).rejects.toThrow(/upstream quota exceeded/)
   })
+
+  it('lookup_method_guide tool supports progressive disclosure index and topic detail lookup', () => {
+    const db = makeDb()
+    const study = new StudyService(db, {} as never)
+
+    const indexOutcome = executeAgentTool('lookup_method_guide', {}, { database: db, study })
+    expect(indexOutcome.ok).toBe(true)
+    const indexPayload = JSON.parse(indexOutcome.outputJson) as {
+      mode: string
+      guides: Array<{ topic: string; title: string }>
+    }
+    expect(indexPayload.mode).toBe('index')
+    expect(indexPayload.guides).toHaveLength(7)
+
+    const detailOutcome = executeAgentTool(
+      'lookup_method_guide',
+      { topic: '资料分析' },
+      { database: db, study }
+    )
+    expect(detailOutcome.ok).toBe(true)
+    const detailPayload = JSON.parse(detailOutcome.outputJson) as {
+      mode: string
+      guide: { topic: string; quickRules: string[] }
+    }
+    expect(detailPayload.mode).toBe('detail')
+    expect(detailPayload.guide.topic).toBe('data-analysis')
+    expect(detailPayload.guide.quickRules.some((line) => line.includes('截位直除'))).toBe(true)
+  })
 })

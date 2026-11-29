@@ -1,4 +1,4 @@
-export type SpeedCalcCategory = 'all' | 'fraction' | 'division' | 'growth' | 'square'
+export type SpeedCalcCategory = 'all' | 'fraction' | 'division' | 'growth' | 'compare' | 'square'
 
 export interface SpeedCalcQuestion {
   id: string
@@ -112,22 +112,42 @@ function makeFractionQuestion(index: number): SpeedCalcQuestion {
 }
 
 function makeDivisionQuestion(index: number): SpeedCalcQuestion {
-  // 截位直除：保留三位有效数字估算量级与首两位差距，锻炼快速估商
-  const baseDivisors = [114, 123, 136, 148, 162, 175, 189, 214, 243, 278, 316, 425]
-  const divisor = pickRandom(baseDivisors) + Math.floor(Math.random() * 5)
-  const trueRatio = 12 + Math.floor(Math.random() * 72)
-  const dividend = Math.round(divisor * trueRatio * (0.94 + Math.random() * 0.12))
+  // 交替训练「选项首位不同（远距截 2 位）」与「首位同次位不同（近距截 3 位）」
+  const tightOptions = index % 2 === 0
+  const baseDivisors = [1486, 1764, 2147, 2438, 2783, 3168, 3642, 4259, 4863, 5347]
+  const divisor = pickRandom(baseDivisors) + Math.floor(Math.random() * 7)
+  const trueRatio = tightOptions
+    ? 22 + Math.floor(Math.random() * 58)
+    : 26 + Math.floor(Math.random() * 48)
+  const dividend = Math.round(divisor * trueRatio * (0.95 + Math.random() * 0.1))
   const exact = dividend / divisor
   const rounded = Math.round(exact * 10) / 10
-  const span = Math.max(1.5, Math.round(rounded * 0.08 * 10) / 10)
-  const distractors = [
-    (Math.round((rounded - span) * 10) / 10).toFixed(1),
-    (Math.round((rounded + span) * 10) / 10).toFixed(1),
-    (Math.round((rounded + span * 2) * 10) / 10).toFixed(1)
-  ]
   const correctText = rounded.toFixed(1)
+
+  let distractors: string[]
+  let explanation: string
+  if (tightOptions) {
+    const leadStep = Math.max(0.8, Math.round(rounded * 0.032 * 10) / 10)
+    const rawPool = [
+      rounded - leadStep,
+      rounded + leadStep,
+      rounded + leadStep * 2,
+      rounded + leadStep * 3
+    ].filter((val) => val > 1 && val.toFixed(1) !== correctText)
+    distractors = rawPool.slice(0, 3).map((val) => val.toFixed(1))
+    const trunc3 = Math.round(divisor / 10) * 10
+    explanation = `观察选项首位接近、次位不同（选项差距较小），分母截 3 位按 \`${trunc3}\` 估算更稳妥：\`${dividend} ÷ ${divisor} ≈ ${exact.toFixed(2)}\`，最接近 **${correctText}**。`
+  } else {
+    const step = Math.max(10, Math.round(rounded * 0.28))
+    const rawPool = [rounded - step, rounded + step, rounded + step * 2, rounded + step * 3].filter(
+      (val) => val > 1 && val.toFixed(1) !== correctText
+    )
+    distractors = rawPool.slice(0, 3).map((val) => val.toFixed(1))
+    const trunc2 = Math.round(divisor / 100) * 100
+    explanation = `观察选项首位不同（差距较大），分母四舍五入截 2 位按 \`${trunc2}\` 估商即可：\`${dividend} ÷ ${divisor} ≈ ${exact.toFixed(1)}\`，最接近 **${correctText}**。`
+  }
+
   const { options, answerKey } = buildOptions(correctText, distractors)
-  const truncDivisor = Math.round(divisor / 10) * 10
   return {
     id: `sc-div-${index}-${Date.now()}`,
     category: 'division',
@@ -135,33 +155,86 @@ function makeDivisionQuestion(index: number): SpeedCalcQuestion {
     prompt: `直除速算：**${dividend} ÷ ${divisor}** 最接近以下哪一项？`,
     options,
     answerKey,
-    explanation: `分母截两位视作 \`${Math.round(divisor / 10)}\`（即按 \`${truncDivisor}\` 估算），\`${dividend} ÷ ${divisor} ≈ ${exact.toFixed(2)}\`，最接近 **${correctText}**。`
+    explanation
   }
 }
 
 function makeGrowthQuestion(index: number): SpeedCalcQuestion {
-  // 增长量秒杀：现期 / (1 + 1/n) * (1/n) = 现期 / (n + 1)
+  // 交替覆盖同比增长「现期 ÷ (n + 1)」与同比下降减少量「现期 ÷ (n - 1)」
+  const isDecrease = index % 2 === 0
   const subPairs = BAIDUAN_PAIRS.filter(([n]) => n >= 4 && n <= 16)
   const [n, pct] = pickRandom(subPairs)
+
+  if (isDecrease) {
+    const current = (n - 1) * (20 + Math.floor(Math.random() * 60))
+    const exact = current / (n - 1)
+    const correctText = `${Math.round(exact)}`
+    const { options, answerKey } = buildOptions(correctText, [
+      `${Math.max(1, Math.round(current / (n + 1)))}`,
+      `${Math.max(1, Math.round(current / n))}`,
+      `${Math.max(1, Math.round(exact * 1.18))}`
+    ])
+    return {
+      id: `sc-grow-${index}-${Date.now()}`,
+      category: 'growth',
+      categoryLabel: '增长量',
+      prompt: `现期值为 **${current}**，同比下降 **${pct}**（即增长率约为 **-${pct}**），则同比减少量约为多少？`,
+      options,
+      answerKey,
+      explanation: `\`-${pct} ≈ -1/${n}\`（原 ${n} 份、现 ${n - 1} 份），减少量 = \`现期 ÷ (n - 1) = ${current} ÷ (${n} - 1) = ${exact.toFixed(1)}\` ≈ **${correctText}**。`
+    }
+  }
+
   const current = (n + 1) * (18 + Math.floor(Math.random() * 65))
   const exact = current / (n + 1)
-  const wrongWithN = Math.round(current / n)
-  const wrongWithNPlus2 = Math.round(current / (n + 2))
-  const wrongMinus = Math.max(10, Math.round(exact * 0.84))
   const correctText = `${Math.round(exact)}`
   const { options, answerKey } = buildOptions(correctText, [
-    `${wrongWithN}`,
-    `${wrongWithNPlus2}`,
-    `${wrongMinus}`
+    `${Math.max(1, Math.round(current / n))}`,
+    `${Math.max(1, Math.round(current / (n + 2)))}`,
+    `${Math.max(1, Math.round(exact * 0.84))}`
   ])
   return {
     id: `sc-grow-${index}-${Date.now()}`,
     category: 'growth',
-    categoryLabel: '增长量秒杀',
-    prompt: `现期值为 **${current}**，同比增长率为 **${pct}**，则增长量约为多少？`,
+    categoryLabel: '增长量',
+    prompt: `现期值为 **${current}**，同比增长率为 **${pct}**，则同比增长量约为多少？`,
     options,
     answerKey,
-    explanation: `\`${pct} ≈ 1/${n}\`，根据增长量特征公式「现期 ÷ (n + 1)」，得 \`${current} ÷ (${n} + 1) = ${exact.toFixed(1)}\` ≈ **${correctText}**。`
+    explanation: `\`${pct} ≈ 1/${n}\`（原 ${n} 份、现 ${n + 1} 份），增长量 = \`现期 ÷ (n + 1) = ${current} ÷ (${n} + 1) = ${exact.toFixed(1)}\` ≈ **${correctText}**。`
+  }
+}
+
+function makeCompareQuestion(index: number): SpeedCalcQuestion {
+  // 分数大小比较：保证四项分母与文本完全唯一，且任意相邻比值间隔 >= 4%，杜绝接近误判
+  const findMax = index % 2 === 1
+  const baseRatio = 0.34 + Math.random() * 0.42
+  const mults = shuffleArray([0.9, 0.96, 1.02, 1.085])
+  const dens = shuffleArray([
+    340 + Math.floor(Math.random() * 70),
+    470 + Math.floor(Math.random() * 85),
+    620 + Math.floor(Math.random() * 105),
+    790 + Math.floor(Math.random() * 135)
+  ])
+  const items = dens.map((den, i) => {
+    const num = Math.round(den * baseRatio * mults[i]!)
+    return {
+      text: `${num}/${den}`,
+      val: num / den
+    }
+  })
+  const sorted = [...items].sort((a, b) => a.val - b.val)
+  const target = findMax ? sorted[sorted.length - 1]! : sorted[0]!
+  const distractors = items.filter((item) => item.text !== target.text).map((item) => item.text)
+  const { options, answerKey } = buildOptions(target.text, distractors)
+  const summaryLines = sorted.map((item) => `\`${item.text} ≈ ${(item.val * 100).toFixed(1)}%\``)
+  return {
+    id: `sc-cmp-${index}-${Date.now()}`,
+    category: 'compare',
+    categoryLabel: '分数比较',
+    prompt: `分数比较：以下四个分数中数值**${findMax ? '最大' : '最小'}**的是哪一项？`,
+    options,
+    answerKey,
+    explanation: `量级相近时可先用首位直除或化为百分数估算（按从小到大）：${summaryLines.join(' < ')}，故${findMax ? '最大' : '最小'}为 **${target.text}**。`
   }
 }
 
@@ -193,10 +266,11 @@ export function generateSpeedCalcDeck(
     fraction: makeFractionQuestion,
     division: makeDivisionQuestion,
     growth: makeGrowthQuestion,
+    compare: makeCompareQuestion,
     square: makeSquareQuestion
   }
   const pool: Array<Exclude<SpeedCalcCategory, 'all'>> =
-    category === 'all' ? ['fraction', 'growth', 'division', 'square'] : [category]
+    category === 'all' ? ['fraction', 'growth', 'division', 'compare', 'square'] : [category]
   const total = Math.max(1, Math.min(40, Math.round(count)))
   const items: SpeedCalcQuestion[] = []
   for (let i = 0; i < total; i += 1) {

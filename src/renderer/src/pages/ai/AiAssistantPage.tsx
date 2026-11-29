@@ -19,7 +19,7 @@ import type {
   LearnerMemory,
   Question
 } from '@shared/contracts'
-import { FEATURE_PROMPTS } from '@shared/prompts'
+import { composeChatPrompt } from '@shared/prompts'
 import { formatDate, invoke } from '../../api'
 import { cancelAgentRun, runAgentChat } from '../../services/agent-stream'
 import { streamAiAsk } from '../../services/ai-stream'
@@ -431,7 +431,16 @@ export function AiPage(): React.JSX.Element {
         setActiveConvId(saved.id)
         setConversations((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)])
       } else {
-        const systemMessages: AiMessage[] = [{ role: 'system', content: FEATURE_PROMPTS.chat }]
+        const systemMessages: AiMessage[] = [
+          {
+            role: 'system',
+            content: composeChatPrompt({
+              subject: contextQuestion?.subject,
+              category: contextQuestion?.category,
+              query: content
+            })
+          }
+        ]
         if (contextQuestion) {
           systemMessages.push({
             role: 'system',

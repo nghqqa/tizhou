@@ -170,9 +170,14 @@ describe('启动、导航与全局功能', () => {
         await page.getByText(/第 1 题/).waitFor({ timeout: 15_000 })
       }
 
-      // 速查卡开关：点击展示百化分与高频公式，再点收起
+      // 速查卡开关：点击展示行测全模块速查卡，切换资料分析与判断推理页签，再点收起
       await page.getByRole('button', { name: '速查卡' }).click()
+      const cheatTabs = page.getByRole('tablist', { name: '行测模块速查切换' })
+      await cheatTabs.waitFor({ timeout: 10_000 })
+      await cheatTabs.getByRole('tab', { name: '资料分析' }).click()
       await page.getByText('常用百化分速查').waitFor({ timeout: 10_000 })
+      await cheatTabs.getByRole('tab', { name: '判断推理' }).click()
+      await page.getByText(/图形推理排查顺序/).waitFor({ timeout: 10_000 })
       await page.getByRole('button', { name: '速查卡' }).click()
 
       // 提交第 1 题并保存笔记，验证错题复习 4 Tab 中「我的笔记」可见且带导出入口

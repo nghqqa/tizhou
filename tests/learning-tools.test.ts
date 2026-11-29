@@ -52,7 +52,14 @@ describe('diffTexts', () => {
 
 describe('generateSpeedCalcDeck', () => {
   it('generates well-formed 4-option questions across every speed calculation category', () => {
-    const categories: SpeedCalcCategory[] = ['all', 'fraction', 'division', 'growth', 'square']
+    const categories: SpeedCalcCategory[] = [
+      'all',
+      'fraction',
+      'division',
+      'growth',
+      'compare',
+      'square'
+    ]
     for (const cat of categories) {
       const deck = generateSpeedCalcDeck(cat, 8)
       expect(deck).toHaveLength(8)
@@ -68,6 +75,40 @@ describe('generateSpeedCalcDeck', () => {
         expect(uniqueTexts.size).toBe(4)
       }
     }
+  })
+
+  it('validates compare min/max uniqueness, positive/negative growth fraction rules, and division truncation hints', () => {
+    const parseFrac = (text: string): number => {
+      const [num, den] = text.split('/').map(Number)
+      return num! / den!
+    }
+    const compareDeck = generateSpeedCalcDeck('compare', 8)
+    for (const q of compareDeck) {
+      const vals = q.options.map((o) => parseFrac(o.text))
+      const answerOpt = q.options.find((o) => o.key === q.answerKey)!
+      const ansVal = parseFrac(answerOpt.text)
+      if (q.prompt.includes('最大')) {
+        expect(ansVal).toBe(Math.max(...vals))
+        expect(vals.filter((v) => v === ansVal)).toHaveLength(1)
+      } else {
+        expect(q.prompt).toContain('最小')
+        expect(ansVal).toBe(Math.min(...vals))
+        expect(vals.filter((v) => v === ansVal)).toHaveLength(1)
+      }
+    }
+
+    const growthDeck = generateSpeedCalcDeck('growth', 8)
+    expect(growthDeck.some((q) => q.prompt.includes('同比增长'))).toBe(true)
+    expect(growthDeck.some((q) => q.prompt.includes('同比下降'))).toBe(true)
+    for (const q of growthDeck) {
+      for (const o of q.options) {
+        expect(Number(o.text)).toBeGreaterThan(0)
+      }
+    }
+
+    const divDeck = generateSpeedCalcDeck('division', 8)
+    expect(divDeck.some((q) => q.explanation.includes('截 2 位'))).toBe(true)
+    expect(divDeck.some((q) => q.explanation.includes('截 3 位'))).toBe(true)
   })
 })
 

@@ -35,6 +35,7 @@ const MODE_LABELS: Array<{ key: SpeedCalcCategory; label: string }> = [
   { key: 'fraction', label: '百化分' },
   { key: 'division', label: '截位直除' },
   { key: 'growth', label: '增长量' },
+  { key: 'compare', label: '分数比较' },
   { key: 'square', label: '常用平方' }
 ]
 

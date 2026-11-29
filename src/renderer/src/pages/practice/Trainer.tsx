@@ -24,7 +24,7 @@ import type {
   QuestionFacets,
   Subject
 } from '@shared/contracts'
-import { FEATURE_PROMPTS, taskDataEnvelope } from '@shared/prompts'
+import { composeWrongQuestionPrompt, taskDataEnvelope } from '@shared/prompts'
 import { expandCategoryAliases, isAnswerCorrect } from '@shared/study-constants'
 import { invoke } from '../../api'
 import { HighlightableMaterial } from '../../components/HighlightableMaterial'
@@ -892,7 +892,10 @@ export function Trainer({
           messages: [
             {
               role: 'system',
-              content: FEATURE_PROMPTS.wrongQuestion
+              content: composeWrongQuestionPrompt({
+                subject: current.subject,
+                category: current.category
+              })
             },
             {
               role: 'user',
@@ -1192,7 +1195,7 @@ export function Trainer({
               size="small"
               appearance={showFormulaCard ? 'secondary' : 'subtle'}
               icon={<CalculatorIcon />}
-              title="展开/收起行测速算与百化分速查卡"
+              title="展开/收起行测全模块公式与规律速查卡"
               onClick={() => setShowFormulaCard((value) => !value)}
             >
               速查卡
@@ -1241,7 +1244,7 @@ export function Trainer({
             />
           </div>
         </div>
-        {showFormulaCard && <FormulaCheatCard />}
+        {showFormulaCard && <FormulaCheatCard category={current.category} />}
         <div
           ref={reading.surfaceRef}
           className={`question-reading-surface${useSplit ? ' material-split-layout' : ''}`}

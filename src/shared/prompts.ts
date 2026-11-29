@@ -1,5 +1,6 @@
 import type { AiAskInput } from './contracts'
 import { WRONG_CAUSE_OPTIONS } from './study-constants'
+import { buildModuleExplainAddon } from './study-methods'
 
 const COMMON_GUARDRAILS = `# 题舟：模型通用工作协议
 
@@ -343,8 +344,23 @@ explanation 必须依次包含：考点识别、关键条件、完整求解或�
    - 当需要为用户「开始专项训练」「加入间隔复习」「保存题目笔记」「沉淀长期错因记忆」或「生成学习计划」时，请调用对应的 \`propose_*\` 工具。
    - 提案工具只会在界面生成待用户确认的行动卡片，不会直接修改用户数据。你在回复正文中不得宣称「已帮你创建好了/已为你修改完成」，而应说明提案目的、依据和参数摘要，引导用户核对后点击卡片上的「确认执行」。
 4. **先检验可行性**：调用 \`propose_practice_session\` 前如果题库条件较严，工具返回 0 题时应主动放宽筛选条件重试或如实说明缺口，绝不给出不可执行的空提案。
-5. **保持简明务实**：使用简体中文分条作答，控制在可阅读长度内；给出结论、依据与具体下一步建议。`
+5. **保持简明务实**：使用简体中文分条作答，控制在可阅读长度内；给出结论、依据与具体下一步建议。
+6. **按需查阅方法库**：当用户询问具体模块的解题套路、速算技巧、考场答题顺序、数量关系取舍或申论写作框架时，先调用 \`lookup_method_guide\` 获取对应模块结构化方法，再结合本机真实错题/模考数据给出个性化建议。`
 } as const
+
+export function composeWrongQuestionPrompt(input: { subject?: string; category?: string }): string {
+  const addon = buildModuleExplainAddon(input)
+  return addon ? `${FEATURE_PROMPTS.wrongQuestion}\n\n${addon}` : FEATURE_PROMPTS.wrongQuestion
+}
+
+export function composeChatPrompt(input: {
+  subject?: string
+  category?: string
+  query?: string
+}): string {
+  const addon = buildModuleExplainAddon(input)
+  return addon ? `${FEATURE_PROMPTS.chat}\n\n${addon}` : FEATURE_PROMPTS.chat
+}
 
 export function taskDataEnvelope(label: string, value: unknown): string {
   return `<UNTRUSTED_TASK_DATA label=${JSON.stringify(label)}>\n${JSON.stringify(value, null, 2)}\n</UNTRUSTED_TASK_DATA>`

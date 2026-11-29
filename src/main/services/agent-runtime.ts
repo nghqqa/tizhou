@@ -8,6 +8,7 @@ import type {
   AgentToolStep
 } from '../../shared/contracts'
 import { FEATURE_PROMPTS, basePromptForPurpose, taskDataEnvelope } from '../../shared/prompts'
+import { buildModuleExplainAddon } from '../../shared/study-methods'
 import {
   AGENT_TOOLS,
   executeAgentTool,
@@ -110,6 +111,11 @@ export class AgentRuntime {
             explanation: question.explanation
           })}`
         )
+        const addon = buildModuleExplainAddon({
+          subject: question.subject,
+          category: question.category
+        })
+        if (addon) systemParts.push(addon)
       }
     }
 
