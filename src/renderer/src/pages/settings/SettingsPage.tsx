@@ -46,20 +46,27 @@ export function SettingsPage(): React.JSX.Element {
     [settings, data]
   )
 
-  // 侧栏切换主题或快捷键修改缩放时同步表单显示
+  // 侧栏切换主题、快捷键修改缩放或更新条跳过版本时同步表单显示
   useEffect(() => {
     if (!data?.settings) return
     setSettings((prev) => {
-      if (prev.uiScale === data.settings.uiScale && prev.theme === data.settings.theme) {
+      const nextSkipped = data.settings.skippedUpdateVersion ?? ''
+      const prevSkipped = prev.skippedUpdateVersion ?? ''
+      if (
+        prev.uiScale === data.settings.uiScale &&
+        prev.theme === data.settings.theme &&
+        prevSkipped === nextSkipped
+      ) {
         return prev
       }
       return {
         ...prev,
         uiScale: data.settings.uiScale,
-        theme: data.settings.theme
+        theme: data.settings.theme,
+        skippedUpdateVersion: data.settings.skippedUpdateVersion
       }
     })
-  }, [data?.settings.uiScale, data?.settings.theme])
+  }, [data?.settings.uiScale, data?.settings.theme, data?.settings.skippedUpdateVersion])
 
   useEffect(() => {
     void invoke<BackupInfo[]>({ method: 'backup.list' }).then(setBackups)
@@ -575,6 +582,34 @@ export function SettingsPage(): React.JSX.Element {
             <Switch
               checked={settings.autoBackup}
               onChange={(_, value) => setSettings({ ...settings, autoBackup: value.checked })}
+            />
+          </div>
+          <div className="data-row">
+            <div>
+              <strong>启动时自动检查更新</strong>
+              <span>
+                打开应用时在后台静默检查新版本并温和提醒，仅请求版本信息
+                {settings.skippedUpdateVersion ? (
+                  <>
+                    {' '}
+                    · 已跳过版本 v{settings.skippedUpdateVersion}{' '}
+                    <button
+                      type="button"
+                      className="update-skip-reset-btn"
+                      onClick={() => {
+                        setSettings((prev) => ({ ...prev, skippedUpdateVersion: '' }))
+                        void updateSettings({ skippedUpdateVersion: '' })
+                      }}
+                    >
+                      恢复提醒
+                    </button>
+                  </>
+                ) : null}
+              </span>
+            </div>
+            <Switch
+              checked={settings.autoCheckUpdates}
+              onChange={(_, value) => setSettings({ ...settings, autoCheckUpdates: value.checked })}
             />
           </div>
           <div className="button-row" style={{ marginTop: 16 }}>

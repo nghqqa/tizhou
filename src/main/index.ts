@@ -37,7 +37,12 @@ const isTestRuntime = testRuntime.isTestRuntime
 const updater = new UpdateManager({
   isE2EMode,
   e2eScenario: process.env.WORKBENCH_E2E_UPDATE_SCENARIO ?? 'none',
-  getCurrentVersion: () => app.getVersion()
+  getCurrentVersion: () => app.getVersion(),
+  onStatusChange: (status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('workbench:update-status', status)
+    }
+  }
 })
 
 if (testRuntime.dataDirOverride) {
@@ -285,6 +290,7 @@ async function initialize(): Promise<void> {
   // 烟雾测试会立即退出，不必挂磁盘监听
   if (!isSmokeTest) vaults.startWatching()
   app.once('before-quit', () => {
+    updater.dispose()
     vaults.stopWatching()
     knowledgeBuilder?.dispose()
   })
@@ -342,6 +348,9 @@ if (isSmokeTest) {
     await initialize()
     createWindow()
     updater.setup()
+    if ((app.isPackaged || isE2EMode) && database?.getAppSettings().autoCheckUpdates) {
+      updater.scheduleAutoCheck(isE2EMode ? 300 : 3000)
+    }
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
     })

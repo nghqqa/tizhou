@@ -925,6 +925,8 @@ export interface AppSettings {
   reduceMotion: boolean
   autoBackup: boolean
   backupRetention: number
+  autoCheckUpdates: boolean
+  skippedUpdateVersion?: string
   examGoalName?: string
   examGoalDate?: string
   defaultRegion?: string
@@ -1304,4 +1306,5 @@ export interface WorkbenchAPI {
   onAiStream?: (listener: (event: AiStreamEvent) => void) => () => void
   onAgentEvent?: (listener: (event: AgentStreamEvent) => void) => () => void
   onFullscreenChanged?: (listener: (fullscreen: boolean) => void) => () => void
+  onUpdateStatus?: (listener: (status: AppUpdateStatus) => void) => () => void
 }

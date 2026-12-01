@@ -415,6 +415,74 @@
   margin-top: 12px;
 }
 
+/* ── 启动自动更新非阻塞提醒条 ── */
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--tz-vermillion-border);
+  border-radius: var(--tz-radius-md);
+  background: var(--tz-vermillion-bg);
+  color: var(--tz-ink);
+}
+.update-banner.is-downloaded {
+  border-color: color-mix(in srgb, var(--tz-pine) 35%, transparent);
+  background: var(--tz-pine-bg);
+}
+.update-banner-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.update-banner-icon {
+  flex: none;
+  color: var(--tz-vermillion);
+}
+.update-banner.is-downloaded .update-banner-icon {
+  color: var(--tz-pine);
+}
+.update-banner-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.update-banner-copy strong {
+  font-size: var(--tz-text-sm);
+  font-weight: 600;
+  color: var(--tz-ink);
+}
+.update-banner-copy span {
+  font-size: var(--tz-text-xs);
+  color: var(--tz-ink-3);
+}
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.update-skip-reset-btn {
+  display: inline;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--tz-vermillion);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.update-skip-reset-btn:hover {
+  color: var(--tz-vermillion-deep);
+}
+
 .search-clear-btn {
   display: inline-flex;
   align-items: center;

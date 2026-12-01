@@ -55,11 +55,18 @@ export interface UpdateManagerOptions {
   isE2EMode: boolean
   e2eScenario: string
   getCurrentVersion: () => string
+  onStatusChange?: (status: AppUpdateStatus) => void
+  autoUpdater?: Partial<AutoUpdaterInstance>
+  resolveFeed?: typeof resolveUpdateFeed
+  loadReleaseNotes?: typeof fetchReleaseNotes
 }
 
 /** 自动更新器封装：E2E 模式使用可控 mock，正式包使用 electron-updater 并自动探测国内镜像/GitHub。 */
 export class UpdateManager {
   private readonly autoUpdater: AutoUpdaterInstance
+  private activeCheckPromise: Promise<AppUpdateStatus> | null = null
+  private autoCheckTimer: ReturnType<typeof setTimeout> | null = null
+  private hasChecked = false
   private updateStatus: Omit<AppUpdateStatus, 'currentVersion'> = {
     checking: false,
     available: false,
@@ -68,11 +75,19 @@ export class UpdateManager {
   }
 
   constructor(private readonly options: UpdateManagerOptions) {
-    const electronUpdater = nodeRequire('electron-updater') as typeof import('electron-updater')
-    // mock 更新器只在 isE2EMode 下启用；正式包始终使用真实 electron-updater
-    this.autoUpdater = options.isE2EMode
-      ? (createE2EMockUpdater(options.e2eScenario) as unknown as AutoUpdaterInstance)
-      : electronUpdater.autoUpdater
+    if (options.autoUpdater) {
+      this.autoUpdater = options.autoUpdater as AutoUpdaterInstance
+    } else if (options.isE2EMode) {
+      // mock 更新器只在 isE2EMode 下启用；正式包始终使用真实 electron-updater
+      this.autoUpdater = createE2EMockUpdater(options.e2eScenario) as unknown as AutoUpdaterInstance
+    } else {
+      const electronUpdater = nodeRequire('electron-updater') as typeof import('electron-updater')
+      this.autoUpdater = electronUpdater.autoUpdater
+    }
+  }
+
+  private emitStatus(): void {
+    this.options.onStatusChange?.(this.getStatus())
   }
 
   setup(): void {
@@ -110,6 +125,7 @@ export class UpdateManager {
         downloading: true,
         progress: Math.round(progress.percent)
       }
+      this.emitStatus()
     })
     this.autoUpdater.on('update-downloaded', () => {
       this.updateStatus = {
@@ -118,8 +134,10 @@ export class UpdateManager {
         downloaded: true,
         progress: 100
       }
+      this.emitStatus()
     })
     this.autoUpdater.on('error', (error) => {
+      const wasDownloading = this.updateStatus.downloading
       this.updateStatus = {
         ...this.updateStatus,
         checking: false,
@@ -127,6 +145,7 @@ export class UpdateManager {
         downloaded: false,
         error: error.message
       }
+      if (wasDownloading) this.emitStatus()
     })
   }
 
@@ -134,10 +153,55 @@ export class UpdateManager {
     return { ...this.updateStatus, currentVersion: this.options.getCurrentVersion() }
   }
 
+  scheduleAutoCheck(delayMs: number): void {
+    this.cancelScheduledCheck()
+    if (
+      this.hasChecked ||
+      this.activeCheckPromise ||
+      this.updateStatus.checking ||
+      this.updateStatus.downloading ||
+      this.updateStatus.downloaded
+    ) {
+      return
+    }
+    this.autoCheckTimer = setTimeout(
+      () => {
+        this.autoCheckTimer = null
+        void this.check()
+      },
+      Math.max(0, delayMs)
+    )
+    this.autoCheckTimer.unref?.()
+  }
+
+  cancelScheduledCheck(): void {
+    if (!this.autoCheckTimer) return
+    clearTimeout(this.autoCheckTimer)
+    this.autoCheckTimer = null
+  }
+
+  dispose(): void {
+    this.cancelScheduledCheck()
+  }
+
   async check(): Promise<AppUpdateStatus> {
+    this.cancelScheduledCheck()
+    // 正在下载或已就绪的安装包状态不再被检查覆盖
+    if (this.updateStatus.downloading || this.updateStatus.downloaded) {
+      return this.getStatus()
+    }
+    // 并发检查共用同一 Promise，避免后台静默检查与手动点击竞态返回 checking=true
+    if (this.activeCheckPromise) {
+      return this.activeCheckPromise
+    }
+    this.activeCheckPromise = this.runCheck().finally(() => {
+      this.activeCheckPromise = null
+    })
+    return this.activeCheckPromise
+  }
+
+  private async runCheck(): Promise<AppUpdateStatus> {
     try {
-      // 防重入：在异步网络探测前立即加锁（渲染层与主进程双保险）
-      if (this.updateStatus.checking) return this.getStatus()
       this.updateStatus = {
         ...this.updateStatus,
         checking: true,
@@ -146,7 +210,9 @@ export class UpdateManager {
       }
       // 网络自动探测：cnb 可达且版本不落后 → 从国内镜像检查；否则回退 GitHub
       // （E2E 模式下跳过真实探测：检查结果由 mock updater 决定）
-      const feed = await resolveUpdateFeed(fetch, { probeDisabled: this.options.isE2EMode })
+      const resolveFeed = this.options.resolveFeed ?? resolveUpdateFeed
+      const loadReleaseNotes = this.options.loadReleaseNotes ?? fetchReleaseNotes
+      const feed = await resolveFeed(fetch, { probeDisabled: this.options.isE2EMode })
       if (!this.options.isE2EMode && typeof this.autoUpdater.setFeedURL === 'function') {
         if (feed.provider === 'generic' && feed.url) {
           this.autoUpdater.setFeedURL({ provider: 'generic', url: feed.url })
@@ -164,18 +230,22 @@ export class UpdateManager {
       }
       await this.autoUpdater.checkForUpdates()
       if (this.updateStatus.available && this.updateStatus.version) {
-        const notes = await fetchReleaseNotes(this.updateStatus.version, feed.source, fetch, {
+        const notes = await loadReleaseNotes(this.updateStatus.version, feed.source, fetch, {
           probeDisabled: this.options.isE2EMode
         })
         if (notes) this.updateStatus = { ...this.updateStatus, releaseNotes: notes }
       }
+      // 未打包开发态下 electron-updater 直接返回 null 且不派发事件，这里兜底复位 checking
+      this.updateStatus = { ...this.updateStatus, checking: false }
+      this.hasChecked = true
+      this.emitStatus()
       return this.getStatus()
     } catch (error) {
-      this.updateStatus = { ...this.updateStatus, checking: false }
-      return {
-        ...this.getStatus(),
-        error: error instanceof Error ? error.message : '检查更新失败'
-      }
+      const message = error instanceof Error ? error.message : '检查更新失败'
+      this.updateStatus = { ...this.updateStatus, checking: false, error: message }
+      this.hasChecked = true
+      this.emitStatus()
+      return this.getStatus()
     }
   }
 
@@ -188,15 +258,15 @@ export class UpdateManager {
         this.updateStatus.downloaded
       )
         return this.getStatus()
-      this.updateStatus = { ...this.updateStatus, downloading: true }
+      this.updateStatus = { ...this.updateStatus, downloading: true, error: undefined }
       await this.autoUpdater.downloadUpdate()
       return this.getStatus()
     } catch (error) {
-      this.updateStatus = { ...this.updateStatus, downloading: false }
-      return {
-        ...this.getStatus(),
-        error: error instanceof Error ? error.message : '下载更新失败'
-      }
+      const hadDownloading = this.updateStatus.downloading
+      const message = error instanceof Error ? error.message : '下载更新失败'
+      this.updateStatus = { ...this.updateStatus, downloading: false, error: message }
+      if (hadDownloading) this.emitStatus()
+      return this.getStatus()
     }
   }
 

@@ -548,6 +548,26 @@ describe('DatabaseService local-date statistics and exam edge cases', () => {
     expect(database.listQuestionsForPool({ limit: 3 })).toHaveLength(3)
   })
 
+  it('autoCheckUpdates 默认开启并支持开关持久化，skippedUpdateVersion 规范化存储', () => {
+    const defaults = database.getAppSettings()
+    expect(defaults.autoCheckUpdates).toBe(true)
+    expect(defaults.skippedUpdateVersion).toBe('')
+
+    expect(database.saveAppSettings({ autoCheckUpdates: false }).autoCheckUpdates).toBe(false)
+    expect(database.getAppSettings().autoCheckUpdates).toBe(false)
+
+    // 非布尔脏值回退默认值
+    expect(
+      database.saveAppSettings({ autoCheckUpdates: 'bad' as unknown as boolean }).autoCheckUpdates
+    ).toBe(true)
+
+    expect(
+      database.saveAppSettings({ skippedUpdateVersion: ' v1.0.59 ' }).skippedUpdateVersion
+    ).toBe('1.0.59')
+    expect(database.getAppSettings().skippedUpdateVersion).toBe('1.0.59')
+    expect(database.saveAppSettings({ skippedUpdateVersion: '' }).skippedUpdateVersion).toBe('')
+  })
+
   it('onlyUnattempted 过滤掉已有作答记录的题目', () => {
     const first = database.listQuestions()[0]!
     expect(database.listQuestions({ onlyUnattempted: true })).toHaveLength(8)

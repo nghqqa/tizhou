@@ -76,6 +76,14 @@ export function saveAppSettings(db: DatabaseSync, patch: Partial<AppSettings>): 
   settings.examGoalDate = isValidCalendarDate(rawGoalDate) ? rawGoalDate : ''
   settings.defaultRegion =
     typeof settings.defaultRegion === 'string' ? settings.defaultRegion.trim().slice(0, 40) : ''
+  settings.autoCheckUpdates =
+    typeof settings.autoCheckUpdates === 'boolean'
+      ? settings.autoCheckUpdates
+      : DEFAULT_SETTINGS.autoCheckUpdates
+  settings.skippedUpdateVersion =
+    typeof settings.skippedUpdateVersion === 'string'
+      ? settings.skippedUpdateVersion.trim().replace(/^v/i, '').slice(0, 32)
+      : ''
   setSetting(db, 'app_settings', settings)
   return settings
 }

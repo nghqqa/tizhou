@@ -42,6 +42,7 @@ import { darkTheme, lightTheme } from './theme'
 import { useAppStore } from './store'
 import { invoke } from './api'
 import { hasOpenModal, isEditableTarget, isMacPlatform } from './services/shortcuts'
+import { getUpdateReminderState, normalizeVersionTag } from './services/update-reminder'
 import { LoadingState } from './components/ui'
 import { CommandPalette } from './components/CommandPalette'
 import { MarkdownContent } from './components/MarkdownContent'
@@ -180,6 +181,8 @@ function AppShell(): React.JSX.Element {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false)
   const [warmupOpen, setWarmupOpen] = useState(false)
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null)
+  const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string | null>(null)
   const [updateDialog, setUpdateDialog] = useState<AppUpdateStatus & { open: boolean }>({
     open: false,
     checking: false,
@@ -251,12 +254,79 @@ function AppShell(): React.JSX.Element {
 
   const updateBusyRef = useRef(false)
 
+  useEffect(() => {
+    let cancelled = false
+    void invoke<AppUpdateStatus>({ method: 'app.update.status' })
+      .then((status) => {
+        if (!cancelled) setUpdateStatus(status)
+      })
+      .catch(() => {})
+    const unsubscribe = window.workbench?.onUpdateStatus?.((status) => {
+      if (cancelled) return
+      setUpdateStatus(status)
+      setUpdateDialog((prev) =>
+        prev.open
+          ? {
+              ...prev,
+              checking: status.checking,
+              available: status.available,
+              downloading: status.downloading,
+              downloaded: status.downloaded,
+              progress: status.progress,
+              version: status.version ?? prev.version,
+              currentVersion: status.currentVersion || prev.currentVersion,
+              releaseNotes: status.releaseNotes ?? prev.releaseNotes,
+              source: status.source ?? prev.source,
+              error: status.error
+            }
+          : prev
+      )
+    })
+    return () => {
+      cancelled = true
+      unsubscribe?.()
+    }
+  }, [])
+
+  const updateReminder = useMemo(
+    () =>
+      getUpdateReminderState(updateStatus, data?.settings, {
+        dialogOpen: updateDialog.open,
+        pathname: location.pathname,
+        dismissedKey: dismissedUpdateKey
+      }),
+    [updateStatus, data?.settings, updateDialog.open, location.pathname, dismissedUpdateKey]
+  )
+
+  const openBackgroundUpdateDialog = (): void => {
+    if (!updateStatus) {
+      void checkForUpdates()
+      return
+    }
+    setUpdateDialog({
+      open: true,
+      ...updateStatus
+    })
+  }
+
+  const skipUpdateVersion = (version: string): void => {
+    const normalized = normalizeVersionTag(version)
+    if (!normalized) return
+    void updateSettings({ skippedUpdateVersion: normalized })
+    setUpdateDialog((prev) => (prev.open ? { ...prev, open: false } : prev))
+  }
+
   const checkForUpdates = async (): Promise<void> => {
+    if (updateStatus?.downloading || updateStatus?.downloaded) {
+      openBackgroundUpdateDialog()
+      return
+    }
     if (updateBusyRef.current) return
     updateBusyRef.current = true
     setUpdateDialog((prev) => ({ ...prev, open: true, checking: true, error: undefined }))
     try {
       const result = await invoke({ method: 'app.update.check' })
+      setUpdateStatus(result)
       setUpdateDialog({
         open: true,
         checking: false,
@@ -287,6 +357,7 @@ function AppShell(): React.JSX.Element {
     const poll = window.setInterval(() => {
       void invoke({ method: 'app.update.status' })
         .then((status) => {
+          setUpdateStatus(status)
           setUpdateDialog((prev) => ({
             ...prev,
             downloading: status.downloading,
@@ -299,6 +370,7 @@ function AppShell(): React.JSX.Element {
     }, 350)
     try {
       const dlResult = await invoke({ method: 'app.update.download' })
+      setUpdateStatus(dlResult)
       setUpdateDialog((prev) => ({
         ...prev,
         downloading: dlResult.downloading,
@@ -412,14 +484,27 @@ function AppShell(): React.JSX.Element {
             <span className="sidebar-footer-label">{isDark ? '浅色模式' : '深色模式'}</span>
           </Button>
           <Button
+            className="sidebar-update-btn"
             appearance="subtle"
             size="small"
             icon={<ArrowClockwiseIcon size={15} />}
             aria-label="检查更新"
-            title="检查更新"
+            title={
+              updateReminder.mode === 'downloaded'
+                ? `新版本 v${updateReminder.version} 已下载就绪，点击安装`
+                : updateReminder.mode === 'available'
+                  ? `发现新版本 v${updateReminder.version}，点击查看`
+                  : '检查更新'
+            }
             onClick={() => void checkForUpdates()}
           >
             <span className="sidebar-footer-label">检查更新</span>
+            {updateReminder.showSidebarDot && (
+              <span
+                className={`sidebar-update-dot${updateReminder.mode === 'downloaded' ? ' is-downloaded' : ''}`}
+                aria-hidden
+              />
+            )}
           </Button>
           <Button
             appearance="subtle"
@@ -482,6 +567,72 @@ function AppShell(): React.JSX.Element {
                 <Button onClick={clearError}>关闭</Button>
               </MessageBarActions>
             </MessageBar>
+          </div>
+        )}
+        {updateReminder.showBanner && updateStatus && (
+          <div
+            className={`update-banner${updateReminder.mode === 'downloaded' ? ' is-downloaded' : ''}`}
+            role="status"
+            aria-live="polite"
+          >
+            <div className="update-banner-main">
+              <SparkleIcon size={16} aria-hidden className="update-banner-icon" />
+              <div className="update-banner-copy">
+                {updateReminder.mode === 'downloaded' ? (
+                  <>
+                    <strong>新版本 v{updateReminder.version} 已下载完成</strong>
+                    <span>重启应用即可完成升级，学习记录与题库不受影响</span>
+                  </>
+                ) : (
+                  <>
+                    <strong>有新版本 v{updateReminder.version} 可用</strong>
+                    <span>
+                      {updateStatus.currentVersion
+                        ? `当前版本 v${updateStatus.currentVersion}，可查看更新说明并一键升级`
+                        : '可查看更新说明并一键升级'}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="update-banner-actions">
+              {updateReminder.mode === 'downloaded' ? (
+                <>
+                  <Button
+                    appearance="primary"
+                    size="small"
+                    onClick={() => void invoke({ method: 'app.update.install' })}
+                  >
+                    立即安装并重启
+                  </Button>
+                  <Button appearance="subtle" size="small" onClick={openBackgroundUpdateDialog}>
+                    查看详情
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button appearance="primary" size="small" onClick={openBackgroundUpdateDialog}>
+                    查看更新
+                  </Button>
+                  <Button
+                    appearance="subtle"
+                    size="small"
+                    onClick={() => skipUpdateVersion(updateReminder.version!)}
+                  >
+                    跳过此版本
+                  </Button>
+                </>
+              )}
+              <Button
+                appearance="subtle"
+                size="small"
+                onClick={() => {
+                  if (updateReminder.dismissKey) setDismissedUpdateKey(updateReminder.dismissKey)
+                }}
+              >
+                {updateReminder.mode === 'downloaded' ? '稍后' : '稍后提醒'}
+              </Button>
+            </div>
           </div>
         )}
         <Suspense fallback={<LoadingState label="正在打开页面" />}>
@@ -631,6 +782,21 @@ function AppShell(): React.JSX.Element {
                   关闭
                 </Button>
               )}
+              {!updateDialog.checking &&
+                !updateDialog.downloading &&
+                !updateDialog.downloaded &&
+                !updateDialog.error &&
+                updateDialog.available &&
+                updateDialog.version &&
+                normalizeVersionTag(updateDialog.version) !==
+                  normalizeVersionTag(data.settings.skippedUpdateVersion) && (
+                  <Button
+                    appearance="secondary"
+                    onClick={() => skipUpdateVersion(updateDialog.version!)}
+                  >
+                    跳过此版本
+                  </Button>
+                )}
               {updateDialog.downloaded ? (
                 <Button
                   appearance="primary"

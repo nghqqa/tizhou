@@ -382,3 +382,46 @@ describe('更新检查状态：检查失败', () => {
     await page.getByRole('button', { name: '关闭' }).click()
   })
 })
+
+describe('启动自动提醒更新', () => {
+  beforeAll(async () => {
+    app = await launchApp({ updateScenario: 'available' })
+  })
+  afterAll(async () => {
+    await closeCurrentAndClean()
+  })
+  itE2E('启动静默发现新版本后自动提醒，支持查看、跳过、恢复与稍后提醒', async (page) => {
+    // 无需点击「检查更新」，启动后自动出现顶部提醒条与侧栏角标
+    const banner = page.locator('.update-banner')
+    await banner.waitFor({ state: 'visible', timeout: 10_000 })
+    await banner.getByText('有新版本 v9.9.9 可用').waitFor({ timeout: 5_000 })
+    await page.locator('.sidebar-update-dot').waitFor({ state: 'visible', timeout: 5_000 })
+
+    // 点击「查看更新」直接展示更新说明弹窗（此时提醒条隐藏）
+    await banner.getByRole('button', { name: '查看更新' }).click()
+    await page.getByText(/发现新版本 9\.9\.9/).waitFor({ timeout: 5_000 })
+    await page.getByText(/模拟版本 9\.9\.9 更新说明/).waitFor({ timeout: 5_000 })
+    await page.getByRole('button', { name: '关闭' }).click()
+    await banner.waitFor({ state: 'visible', timeout: 5_000 })
+
+    // 点击「跳过此版本」后提醒条与侧栏角标同时消失
+    await banner.getByRole('button', { name: '跳过此版本' }).click()
+    await banner.waitFor({ state: 'hidden', timeout: 5_000 })
+    await page.locator('.sidebar-update-dot').waitFor({ state: 'hidden', timeout: 5_000 })
+
+    // 在应用设置中可见「启动时自动检查更新」开关与「恢复提醒」按钮
+    await page.getByRole('link', { name: '应用设置' }).click()
+    await page.getByText('启动时自动检查更新').waitFor({ timeout: 10_000 })
+    await page.getByText(/已跳过版本 v9\.9\.9/).waitFor({ timeout: 5_000 })
+    await page.getByRole('button', { name: '恢复提醒' }).click()
+
+    // 恢复提醒后顶部提醒条与侧栏角标重新出现
+    await banner.waitFor({ state: 'visible', timeout: 5_000 })
+    await page.locator('.sidebar-update-dot').waitFor({ state: 'visible', timeout: 5_000 })
+
+    // 点击「稍后提醒」关闭当次提醒条，但保留侧栏角标
+    await banner.getByRole('button', { name: '稍后提醒' }).click()
+    await banner.waitFor({ state: 'hidden', timeout: 5_000 })
+    await page.locator('.sidebar-update-dot').waitFor({ state: 'visible', timeout: 5_000 })
+  })
+})

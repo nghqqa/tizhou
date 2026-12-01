@@ -18,7 +18,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultExamMinutes: 120,
   reduceMotion: false,
   autoBackup: true,
-  backupRetention: 12
+  backupRetention: 12,
+  autoCheckUpdates: true,
+  skippedUpdateVersion: ''
 }
 
 export const DEFAULT_AI_CONFIG: AiConfigView = {

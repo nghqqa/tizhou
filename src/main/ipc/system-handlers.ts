@@ -73,6 +73,7 @@ export function createSystemHandlers(ctx: IpcContext): Pick<IpcHandlerMap, Syste
     'settings.save': (params) => {
       const saved = database.saveAppSettings(params)
       applyWindowZoom(saved.uiScale)
+      if (!saved.autoCheckUpdates) updater.cancelScheduledCheck()
       return saved
     },
     'runtime.status': () => diagnostics.runtimeStatus(),

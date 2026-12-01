@@ -238,6 +238,23 @@ a {
   font-size: 12px;
   white-space: nowrap;
 }
+.sidebar-update-btn {
+  position: relative;
+}
+.sidebar-update-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tz-vermillion);
+  box-shadow: 0 0 0 1.5px var(--tz-sidebar-bg);
+  pointer-events: none;
+}
+.sidebar-update-dot.is-downloaded {
+  background: var(--tz-pine);
+}
 .vault-summary {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

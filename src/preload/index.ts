@@ -3,6 +3,7 @@ import type {
   AgentStreamEvent,
   AiStreamEvent,
   AppSettings,
+  AppUpdateStatus,
   WorkbenchAPI,
   WorkbenchRequest
 } from '../shared/contracts'
@@ -46,6 +47,15 @@ const api: WorkbenchAPI = {
     ipcRenderer.on('workbench:fullscreen-changed', handler)
     return () => {
       ipcRenderer.removeListener('workbench:fullscreen-changed', handler)
+    }
+  },
+  onUpdateStatus(listener: (status: AppUpdateStatus) => void): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, status: AppUpdateStatus): void => {
+      listener(status)
+    }
+    ipcRenderer.on('workbench:update-status', handler)
+    return () => {
+      ipcRenderer.removeListener('workbench:update-status', handler)
     }
   }
 }
