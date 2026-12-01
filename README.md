@@ -158,6 +158,10 @@ npm run release        # 一键发版流水线（门禁→打包→双端推送�
 - [Microsoft MarkItDown](https://github.com/microsoft/markitdown)：文档格式转换
 - [Electron](https://www.electronjs.org/) / [React](https://react.dev/) / [Fluent UI](https://github.com/microsoft/fluentui)：应用框架与界面
 
+## 友情链接
+
+- [答岸 · 考公助手](https://kaogong.zalize.com/)：在线公考题库、错题拆解与全真模考，支持 Web 与微信小程序
+
 ---
 
 <p align="center"><em>题海行舟，终将上岸。</em></p>

@@ -914,7 +914,7 @@ code {
 
 .footer-inner {
   display: flex;
-  gap: 48px;
+  gap: 20px 48px;
   align-items: flex-start;
   flex-wrap: wrap;
 }
@@ -957,6 +957,47 @@ code {
 .footer-links a:hover {
   color: #fff;
   text-decoration: underline;
+}
+
+.footer-friends {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-top: 10px;
+  padding-top: 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 13.5px;
+}
+
+.footer-friends-label {
+  color: rgba(217, 226, 220, 0.78);
+  font-size: 13px;
+  flex: none;
+}
+
+.footer-friends-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+}
+
+.footer-friends a {
+  color: #d9e2dc;
+  text-decoration: none;
+}
+
+.footer-friends a:hover {
+  color: #fff;
+  text-decoration: underline;
+}
+
+.footer-friends + .footer-meta {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
 }
 
 .footer-meta {

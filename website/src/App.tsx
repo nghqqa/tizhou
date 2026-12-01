@@ -155,6 +155,20 @@ const COMPARE = [
   { dim: 'AI 能力', app: '平台内置，按量收费', tizhou: '自备 Key 可选接入，明文不落盘' }
 ]
 
+interface FriendLink {
+  name: string
+  url: string
+  desc?: string
+}
+
+const FRIEND_LINKS: FriendLink[] = [
+  {
+    name: '答岸 · 考公助手',
+    url: 'https://kaogong.zalize.com/',
+    desc: '答岸 · 考公助手：在线公考题库、错题拆解与全真模考'
+  }
+]
+
 const FAQ = [
   {
     q: 'SmartScreen 提示「未知发布者」，能安装吗？',
@@ -775,6 +789,24 @@ export function App(): React.JSX.Element {
               更新日志
             </a>
           </nav>
+          {FRIEND_LINKS.length > 0 && (
+            <nav className="footer-friends" aria-label="友情链接">
+              <span className="footer-friends-label">友情链接</span>
+              <div className="footer-friends-list">
+                {FRIEND_LINKS.map((item) => (
+                  <a
+                    key={item.url}
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener"
+                    title={item.desc}
+                  >
+                    {item.name}
+                  </a>
+                ))}
+              </div>
+            </nav>
+          )}
           <div className="footer-meta">
             <p>
               MIT License · v{release.version} · {release.platform}
