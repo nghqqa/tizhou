@@ -574,6 +574,7 @@ async function finalizeDirectBatch(
   const targetRoot = activeVault.isBuiltin ? host.managedVaultDirectory : activeVault.path
   const existingSignatures = host.vaults.questionSignatures(targetRoot)
   const batchSeen = new Set<string>()
+  const newlyStagedIds = new Set<string>()
 
   const pushArtifact = (artifact: StoredArtifact): void => {
     // 重试时已就绪文件会重新装载进批次池，其产物在上一次运行已入库待审核，可能已被人工
@@ -581,6 +582,7 @@ async function finalizeDirectBatch(
     if (job.artifactIds.includes(artifact.id)) return
     host.saveArtifact(job, artifact)
     job.artifactIds.push(artifact.id)
+    newlyStagedIds.add(artifact.id)
     staged += 1
   }
 
@@ -891,11 +893,14 @@ async function finalizeDirectBatch(
     }
   }
 
-  job.status = staged > 0 ? 'review' : 'completed'
   const allArtifacts = job.artifactIds
     .map((id) => host.loadArtifact(job, id))
     .filter((a): a is StoredArtifact => Boolean(a))
+  const pendingCount = allArtifacts.filter((artifact) => artifact.status === 'pending').length
+  // 只要任务里仍有待审核产物（包含首轮遗留），状态保持 review；全部非 pending 才标为 completed
+  job.status = pendingCount > 0 ? 'review' : 'completed'
   for (const artifact of allArtifacts) {
+    if (!newlyStagedIds.has(artifact.id) && artifact.importQualityTier) continue
     artifact.importQualityTier = tierForArtifact(artifact)
     host.saveArtifact(job, artifact)
   }
@@ -904,7 +909,11 @@ async function finalizeDirectBatch(
   let vlmProofreadNote = ''
   if (job.options.enableVlmProofread) {
     try {
-      const stats = await host.autoVlmPreproofread(job, allArtifacts)
+      // 自动 VLM 预精校只作用于本次新入库产物，避免重试时覆写前轮已人工校对的既有产物
+      const newlyStagedArtifacts = allArtifacts.filter((artifact) =>
+        newlyStagedIds.has(artifact.id)
+      )
+      const stats = await host.autoVlmPreproofread(job, newlyStagedArtifacts)
       if (stats.calls > 0 || stats.failedPages > 0)
         vlmProofreadNote =
           ` [VLM 预精校] 已精校 ${stats.pages} 个异常页（${stats.applied} 个产物已修订，均需人工复核）` +
@@ -947,13 +956,17 @@ async function finalizeDirectBatch(
         }（配对验证错位剔除 ${skippedMisaligned}、无答案跳过 ${skippedNoAnswer}、不完整 ${skippedIncomplete}、与现有题库重复 ${skippedDuplicate}）——请抽查后「全部批准」并「发布」入库${
           abortedBooks ? `；${abortedBooks} 本书因疑似套号错位被拦截` : ''
         }`
-      : skippedDuplicate
-        ? `直导完成：${skippedDuplicate} 题与现有题库重复，未生成新题${abortedBooks ? `；${abortedBooks} 本书因疑似套号错位被拦截` : ''}`
-        : abortedBooks
-          ? '直导完成：全部题本被配对校验拦截（疑似套号错位），未生成产物'
-          : collector.trainingMarkers >= 3
-            ? `直导完成：检测到 ${collector.trainingMarkers} 处训练式标题但未能稳定切分出题目——这本书大概率是主观题教材，请改用「模型提炼」模式导入`
-            : '直导完成：未切出题目（未识别出题目或全部缺少答案）') +
+      : pendingCount > 0
+        ? `重试完成：本次未新增产物，任务中仍有 ${pendingCount} 项待审核产物${
+            abortedBooks ? `；${abortedBooks} 本书因疑似套号错位被拦截` : ''
+          }`
+        : skippedDuplicate
+          ? `直导完成：${skippedDuplicate} 题与现有题库重复，未生成新题${abortedBooks ? `；${abortedBooks} 本书因疑似套号错位被拦截` : ''}`
+          : abortedBooks
+            ? '直导完成：全部题本被配对校验拦截（疑似套号错位），未生成产物'
+            : collector.trainingMarkers >= 3
+              ? `直导完成：检测到 ${collector.trainingMarkers} 处训练式标题但未能稳定切分出题目——这本书大概率是主观题教材，请改用「模型提炼」模式导入`
+              : '直导完成：未切出题目（未识别出题目或全部缺少答案）') +
     ` [质量] ${batchFactsMessage(facts)}` +
     ` [来源] ${traceCoverageMessage(computeTraceCoverage(allArtifacts, persistedEvidencePages))}` +
     vlmProofreadNote
@@ -1103,6 +1116,7 @@ export async function executeJobPipeline(host: JobPipelineHost, id: string): Pro
     host.saveJob(job)
 
     const engine = await host.engineStatus()
+    if (engine.installing) throw new Error('转换引擎正在安装或切换，请等待完成后再继续')
     if (!engine.available || !engine.pythonPath) throw new Error('MarkItDown 转换引擎不可用')
     const readyEngine = { ...engine, pythonPath: engine.pythonPath }
     const workerPath = host.workerPath()

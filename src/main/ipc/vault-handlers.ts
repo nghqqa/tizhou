@@ -65,8 +65,14 @@ export function createVaultHandlers(ctx: IpcContext): Pick<IpcHandlerMap, VaultH
     'vault.active': () => database.getActiveVault(),
     'vault.switch': (params) => {
       const switched = database.switchVault(params.id)
+      // 切换到解析版本落后的历史题库时同样执行一次全量重解析，与 bootstrap 对齐
+      try {
+        vaults.reindexIfParseVersionStale()
+      } catch {
+        /* 目录暂时不可读等失败与 bootstrap 一致：静默忽略 */
+      }
       vaults.startWatching()
-      return switched
+      return database.getActiveVault() ?? switched
     },
     'vault.clearWarnings': () => {
       database.clearActiveVaultWarnings()

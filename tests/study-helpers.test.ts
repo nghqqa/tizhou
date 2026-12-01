@@ -215,8 +215,8 @@ describe('study-helpers（专项练习 / 模考筛选联动）', () => {
     expect(reconcileRegion('国考', [])).toBe('')
   })
 
-  it('resolvePracticeEntryRegion：深链入口不套用上次练习记住的地区，普通入口保持现状', () => {
-    // 深链带的是明确意图：上次记住的「浙江」不得覆盖进来，只回落到设置里的默认考区
+  it('resolvePracticeEntryRegion：深链入口不套用上次记住的地区与默认考区，普通入口保持现状', () => {
+    // 深链带的是明确意图（如只练错题 / 收藏 / 学习计划直达）：记住的地区与默认考区均不得静默过滤进来
     expect(
       resolvePracticeEntryRegion({
         review: false,
@@ -224,7 +224,7 @@ describe('study-helpers（专项练习 / 模考筛选联动）', () => {
         defaultRegion: '国考',
         storedRegion: '浙江'
       })
-    ).toBe('国考')
+    ).toBe('')
     expect(
       resolvePracticeEntryRegion({
         review: false,

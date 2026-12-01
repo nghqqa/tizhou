@@ -217,6 +217,16 @@ describe('cleanExplanation（解析清洗阶段）', () => {
 })
 
 describe('stripWatermarkFragments 行内水印剥离', () => {
+  it('「公众号：」被括号包裹时只剥账号名，不吞掉闭合括号后的逗号前正文', () => {
+    const cleanedExpl = cleanExplanation('（公众号：花生十三）这道题考查增长率，选A。')
+    expect(cleanedExpl.cleaned).not.toContain('花生十三')
+    expect(cleanedExpl.cleaned).toContain('这道题考查增长率，选A。')
+
+    const stripped = stripWatermarkFragments(['（公众号：花生十三）这道题考查增长率，选A。'])
+    expect(stripped.lines[0]).not.toContain('花生十三')
+    expect(stripped.lines[0]).toContain('这道题考查增长率，选A。')
+  })
+
   it('「公众号：」后的整段正文不再被抹掉，既有宣传片段清除用例照常通过', () => {
     const result = stripWatermarkFragments([
       '答案为A。公众号：超格教育。则甲为正确选项。',

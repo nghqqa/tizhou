@@ -145,16 +145,18 @@ def _common_suffix_length(text_a: str, text_b: str) -> int:
 
 
 def _inline_option_hits(line: str) -> list[dict]:
-    """收集行内选项标记候选，剔除图表编号（表A.1、图B.2）。
+    """收集行内选项标记候选，剔除明确图表/编号引导字（表A.1、图B.2）。
 
-    「汉字紧贴 + 字母 + 点号 + 紧跟数字」默认视为图表编号；仅当其后紧跟由空白或数字分隔的
-    下一个标记、且引导字不是图表字时保留为选项（题干与数字选项粘连，如「结果为A.2 B.3 C.4 D.5」）。
+    仅对「汉字紧贴 + 字母 + 点号 + 紧跟数字」且紧邻引导字为图表字（图表式例录）
+    的候选在收集阶段剔除；其余重复词干编号（如「见附件A.1、附件B.2」）
+    由 _is_label_enumeration 结合上下文与数值单位后缀做整序列判定，避免误伤带汉字单位或 % 的粘连选项。
     """
     hits: list[dict] = []
     for match in INLINE_OPTION_MARKER.finditer(line):
         pos = match.start(1)
         hits.append({
             'pos': pos,
+            'end': match.end(2),
             'key': match.group(1),
             'punct': match.group(2),
             'tight_cjk': pos > 0 and _is_cjk_char(line[pos - 1]),
@@ -164,23 +166,35 @@ def _inline_option_hits(line: str) -> list[dict]:
     for index, hit in enumerate(hits):
         if hit['punct'] not in '.．' or not hit['tight_cjk'] or not hit['glued_digit']:
             continue
-        next_hit = hits[index + 1] if index + 1 < len(hits) else None
-        options_next = next_hit is not None and line[next_hit['pos'] - 1] in ' \t0123456789'
-        if options_next and line[hit['pos'] - 1] not in FIGURE_LEAD_CHARS:
-            continue
-        figure_indexes.add(index)
+        if line[hit['pos'] - 1] in FIGURE_LEAD_CHARS:
+            figure_indexes.add(index)
     return [hit for index, hit in enumerate(hits) if index not in figure_indexes]
 
 
-def _is_label_enumeration(picked: list[dict], runs: list[str]) -> bool:
-    """顿号枚举标签（点A、点B、点C / 维生素A、维生素B）：各字母前紧贴相同汉字词干，不是选项。"""
-    if not all(hit['punct'] == '、' and hit['tight_cjk'] for hit in picked):
-        return False
-    suffix_length = min(_common_suffix_length(runs[0], run) for run in runs[1:])
-    if suffix_length <= 0:
-        return False
-    # 公共词干恰为单个题干结尾虚词时，更可能是「…的是A、是B、否」这类真选项
-    return not (suffix_length == 1 and runs[0][-1] in OPTION_STEM_SUFFIX_CHARS)
+def _is_label_enumeration(line: str, picked: list[dict], runs: list[str]) -> bool:
+    """顿号枚举标签（点A、点B / 维生素A、维生素B）与重复编号（附件A.1、附件B.2）：
+    各字母前紧贴相同汉字词干，且末项标点后不是「数字+该词干」的带单位选项数值，判为非选项。
+    """
+    if all(hit['punct'] == '、' and hit['tight_cjk'] for hit in picked):
+        suffix_length = min(_common_suffix_length(runs[0], run) for run in runs[1:])
+        if suffix_length <= 0:
+            return False
+        # 公共词干恰为单个题干结尾虚词时，更可能是「…的是A、是B、否」这类真选项
+        return not (suffix_length == 1 and runs[0][-1] in OPTION_STEM_SUFFIX_CHARS)
+
+    if all(hit['punct'] in '.．' and hit['tight_cjk'] and hit['glued_digit'] for hit in picked):
+        suffix_length = min(_common_suffix_length(runs[0], run) for run in runs[1:])
+        if suffix_length <= 0:
+            return False
+        if suffix_length == 1 and runs[0][-1] in OPTION_STEM_SUFFIX_CHARS:
+            return False
+        suffix = runs[0][-suffix_length:]
+        tail = line[picked[-1]['end']:]
+        if re.match(r'^\d+(?:\.\d+)?' + re.escape(suffix), tail):
+            return False
+        return True
+
+    return False
 
 
 def split_inline_options(line: str) -> list[str]:
@@ -191,7 +205,7 @@ def split_inline_options(line: str) -> list[str]:
     - 首个选项不在行首时，仅允许从 A 开始拆（支持「题干 A. 甲 B. 乙」），
       避免把正文中间偶发的「某B. xxx C. xxx」误切；
     - 以下形态不是选项，该序列不拆：汉字紧贴的图表编号（表A.1、图B.2）；
-      字母前词干相同的顿号枚举标签（点A、点B、维生素A、维生素B）。
+      字母前词干相同的顿号枚举标签（点A、点B、维生素A、维生素B）与重复编号（附件A.1、附件B.2）。
       被排除的序列之后仍可拆同行的真选项（「连接点A、点B，下列正确的是A、甲B、乙」）。
     """
     stripped = line.strip()
@@ -222,7 +236,7 @@ def split_inline_options(line: str) -> list[str]:
         if len(picks) < 2:
             break
         picked = [hits[i] for i in picks]
-        if _is_label_enumeration(picked, [_cjk_prefix_run(line, hit['pos']) for hit in picked]):
+        if _is_label_enumeration(line, picked, [_cjk_prefix_run(line, hit['pos']) for hit in picked]):
             continue
         positions = [hit['pos'] for hit in picked]
         parts: list[str] = []
@@ -819,8 +833,8 @@ def can_use_text_layer_fast_path(pdf) -> tuple[bool, list[str]]:
                     if w_ratio >= 0.12 and h_ratio >= 0.08 and (w_ratio * h_ratio) >= 0.03:
                         has_body_img = True
                 else:
-                    # 只统计正文区矢量路径（矢量表格 / 图形）；页眉/页脚带的装饰横线不计
-                    if b_ratio < 0.88 and t_ratio > 0.12:
+                    # 只统计正文区有效矢量路径（矢量表格框线 / 图形）；排除页眉/页脚装饰带及短细下划线/极小圆点（如逻辑填空横线）
+                    if b_ratio < 0.88 and t_ratio > 0.12 and not (w_ratio < 0.12 and h_ratio < 0.005):
                         body_paths += 1
             if has_full_img:
                 full_image_pages += 1

@@ -491,8 +491,12 @@ export function resolveMethodGuideTopic(input: {
   const category = String(input.category ?? '').trim()
   const query = String(input.query ?? '').trim()
 
-  // 申论科目：不扫行测的 category / query 规则，避免「言语理解」「加强」等词把申论提问抢到行测模块
+  // 申论科目：不扫行测的 category / query 规则，避免「言语理解」「加强」等词把申论提问抢到行测模块；
+  // 含「大作文」「公文写作」时保留防代写边界，不被策略意图抢走
   if (input.subject === 'shenlun') {
+    if (query && /大作文|公文写作/.test(query)) {
+      return 'shenlun'
+    }
     if (query && SHENLUN_STRATEGY_INTENT_PATTERN.test(query)) {
       return 'strategy'
     }
@@ -509,6 +513,15 @@ export function resolveMethodGuideTopic(input: {
     if (isXingce && category.includes('综合分析')) return 'data-analysis'
   }
   if (query) {
+    // 纯问答同时包含「行测」与策略强意图且不涉大作文/公文写作时，路由到考场策略
+    if (
+      !isXingce &&
+      query.includes('行测') &&
+      SHENLUN_STRATEGY_INTENT_PATTERN.test(query) &&
+      !/大作文|公文写作/.test(query)
+    ) {
+      return 'strategy'
+    }
     for (const rule of QUERY_TOPIC_RULES) {
       if (isXingce && rule.topic === 'shenlun') continue
       if (rule.pattern.test(query)) return rule.topic

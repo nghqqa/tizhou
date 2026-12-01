@@ -445,6 +445,50 @@ describe('引擎安装期与中断恢复', () => {
     expect((service as unknown as { startingJob: boolean }).startingJob).toBe(false)
   })
 
+  it('引擎安装或切换期间（even available=true）：retryJob 与 vlmProofreadArtifact 均被拒绝且不拉起子进程', async () => {
+    const data = temporaryDirectory('tizhou-kb-rec-installing-retry-')
+    const jobId = 'kbjob-e1e1e1e1-1111-4222-8333-444444444444'
+    const artifactId = 'kb-0123456789abcdef0123'
+    writeStoredJob(
+      storedJob(data, jobId, {
+        status: 'failed',
+        files: [failedFile()],
+        artifactIds: [artifactId]
+      })
+    )
+    writeFileSync(
+      join(jobsRoot(data), jobId, 'artifacts', `${artifactId}.json`),
+      JSON.stringify({
+        id: artifactId,
+        jobId,
+        sourceId: 'a1b2c3d4e5f6a7b8c9d0e1f2',
+        kind: 'question',
+        title: '待精校题目',
+        status: 'pending',
+        warnings: [],
+        markdown: '---\nid: "kb-0123456789abcdef0123"\n---\n\n# 题目\n\n题干文字'
+      }),
+      'utf8'
+    )
+    const service = makeService(data)
+    const convertSpy = vi.spyOn(convertTarget(service), 'convert')
+    vi.mocked(service.engineStatus).mockResolvedValue({
+      ...ENGINE_READY,
+      available: true,
+      installing: true,
+      installProgress: { phase: '安装 GPU 推理加速包', percent: 45 }
+    })
+
+    await expect(service.retryJob(jobId)).rejects.toThrow('转换引擎正在安装或切换')
+    await expect(service.vlmProofreadArtifact(jobId, artifactId)).rejects.toThrow(
+      '转换引擎正在安装或切换'
+    )
+    expect(convertSpy).not.toHaveBeenCalled()
+    expect(runningJobId(service)).toBeUndefined()
+    expect((service as unknown as { startingJob: boolean }).startingJob).toBe(false)
+    expect(service.getJob(jobId).files[0]?.state).toBe('failed')
+  })
+
   it('应用退出时中断的任务：仍排队的文件也标为可重试，重试按钮条件成立', () => {
     const data = temporaryDirectory('tizhou-kb-rec-recover-')
     const jobId = 'kbjob-e5e5e5e5-1111-4222-8333-444444444444'
@@ -588,5 +632,104 @@ describe('渲染子进程登记', () => {
     }
     expect(internal.runningChild).toBeUndefined()
     expect(existsSync(join(job.outputPath, 'evidence', 'index.json'))).toBe(true)
+  })
+})
+
+describe('直导模式重试状态机与旧产物保护', () => {
+  it('重试未新增产物但仍存在首轮 pending 产物时保持 review，且不覆写或重跑自动 VLM 精校', async () => {
+    const data = temporaryDirectory('tizhou-kb-rec-direct-retry-')
+    const source = temporaryDirectory('tizhou-kb-rec-direct-src-')
+    const bookText = [
+      '练习题01套',
+      '1. 某单位开展基层调研工作，下列关于两个方案的说法中准确的是哪一项？',
+      'A. 方案甲可行',
+      'B. 方案乙可行',
+      'C. 两者皆可',
+      'D. 都不合适',
+      '2. 某地区近期统计公报显示经济增长态势良好，下列分析结论正确的一项是：',
+      'A. 增速加快',
+      'B. 结构优化',
+      'C. 效益提升',
+      'D. 保持平稳',
+      '参考答案',
+      '1-2：AB'
+    ].join('\n')
+    writeFileSync(join(source, '练习题01套.txt'), bookText, 'utf8')
+    writeFileSync(join(source, '待补答案册.txt'), '参考答案\n1-5：ABCDE\n', 'utf8')
+
+    const fakeVaults = {
+      ensureBuiltinVault: () => ({ id: 'builtin-vault', path: data, isBuiltin: true }),
+      questionSignatures: () => new Set<string>()
+    } as unknown as VaultService
+    const fakeAi = {
+      getConfig: () => ({ provider: 'ollama', hasApiKey: false }),
+      getVlmConfig: () => ({ enabled: true, mode: 'reuse-main' }),
+      askVision: vi.fn()
+    } as unknown as AiService
+
+    const service = new KnowledgeBuilderService(data, process.cwd(), fakeAi, fakeVaults)
+    services.push(service)
+    vi.spyOn(service, 'engineStatus').mockResolvedValue(ENGINE_READY)
+
+    let failSecondFile = true
+    vi.spyOn(convertTarget(service), 'convert').mockImplementation(
+      async (_py, _worker, srcPath, outPath) => {
+        if (failSecondFile && srcPath.endsWith('待补答案册.txt')) {
+          throw new Error('模拟转换失败')
+        }
+        mkdirSync(dirname(outPath), { recursive: true })
+        writeFileSync(outPath, readFileSync(srcPath, 'utf8'), 'utf8')
+      }
+    )
+
+    const vlmSpy = vi.spyOn(
+      service as unknown as {
+        autoVlmPreproofread: (job: StoredJob, artifacts: StoredArtifact[]) => Promise<unknown>
+      },
+      'autoVlmPreproofread'
+    )
+
+    const scan = service.scan(source)
+    const started = await service.startJob({
+      sourcePath: source,
+      fileIds: scan.files.map((item) => item.id),
+      options: {
+        mode: 'direct',
+        quality: 'standard',
+        subject: 'xingce',
+        tags: [],
+        instruction: '',
+        rightsConfirmed: true,
+        enableVlmProofread: true
+      }
+    })
+    const first = await settleJob(service, started.id)
+    expect(first.status).toBe('review')
+    expect(first.artifacts).toHaveLength(2)
+    expect(first.failedFiles).toBe(1)
+
+    // 人工校对第 1 题正文（保留 pending）并批准第 2 题
+    const firstId = first.artifacts[0]!.id
+    const secondId = first.artifacts[1]!.id
+    const editedMarkdown = service
+      .getArtifact(first.id, firstId)
+      .markdown.replace('## 解析\n\n该题暂未提供解析。', '## 解析\n\n方案甲可行（人工校对）。')
+    service.updateArtifactMarkdown(first.id, firstId, editedMarkdown, 'manual')
+    service.reviewArtifact(first.id, secondId, 'approved')
+
+    vlmSpy.mockClear()
+    failSecondFile = false
+    await service.retryJob(first.id)
+    const retried = await settleJob(service, first.id)
+
+    expect(retried.status).toBe('review')
+    expect(retried.message).toContain('仍有 1 项待审核产物')
+    expect(retried.artifacts).toHaveLength(2)
+    expect(service.getArtifact(first.id, firstId).status).toBe('pending')
+    expect(service.getArtifact(first.id, firstId).markdown).toContain('方案甲可行（人工校对）')
+    expect(service.getArtifact(first.id, secondId).status).toBe('approved')
+    expect(vlmSpy).toHaveBeenCalledTimes(1)
+    // 重试没有新增产物：传入 autoVlmPreproofread 的必须是空列表，绝不重跑首轮既有产物
+    expect(vlmSpy.mock.calls[0]![1]).toEqual([])
   })
 })

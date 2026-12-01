@@ -130,8 +130,10 @@ export function isOrphanReasoningGroupQuestion(question: Question): boolean {
     return false
   }
   if (DANGLING_REASONING_STEM_RE.test(cleanStem)) return true
-  // 有 groupId 却缺 material：同组其余小题未入池时同样缺少共用材料，但只认题干悬空特征，不再看解析
-  if (question.groupId?.trim()) return false
+  // 有 groupId 却缺 material：同组其余小题未入池时同样缺少共用材料，除悬空特征外，解析含编号条件引用也判孤题
+  if (question.groupId?.trim()) {
+    return EXPL_REF_NUMBERED_COND_RE.test(question.explanation ?? '')
+  }
   if (
     TRANSLATION_CONNECTIVE_STEM_RE.test(cleanStem) &&
     !HYPOTHETICAL_QUESTION_STEM_RE.test(cleanStem)

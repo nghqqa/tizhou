@@ -125,18 +125,16 @@ export function reconcilePaper(paper: string, papers: readonly string[]): string
 }
 
 /** 专项练习进入时的初始地区：
- *  - 错题复习不带地区；
- *  - URL 深链（带模块 / 只练错题等初始筛选）表达的是明确意图，不套用上次练习记住的地区，
- *    只回落到用户在设置里显式配置的「目标考区（默认地区）」；
- *  - 普通入口沿用上次记住的地区，未记住时回落默认地区 */
+ *  - 错题复习与 URL 深链（带模块 / 只练错题 / 收藏 / 学习计划直达）不套用记住的地区与默认考区，
+ *    避免其他地区的错题、收藏或推荐题目被静默过滤；
+ *  - 普通入口沿用上次记住的地区，未记住时回落到用户在设置里配置的「目标考区（默认地区）」 */
 export function resolvePracticeEntryRegion(options: {
   review: boolean
   deepLink: boolean
   defaultRegion: string
   storedRegion: string
 }): string {
-  if (options.review) return ''
-  if (options.deepLink) return options.defaultRegion
+  if (options.review || options.deepLink) return ''
   return options.storedRegion || options.defaultRegion
 }
 

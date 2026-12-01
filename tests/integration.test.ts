@@ -208,7 +208,7 @@ dest.save(r'${pdfPath.replace(/\\/g, '\\\\')}')`
   // 合成 PDF 构建器（仅标准库，手写 PDF 对象）：供快路径门槛 / 渲染上限 / 协议纯净性用例复用
   const SYNTHETIC_PDF_BUILDER = String.raw`
 def build_pdf(path, pages, page_size=(595, 842)):
-    """每页一个 dict：text=文字层行列表，full_image=整页底图，body_image=正文配图，rects=正文矢量矩形数，top_rects=页眉带矢量矩形数"""
+    """每页一个 dict：text=文字层行列表，full_image=整页底图，body_image=正文配图，rects=正文矢量矩形数，top_rects=页眉带矢量矩形数，underlines=正文短细下划线数"""
     width, height = page_size
     image_no = 4
     kids = []
@@ -229,6 +229,8 @@ def build_pdf(path, pages, page_size=(595, 842)):
             ops.append('q %.1f 0 0 %.1f %.1f %.1f cm /Im0 Do Q' % (width * 0.3, height * 0.2, width * 0.2, height * 0.35))
         for r in range(spec.get('rects', 0)):
             ops.append('%d %d 90 50 re S' % (60 + (r % 4) * 100, 300 + (r // 4) * 60))
+        for r in range(spec.get('underlines', 0)):
+            ops.append('%d %d 36 1 re S' % (60 + (r % 5) * 90, 260 + (r // 5) * 30))
         for r in range(spec.get('top_rects', 0)):
             ops.append('%d %d 90 10 re S' % (60 + r * 100, height - 30))
         y = height - 60
@@ -658,13 +660,29 @@ for label in ('如图，连接点A、点B、点C三点共线', '富含维生素A
 # 汉字紧贴字母 + 点号 + 紧跟数字：图表编号，不拆
 for figure in ('数据见表A.1和图B.2', '详见附表A.1、附表B.2所示', '如图A.1 B.2所示', '如图A.1所示，B.2为'):
     assert mod.split_inline_options(figure) == [figure], figure
-# 题干紧贴的真选项（顿号 / 无空格数字 / 单字选项）照常拆分
+# 题干紧贴的真选项（顿号 / 无空格数字 / 单字选项 / 带汉字单位 / 百分号）照常拆分
 assert mod.split_inline_options('下列正确的是A、甲B、乙C、丙D、丁') == [
     '下列正确的是', 'A、甲', 'B、乙', 'C、丙', 'D、丁'
 ]
 assert mod.split_inline_options('结果为A.2 B.3 C.4 D.5') == ['结果为', 'A.2', 'B.3', 'C.4', 'D.5']
 assert mod.split_inline_options('结果为A.1B.2C.3D.4') == ['结果为', 'A.1', 'B.2', 'C.3', 'D.4']
 assert mod.split_inline_options('的是A、是B、否') == ['的是', 'A、是', 'B、否']
+assert mod.split_inline_options('A.1万元B.2万元C.3万元D.4万元') == [
+    'A.1万元', 'B.2万元', 'C.3万元', 'D.4万元'
+]
+assert mod.split_inline_options('以下正确的是A.1万元B.2万元C.3万元D.4万元') == [
+    '以下正确的是', 'A.1万元', 'B.2万元', 'C.3万元', 'D.4万元'
+]
+assert mod.split_inline_options('同比增长率为A.12%B.15%C.18%D.20%') == [
+    '同比增长率为', 'A.12%', 'B.15%', 'C.18%', 'D.20%'
+]
+assert mod.split_inline_options('总支出为多少万元A.1万元B.2万元C.3万元D.4万元') == [
+    '总支出为多少万元', 'A.1万元', 'B.2万元', 'C.3万元', 'D.4万元'
+]
+assert mod.split_inline_options('见图A.1和表B.2的结果为A.1万元B.2万元') == [
+    '见图A.1和表B.2的结果为', 'A.1万元', 'B.2万元'
+]
+assert mod.split_inline_options('见附件A.1、附件B.2所示') == ['见附件A.1、附件B.2所示']
 # 同行先出现枚举标签、后出现真选项：放弃标签序列，退而拆出真选项
 assert mod.split_inline_options('连接点A、点B、点C，下列正确的是A、甲B、乙') == [
     '连接点A、点B、点C，下列正确的是', 'A、甲', 'B、乙'
@@ -729,8 +747,8 @@ def decide(pages):
         finally:
             document.close()
 
-# 纯文字层（少量装饰矢量 / 页眉横线）仍走快路径并返回逐页文字层
-ok, texts = decide([{'text': LONG_TEXT, 'rects': 3, 'top_rects': 2}] * 3)
+# 纯文字层（少量装饰矢量 / 页眉横线 / 逻辑填空短细下划线）仍走快路径并返回逐页文字层
+ok, texts = decide([{'text': LONG_TEXT, 'rects': 3, 'top_rects': 2, 'underlines': 15}] * 3)
 assert ok is True and len(texts) == 3 and all(len(t) >= 50 for t in texts)
 # 小文档（<= 6 页）出现 1 页正文配图：不再宽容，整本不走快路径
 assert decide([{'text': LONG_TEXT}, {'text': LONG_TEXT, 'body_image': True}, {'text': LONG_TEXT}])[0] is False

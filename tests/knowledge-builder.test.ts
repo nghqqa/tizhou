@@ -1326,7 +1326,7 @@ describe('publish gate and direct-batch asset isolation', () => {
       expect(first.artifacts).toHaveLength(0)
 
       failing.solution = false
-      service.retryJob(first.id)
+      await service.retryJob(first.id)
       const retried = await waitForJob(service, first.id)
       expect(retried.files.map((file) => file.state)).toEqual(['ready', 'ready'])
       expect(retried.artifacts).toHaveLength(3)
@@ -1359,7 +1359,7 @@ describe('publish gate and direct-batch asset isolation', () => {
       expect(first.artifacts).toHaveLength(0)
 
       failing.book = false
-      service.retryJob(first.id)
+      await service.retryJob(first.id)
       const retried = await waitForJob(service, first.id)
       expect(retried.files.map((file) => file.state)).toEqual(['ready', 'ready'])
       expect(retried.artifacts).toHaveLength(3)
@@ -1392,7 +1392,7 @@ describe('publish gate and direct-batch asset isolation', () => {
       service.updateArtifactMarkdown(first.id, editedId, edited)
 
       failing.prose = false
-      service.retryJob(first.id)
+      await service.retryJob(first.id)
       const retried = await waitForJob(service, first.id)
       // 重试文件自己的产物照常入库；已就绪文件的三道题保持原样
       expect(retried.artifacts).toHaveLength(4)

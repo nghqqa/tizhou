@@ -549,6 +549,23 @@ describe('VaultService 地区回填去污染与解析版本', () => {
     // 已对齐：再次引导不再重新解析
     expect(vaults.reindexIfParseVersionStale()).toBeUndefined()
 
+    // 切换到解析版本落后的第二个非内置库后，reindexIfParseVersionStale 触发一次全量重解析，之后不再重复解析
+    const secondRoot = join(directory, 'vault-second')
+    mkdirSync(secondRoot)
+    writeFileSync(join(secondRoot, 'q2.md'), QUESTION.replace('小王不是乙', '小王2不是乙'), 'utf8')
+    const second = vaults.connect(secondRoot)
+    raw.db
+      .prepare('DELETE FROM app_meta WHERE key = ?')
+      .run(`question_parse_version:${second.vault.id}`)
+    database.switchVault(first.vault.id)
+    expect(vaults.reindexIfParseVersionStale()).toBeUndefined()
+    database.switchVault(second.vault.id)
+    const secondRepaired = vaults.reindexIfParseVersionStale()
+    expect(secondRepaired).toBeDefined()
+    expect(secondRepaired?.vault.id).toBe(second.vault.id)
+    expect(secondRepaired?.reused).toBe(0)
+    expect(vaults.reindexIfParseVersionStale()).toBeUndefined()
+
     // 内置示例库不涉及解析版本
     const bareDatabase = new DatabaseService(
       join(directory, 'bare.sqlite'),

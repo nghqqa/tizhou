@@ -204,6 +204,7 @@ export async function renderVlmImagesForJob(params: {
   renderTimeoutMs?: number
 }): Promise<Map<string, string>> {
   const engine = await params.engineStatus()
+  if (engine.installing) throw new Error('转换引擎正在安装或切换，请等待完成后再渲染精校页面')
   if (!engine.available || !engine.pythonPath)
     throw new Error('转换引擎不可用，无法渲染精校页面图片')
   const bySource = new Map<string, number[]>()
@@ -291,7 +292,7 @@ export async function renderEvidencePagesForJob(params: {
   const engine = await params.engineStatus()
   for (const [sourceId, pageNumbers] of bySource) {
     const file = job.files.find((candidate) => candidate.sourceId === sourceId)
-    if (!file || !engine.pythonPath) continue
+    if (!file || engine.installing || !engine.pythonPath) continue
     try {
       const source = params.resolveSourceFile(job, file)
       const dirHash = hash(sourceId).slice(0, 10)

@@ -1055,8 +1055,8 @@ export function parseAnswerGroupsDetailed(lines: string[]): ParsedAnswerGroupsDe
   let sectionTitle: string | undefined
   // 段内偏移：具名段下「第一组/第二组」重置印制题号，段内连续号 = 偏移 + 组内题号（与题本 sectionQuestionNum 同口径）
   let sectionOffset = 0
-  // 当前段内已记录答案的段内连续号（跨组累计，分组标题据此决定是否前进章节号）
-  let sectionNums = new Set<number>()
+  // 当前段内已记录答案的最大段内连续号（即使前面漏识别个别题号，后续分组仍按最大题号顺延，避免覆盖末尾题）
+  let sectionMaxNum = 0
   let inAnswerSection = false
   let inlineSectionOpen = false
   let lastEnd = 0
@@ -1068,7 +1068,7 @@ export function parseAnswerGroupsDetailed(lines: string[]): ParsedAnswerGroupsDe
     bySet.set(`${chapter}-${num}`, answer)
     if (!sectionTitle) return
     const sectionNum = sectionOffset + num
-    sectionNums.add(sectionNum)
+    if (sectionNum > sectionMaxNum) sectionMaxNum = sectionNum
     bySection.set(`${sectionTitle}-${sectionNum}`, answer)
   }
 
@@ -1077,9 +1077,9 @@ export function parseAnswerGroupsDetailed(lines: string[]): ParsedAnswerGroupsDe
     if (!subgroupPending) return
     subgroupPending = false
     if (!(firstNum <= lastEnd && lastEnd > 0)) return
-    if (sectionNums.size > 0) {
+    if (sectionMaxNum > 0) {
       chapter += 1
-      sectionOffset = sectionNums.size
+      sectionOffset = sectionMaxNum
     }
     lastEnd = 0
   }
@@ -1161,7 +1161,7 @@ export function parseAnswerGroupsDetailed(lines: string[]): ParsedAnswerGroupsDe
     chapter += 1
     sectionTitle = isNamedSectionTitle(title) ? normalizeSectionTitle(title) : undefined
     sectionOffset = 0
-    sectionNums = new Set<number>()
+    sectionMaxNum = 0
     lastEnd = 0
   }
 
@@ -1176,7 +1176,7 @@ export function parseAnswerGroupsDetailed(lines: string[]): ParsedAnswerGroupsDe
       chapter += 1
       sectionTitle = undefined
       sectionOffset = 0
-      sectionNums = new Set<number>()
+      sectionMaxNum = 0
       subgroupPending = false
       lastEnd = 0
       inlineSectionOpen = true

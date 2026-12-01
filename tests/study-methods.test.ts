@@ -168,6 +168,10 @@ describe('原创备考方法库与按模块动态解题协议', () => {
       '引导考生自行下笔成文，避免直接代写长篇全文'
     )
     expect(resolveMethodGuideTopic({ query: '申论考试时间分配怎么定' })).toBe('shenlun')
+    expect(resolveMethodGuideTopic({ subject: 'shenlun', query: '大作文时间分配怎么安排' })).toBe(
+      'shenlun'
+    )
+    expect(resolveMethodGuideTopic({ query: '行测和申论的时间分配怎么定' })).toBe('strategy')
     // 无边界的 415 收紧为 415份数法|415法
     expect(resolveMethodGuideTopic({ query: '415联考' })).toBeNull()
     expect(resolveMethodGuideTopic({ query: '415份数法' })).toBe('data-analysis')

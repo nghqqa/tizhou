@@ -20,7 +20,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { copyDirectorySafe, isWithin } from '../utils/common'
 import type { DatabaseService } from './database'
 
-interface MigrationManifest {
+export interface MigrationManifest {
   app: string
   version: number
   exportedAt: string

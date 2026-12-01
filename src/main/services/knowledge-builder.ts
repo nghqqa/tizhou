@@ -375,49 +375,57 @@ export class KnowledgeBuilderService {
 
   async retryJob(id: string, sourceIds?: string[]): Promise<KnowledgeBuildJob> {
     if (this.runningJobId || this.startingJob) throw new Error('已有知识构建任务正在运行')
-    const job = this.loadJob(id)
-    if (['queued', 'running', 'cancelling'].includes(job.status))
-      throw new Error('当前任务尚未结束')
-    const requested = sourceIds?.length ? new Set(sourceIds) : undefined
-    let count = 0
-    for (const file of job.files) {
-      if (
-        (file.state === 'failed' || file.state === 'cancelled') &&
-        (!requested || requested.has(file.sourceId))
-      ) {
-        file.state = 'queued'
-        file.message = undefined
-        file.artifactCount = 0
-        file.chunkCount = 0
-        count += 1
-      }
-    }
-    if (!count) throw new Error('没有可重试的失败或已取消文件')
-    job.cancelRequested = false
-    job.status = 'queued'
-    job.message = undefined
-    job.updatedAt = now()
-    // 被取消过的任务在磁盘上留有 cancelRequested=true：必须显式允许重置，否则 saveJob 会读回
-    // 旧的取消标记并把状态改回 cancelling，重试一启动就立刻再次被判为已取消
-    this.saveJob(job, { allowResetCancel: true })
-    void this.runJob(id).catch((error) => {
-      try {
-        const failed = this.loadJob(id)
-        failed.status = 'failed'
-        failed.message = error instanceof Error ? error.message : '重试任务异常结束'
-        failed.updatedAt = now()
-        this.saveJob(failed)
-      } catch {
-        // 任务目录可能已被移除，忽略落盘失败避免未捕获 rejection
-      } finally {
-        // 只清理本任务的运行态：此时若有另一个任务在跑，不能误清它的互斥标记与子进程
-        if (this.runningJobId === id) {
-          this.runningJobId = undefined
-          this.runningChild = undefined
+    this.startingJob = true
+    try {
+      const engine = await this.engineStatus()
+      if (engine.installing) throw new Error('转换引擎正在安装或切换，请等待完成后再重试任务')
+      const job = this.loadJob(id)
+      if (['queued', 'running', 'cancelling'].includes(job.status))
+        throw new Error('当前任务尚未结束')
+      const requested = sourceIds?.length ? new Set(sourceIds) : undefined
+      let count = 0
+      for (const file of job.files) {
+        if (
+          (file.state === 'failed' || file.state === 'cancelled') &&
+          (!requested || requested.has(file.sourceId))
+        ) {
+          file.state = 'queued'
+          file.message = undefined
+          file.artifactCount = 0
+          file.chunkCount = 0
+          count += 1
         }
       }
-    })
-    return this.jobView(job)
+      if (!count) throw new Error('没有可重试的失败或已取消文件')
+      job.cancelRequested = false
+      job.status = 'queued'
+      job.message = undefined
+      job.updatedAt = now()
+      // 被取消过的任务在磁盘上留有 cancelRequested=true：必须显式允许重置，否则 saveJob 会读回
+      // 旧的取消标记并把状态改回 cancelling，重试一启动就立刻再次被判为已取消
+      this.saveJob(job, { allowResetCancel: true })
+      this.runningJobId = id
+      void this.runJob(id).catch((error) => {
+        try {
+          const failed = this.loadJob(id)
+          failed.status = 'failed'
+          failed.message = error instanceof Error ? error.message : '重试任务异常结束'
+          failed.updatedAt = now()
+          this.saveJob(failed)
+        } catch {
+          // 任务目录可能已被移除，忽略落盘失败避免未捕获 rejection
+        } finally {
+          // 只清理本任务的运行态：此时若有另一个任务在跑，不能误清它的互斥标记与子进程
+          if (this.runningJobId === id) {
+            this.runningJobId = undefined
+            this.runningChild = undefined
+          }
+        }
+      })
+      return this.jobView(job)
+    } finally {
+      this.startingJob = false
+    }
   }
 
   getArtifact(jobId: string, artifactId: string): KnowledgeArtifactDetail {
@@ -809,6 +817,8 @@ export class KnowledgeBuilderService {
     if (!job.artifactIds.includes(artifactId)) throw new Error('产物不属于该任务')
     const artifact = this.loadArtifact(job, artifactId)
     if (artifact.status === 'published') throw new Error('已发布产物不能修改，无需精校')
+    const engine = await this.engineStatus()
+    if (engine.installing) throw new Error('转换引擎正在安装或切换，请等待完成后再精校')
     return runVlmProofreadArtifact({
       job,
       artifact,

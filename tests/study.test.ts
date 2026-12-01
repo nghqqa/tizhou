@@ -1254,7 +1254,7 @@ describe('判断推理「一拖五」防拆散、残题/污染组拦截与自定
         reasoning('gid-dangling', '以下哪项安排是不可能的？', '解析', 'oe-gid-a')
       )
     ).toBe(true)
-    // 仅解析引用条件、题干不悬空的不算孤题
+    // 带 groupId 且缺 material 时：解析含编号条件引用（「条件（1）」/「条件（2）」）同样判为孤题
     expect(
       isOrphanReasoningGroupQuestion(
         reasoning(
@@ -1262,6 +1262,22 @@ describe('判断推理「一拖五」防拆散、残题/污染组拦截与自定
           '根据材料，以下哪项可能为真。',
           '根据条件（2）可知B正确。',
           'oe-gid-c'
+        )
+      )
+    ).toBe(true)
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning('gid-generic-expl', '以下哪项一定为真？', '结合条件（1）得出。', 'oe-gid-e')
+      )
+    ).toBe(true)
+    // 仅泛泛写「根据条件」而无编号条件引用且题干不悬空时仍判非孤题
+    expect(
+      isOrphanReasoningGroupQuestion(
+        reasoning(
+          'gid-weak-expl',
+          '根据材料，以下哪项可能为真。',
+          '根据条件逐项代入排除。',
+          'oe-gid-f'
         )
       )
     ).toBe(false)

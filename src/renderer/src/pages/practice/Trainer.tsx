@@ -220,7 +220,10 @@ export function Trainer({
     }).then((step) => {
       if (cancelled) return
       setFacets(step.facets ?? { years: [], regions: [], papers: [] })
-      if (step.region !== region) setRegion(step.region)
+      if (step.region !== region) {
+        setRegion(step.region)
+        if (!review && !initial) writeStoredRegion('tizhou:practice-region', step.region)
+      }
       if (step.year !== year) setYear(step.year)
       if (step.paper !== paper) setPaper(step.paper)
       if (step.kind === 'categories-failed') {

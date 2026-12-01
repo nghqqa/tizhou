@@ -2816,6 +2816,22 @@ describe('直导解析引擎状态机缺陷修复回归', () => {
     expect(detail.bySection.get('图推刷题1-4')).toBe('B')
   })
 
+  it('前一组漏识别个别题号时，下一组仍按前一组最大题号顺延而不与末尾题碰撞', () => {
+    const detail = parseAnswerGroupsDetailed([
+      '参考答案',
+      '图推刷题 1',
+      '第一组',
+      '1-4：ABCD',
+      '6-10：AABCD',
+      '第二组',
+      '1-5：BBBBB'
+    ])
+    expect(detail.bySection.get('图推刷题1-10')).toBe('D')
+    expect(detail.bySection.get('图推刷题1-11')).toBe('B')
+    expect(detail.bySection.get('图推刷题1-15')).toBe('B')
+    expect(detail.bySet.get('2-1')).toBe('B')
+  })
+
   it('章节/段标题与答案合并同行（表格行或 OCR 粘连）时先切章再提取同行答案', () => {
     const detail = parseAnswerGroupsDetailed([
       '参考答案',

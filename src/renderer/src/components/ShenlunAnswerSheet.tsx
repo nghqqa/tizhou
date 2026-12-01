@@ -155,7 +155,7 @@ export function ShenlunAnswerSheet({
     const next = clampShenlunSheetCaretState(maxLen, {
       caretIndex: domEnd,
       selection: { start: domStart, end: domEnd },
-      dragAnchor: dragAnchorRef.current
+      dragAnchor: domStart
     })
     dragAnchorRef.current = next.dragAnchor
     setCaretIndex((prev) => (prev === next.caretIndex ? prev : next.caretIndex))
