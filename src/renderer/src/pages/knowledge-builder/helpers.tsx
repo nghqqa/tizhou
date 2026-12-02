@@ -78,11 +78,17 @@ export function sourceEvidenceLabel(evidence?: KnowledgeArtifactSummary['sourceE
   return `来源 ${parts.join(' · ')}`
 }
 
-/** OCR 质量摘要：区分文字层页/OCR页/置信度，不与 AI 模型置信度混淆 */
-export function OcrQualitySummary({ report }: { report: OcrQualityReport }): React.JSX.Element {
+/** 格式化 OCR / 结构解析摘要条目：结构解析同样优先显示总页数，区分纯文字层与混合 OCR */
+export function formatOcrQualityParts(report: OcrQualityReport): string[] {
   const parts: string[] = []
   if (report.structured) {
-    parts.push(`结构解析 ${report.ocrPages} 页`)
+    const pages = report.totalPages || report.textLayerPages + report.ocrPages
+    parts.push(`结构解析 ${pages} 页`)
+    if (report.textLayerPages > 0 && report.ocrPages === 0) {
+      parts.push('文字层直取')
+    } else if (report.textLayerPages > 0 && report.ocrPages > 0) {
+      parts.push(`文字层 ${report.textLayerPages} / OCR ${report.ocrPages}`)
+    }
     if (report.tableRegions) parts.push(`表格 ${report.tableRegions}`)
     if (report.figureRegions) parts.push(`图形 ${report.figureRegions}`)
     if (report.removedNoiseLines) parts.push(`剥离噪声 ${report.removedNoiseLines}`)
@@ -95,6 +101,12 @@ export function OcrQualitySummary({ report }: { report: OcrQualityReport }): Rea
     }
   }
   if (report.emptyPages > 0) parts.push(`${report.emptyPages} 页空白`)
+  return parts
+}
+
+/** OCR 质量摘要：区分文字层页/OCR页/置信度，不与 AI 模型置信度混淆 */
+export function OcrQualitySummary({ report }: { report: OcrQualityReport }): React.JSX.Element {
+  const parts = formatOcrQualityParts(report)
   const lowConfRatio = report.ocrLineCount > 0 ? report.lowConfidenceLines / report.ocrLineCount : 0
   const hasWarning =
     report.warnings.length > 0 ||

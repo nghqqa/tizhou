@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { yamlQuote } from '../utils/common'
 import { extractRegionFromText } from '../../shared/region'
 import { classifyShenlunType } from '../../shared/shenlun'
+import { parseEssayPaper } from './shenlun-paper-import'
 import type { PageManifest } from './source-evidence'
 import {
   STRUCTURAL_NOISE_LINE,
@@ -293,7 +294,7 @@ const ESSAY_UNIT_MARK =
   /^#{0,4}\s*【?训练\s*[一二三四五六七八九十百0-9]{1,4}\s*】?\s*[:：]?\s*(.+)$/
 const ESSAY_CHAPTER_MARK = /^#{0,4}\s*第[一二三四五六七八九十百0-9]{1,4}章\s*(.*)$/
 const ESSAY_MATERIAL_HEADER =
-  /^#{0,4}\s*(?:资料|给定资料)\s*[0-9一二三四五六七八九十]{0,3}\s*[:：]?$/
+  /^#{0,4}\s*(?:给定)?(?:资料|材料)\s*[0-9一二三四五六七八九十]{0,3}\s*[:：]?$/
 const ESSAY_REQUIREMENT_MARK = /^#{0,4}\s*要求[:：]\s*(.+)$/
 const ESSAY_ORIGIN_MARK = /^[（(]\s*(\d{4})\s*年?\s*([^)）]{1,24}?)\s*[)）]\s*$/
 // 题干段尾内联真题出处（如「……(2023 年山东 B 卷)」「……(2026年国考市地卷）」）
@@ -1230,6 +1231,8 @@ export interface ParsedEssayUnit {
   lineStart?: number
   /** 提问段行号（材料结束后、提问句所在行区间） */
   promptLineStart?: number
+  /** 绑定材料在输入行数组中的行区间（含端点）：整卷按引用绑定对应材料页用 */
+  materialLineRange?: { start: number; end: number }
 }
 
 export interface ParsedEssayBook {
@@ -1237,8 +1240,18 @@ export interface ParsedEssayBook {
   skipped: number
 }
 
+const ESSAY_FOOTER_PAGE_RE =
+  /^#{0,4}\s*[·•.]?\s*第\s*\d{1,4}\s*页(?:\s*[,，/]\s*共\s*\d{1,4}\s*页)?\s*$/
+const ESSAY_FENBI_WATERMARK_RE = /^#{0,4}\s*(?:Fb\s*)?粉笔(?:公考|模考|APP)?\s*$/i
+
 function isEssayNoiseLine(line: string): boolean {
-  return NOISE.test(line) || ESSAY_LEADER_LINE.test(line) || ESSAY_PAGE_NUMBER.test(line)
+  return (
+    NOISE.test(line) ||
+    ESSAY_LEADER_LINE.test(line) ||
+    ESSAY_PAGE_NUMBER.test(line) ||
+    ESSAY_FOOTER_PAGE_RE.test(line) ||
+    ESSAY_FENBI_WATERMARK_RE.test(line)
+  )
 }
 
 function cleanEssayTitle(value: string): string {
@@ -1466,7 +1479,12 @@ function buildEssayUnit(entry: EssayUnitEntry, seq: number): ParsedEssayUnit | u
   }
 }
 
-export function parseEssayBook(lines: string[]): ParsedEssayBook {
+export { parseEssayPaper }
+
+export function parseEssayBook(
+  lines: string[],
+  options?: { sourceFile?: string }
+): ParsedEssayBook {
   const entries: EssayUnitEntry[] = []
   let chapter = ''
   let promptLine = 0
@@ -1513,6 +1531,9 @@ export function parseEssayBook(lines: string[]): ParsedEssayBook {
     const unit = buildEssayUnit(entry, units.length + 1)
     if (unit) units.push(unit)
     else skipped += 1
+  }
+  if (units.length === 0 && entries.length === 0) {
+    return parseEssayPaper(lines, options)
   }
   return { units, skipped }
 }

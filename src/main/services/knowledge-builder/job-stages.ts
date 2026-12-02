@@ -392,7 +392,7 @@ function classifyDirectFile(params: {
   }
 
   const questions = parseQuestionBook(directLines)
-  const essays = parseEssayBook(directLines)
+  const essays = parseEssayBook(directLines, { sourceFile: file.relativePath })
   const fileTrainingMarks = solutionMarks === 0 ? countEssayTrainingMarks(directLines) : 0
   collector.trainingMarkers += fileTrainingMarks
   const regions = useStructured ? loadStructuredRegions(imagesDir) : undefined
@@ -456,15 +456,16 @@ function classifyDirectFile(params: {
     return
   }
 
-  if (essays.units.length >= questions.length && essays.units.length > 0) {
+  if (essays.units.length >= textUsable && essays.units.length > 0) {
     collector.directEssays.push({
       sourceId: file.sourceId,
       relativePath: file.relativePath,
       units: essays.units,
       linePageMap: fileLinePageMap
     })
+    const hasAnyExplanation = essays.units.some((unit) => Boolean(unit.explanation.trim()))
     file.state = 'ready'
-    file.message = `切出 ${essays.units.length} 道申论题（无参考答案），批次结束后生成待审核产物`
+    file.message = `切出 ${essays.units.length} 道申论题（${hasAnyExplanation ? '含参考解析' : '无参考答案'}），批次结束后生成待审核产物`
     return
   }
 
@@ -828,6 +829,7 @@ async function finalizeDirectBatch(
         region: unit.region,
         paper: unit.paper,
         questionType: 'essay',
+        groupOrder: unit.seq,
         difficulty: 3,
         stem: cleanStem,
         options: [],
@@ -874,7 +876,7 @@ async function finalizeDirectBatch(
         markdown: directQuestionMarkdown(item),
         evidenceExcerpt: cleanStem.slice(0, 80),
         sourceEvidence: buildArtifactEvidence(
-          { lineStart: unit.lineStart },
+          { lineStart: unit.lineStart, materialLineRange: unit.materialLineRange },
           book.sourceId,
           book.relativePath,
           book.linePageMap,
