@@ -32,21 +32,11 @@
   color: var(--tz-ink-3);
   font-size: var(--tz-text-base);
 }
-.dash-header-action {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.dash-target {
-  color: var(--tz-ink-3);
-  font-size: var(--tz-text-sm);
-}
 
 /* 今日任务主区 */
 .today-task {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -58,15 +48,27 @@
   margin-bottom: 14px;
 }
 .today-task-info {
-  min-width: 0;
+  flex: 1 1 280px;
+  min-inline-size: 0;
+}
+.today-task-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
 }
 .today-task-label {
-  display: block;
+  display: inline-block;
   color: var(--tz-vermillion);
   font-size: var(--tz-text-xs);
   font-weight: 700;
   letter-spacing: 0.08em;
-  margin-bottom: 4px;
+}
+.today-task-review-note {
+  color: var(--tz-ink-3);
+  font-size: var(--tz-text-xs);
+  font-weight: 500;
 }
 .today-task-subject {
   display: block;
@@ -83,8 +85,13 @@
 }
 .today-task-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+.today-task-actions .fui-Button {
+  white-space: nowrap;
 }
 
 /* 统计带：紧凑数据仪表 */
@@ -101,7 +108,13 @@
 .stat-strip.three {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+/* 今日工作台 3 项指标：桌面全宽 3 列，窄窗直接折 1 列，避免 2+1 空白列 */
+.stat-strip.dashboard-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .stat-strip-item {
+  display: flex;
+  flex-direction: column;
   padding: 14px 16px;
   background: var(--tz-surface);
 }
@@ -125,6 +138,34 @@
   color: var(--tz-ink-3);
   margin-left: 2px;
 }
+.stat-strip-progress {
+  display: block;
+  appearance: none;
+  inline-size: 100%;
+  block-size: 4px;
+  margin-block-start: 8px;
+  border: 0 solid;
+  border-radius: 2px;
+  background: var(--tz-surface-2);
+  overflow: clip;
+  --stat-progress-fill: var(--tz-vermillion);
+}
+.stat-strip-progress.is-complete {
+  --stat-progress-fill: var(--tz-pine);
+}
+.stat-strip-progress::-webkit-progress-bar {
+  background: transparent;
+}
+.stat-strip-progress::-webkit-progress-value {
+  border-radius: 2px;
+  background: var(--stat-progress-fill);
+  transition: inline-size 180ms ease;
+}
+.stat-strip-progress::-moz-progress-bar {
+  border-radius: 2px;
+  background: var(--stat-progress-fill);
+  transition: inline-size 180ms ease;
+}
 .stat-strip-bar {
   height: 3px;
   margin-top: 8px;
@@ -140,7 +181,8 @@
 }
 .stat-strip-detail {
   display: block;
-  margin-top: 4px;
+  margin-block-start: auto;
+  padding-block-start: 6px;
   color: var(--tz-ink-3);
   font-size: var(--tz-text-xs);
 }
@@ -203,6 +245,15 @@
   gap: 12px;
   padding: 10px 0;
   border-bottom: 1px solid var(--tz-border);
+}
+.mastery-row.is-two-col {
+  grid-template-columns: minmax(90px, auto) minmax(0, 1fr);
+}
+.mastery-recommended-note {
+  color: var(--tz-ink-3);
+  font-size: var(--tz-text-xs);
+  white-space: nowrap;
+  justify-self: end;
 }
 .mastery-row:last-child {
   border-bottom: 0;
@@ -316,6 +367,11 @@
 }
 .mastery-action:active {
   background: var(--tz-vermillion-bg);
+}
+.mastery-action:focus-visible,
+.dash-countdown-pill:focus-visible {
+  outline: 2px solid var(--tz-vermillion);
+  outline-offset: 2px;
 }
 
 /* 训练节奏空态行 */

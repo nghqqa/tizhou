@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { Button, Input, ProgressBar } from '@fluentui/react-components'
 import {
   ArrowRightIcon,
+  BookOpenTextIcon,
   BrainIcon,
   CalendarCheckIcon,
-  ChartLineUpIcon,
   ExamIcon,
+  FolderOpenIcon,
   LightningIcon,
   PlayIcon,
   TargetIcon
@@ -14,9 +15,21 @@ import { useNavigate } from 'react-router-dom'
 import { formatDate } from '../api'
 import { SpeedCalcWarmupDialog } from '../components/SpeedCalcWarmupDialog'
 import { Section } from '../components/ui'
+import {
+  buildDashboardTodayPlan,
+  buildPracticeRoute,
+  findWeakestSubject,
+  getSubjectLabel,
+  type DashboardTodayPlan
+} from '../services/dashboard-helpers'
 import { computeExamCountdown } from '../services/study-helpers'
 import { useAppStore } from '../store'
-import { planItemActionLabel, planItemRoute, type DashboardData } from '@shared/contracts'
+import {
+  planItemActionLabel,
+  planItemRoute,
+  type DashboardData,
+  type Subject
+} from '@shared/contracts'
 
 const DAILY_QUOTES = [
   '不积跬步，无以至千里',
@@ -28,12 +41,6 @@ const DAILY_QUOTES = [
   '温故而知新，可以为师矣'
 ]
 
-const SUBJECT_LABELS: Record<string, string> = {
-  xingce: '行测',
-  shenlun: '申论',
-  common: '公基'
-}
-
 function getQuote(): string {
   return DAILY_QUOTES[new Date().getDate() % DAILY_QUOTES.length]!
 }
@@ -42,14 +49,6 @@ function formatToday(): string {
   const now = new Date()
   const weeks = ['日', '一', '二', '三', '四', '五', '六']
   return `${now.getMonth() + 1} 月 ${now.getDate()} 日 · 星期${weeks[now.getDay()]}`
-}
-
-function findWeakest(
-  dashboard: DashboardData
-): { subject: string; accuracy: number; attempts: number } | undefined {
-  const mastered = dashboard.subjectMastery.filter((item) => item.attempts > 0)
-  if (!mastered.length) return undefined
-  return mastered.reduce((weakest, item) => (item.accuracy < weakest.accuracy ? item : weakest))
 }
 
 function currentPlanDay(startDate: string, durationDays: number): number {
@@ -90,69 +89,53 @@ function buildCalendar(
   return cells
 }
 
-/* ── 统计带 ────────────────────────────────────────────── */
-function StatStrip({ dashboard }: { dashboard: DashboardData }): React.JSX.Element {
-  const targetProgress = dashboard.dailyTarget ? dashboard.todayAttempts / dashboard.dailyTarget : 0
-  const items = [
-    {
-      label: '今日完成',
-      value: dashboard.todayAttempts,
-      suffix: ` / ${dashboard.dailyTarget} 题`,
-      progress: Math.min(1, targetProgress),
-      detail:
-        dashboard.todayAttempts >= dashboard.dailyTarget
-          ? '已达成'
-          : `还差 ${Math.max(0, dashboard.dailyTarget - dashboard.todayAttempts)} 题`
-    },
-    {
-      label: '累计正确率',
-      value: dashboard.accuracy,
-      suffix: '%',
-      progress: dashboard.accuracy / 100,
-      detail:
-        dashboard.todayAttempts > 0 ||
-        dashboard.accuracy > 0 ||
-        dashboard.subjectMastery.some((item) => item.attempts > 0)
-          ? '全部有效作答'
-          : '暂无数据'
-    },
-    {
-      label: '到期复习',
-      value: dashboard.dueReviews,
-      suffix: ' 题',
-      progress: dashboard.dueReviews > 0 ? 1 : 0,
-      detail: dashboard.dueReviews > 0 ? '待处理' : '暂无到期'
-    },
-    {
-      label: '今日投入',
-      value: dashboard.todayMinutes,
-      suffix: ' 分钟',
-      progress: Math.min(1, dashboard.todayMinutes / 60),
-      detail: `连续 ${dashboard.studyStreak} 天`
-    }
-  ]
+/* ── 今日指标带（3 列自然排布，无重复到期复习与连续天数） ──────── */
+function StatStrip({
+  dashboard,
+  plan
+}: {
+  dashboard: DashboardData
+  plan: DashboardTodayPlan
+}): React.JSX.Element {
+  const { dailyGoal } = plan
   return (
-    <div className="stat-strip">
-      {items.map((item) => (
-        <div className="stat-strip-item" key={item.label}>
-          <span className="stat-strip-label">{item.label}</span>
-          <strong className="stat-strip-value">
-            {item.value}
-            <small>{item.suffix}</small>
-          </strong>
-          <div className="stat-strip-bar">
-            <div className="stat-strip-bar-fill" style={{ width: `${item.progress * 100}%` }} />
-          </div>
-          <span className="stat-strip-detail">{item.detail}</span>
-        </div>
-      ))}
+    <div className="stat-strip dashboard-stats">
+      <div className="stat-strip-item">
+        <span className="stat-strip-label">今日已完成</span>
+        <strong className="stat-strip-value">
+          {dailyGoal.completed}
+          <small> / {dailyGoal.target} 题</small>
+        </strong>
+        <progress
+          className={`stat-strip-progress${dailyGoal.achieved ? ' is-complete' : ''}`}
+          value={Math.min(dailyGoal.completed, dailyGoal.target)}
+          max={dailyGoal.target}
+          aria-label={`今日已完成 ${dailyGoal.completed} / ${dailyGoal.target} 题`}
+        />
+        <span className="stat-strip-detail">{dailyGoal.detail}</span>
+      </div>
+      <div className="stat-strip-item">
+        <span className="stat-strip-label">累计正确率</span>
+        <strong className="stat-strip-value">
+          {dashboard.accuracy}
+          <small>%</small>
+        </strong>
+        <span className="stat-strip-detail">{plan.accuracyDetail}</span>
+      </div>
+      <div className="stat-strip-item">
+        <span className="stat-strip-label">今日投入</span>
+        <strong className="stat-strip-value">
+          {dashboard.todayMinutes}
+          <small> 分钟</small>
+        </strong>
+        <span className="stat-strip-detail">{plan.minutesDetail}</span>
+      </div>
     </div>
   )
 }
 
-/* ── 训练节奏 ──────────────────────────────────────────── */
+/* ── 训练节奏（连续学习天数唯一展示位） ──────────────────────── */
 function TrainingRhythm({ dashboard }: { dashboard: DashboardData }): React.JSX.Element {
-  const navigate = useNavigate()
   const cells = buildCalendar(dashboard)
   const hasData = cells.some((c) => c.attempts > 0)
   const maxAttempts = Math.max(...cells.map((c) => c.attempts), 1)
@@ -193,20 +176,27 @@ function TrainingRhythm({ dashboard }: { dashboard: DashboardData }): React.JSX.
       </div>
       {!hasData && (
         <div className="empty-compact" style={{ marginTop: 8 }}>
-          <span>完成第一组训练后开始记录</span>
-          <button type="button" className="mastery-action" onClick={() => navigate('/practice')}>
-            开始 <ArrowRightIcon size={12} />
-          </button>
+          <span>
+            {dashboard.totalQuestions > 0
+              ? '完成第一组训练后开始记录'
+              : '导入题库并完成训练后开始记录'}
+          </span>
         </div>
       )}
     </Section>
   )
 }
 
-/* ── 科目掌握 ──────────────────────────────────────────── */
-function SubjectMastery({ dashboard }: { dashboard: DashboardData }): React.JSX.Element {
+/* ── 科目掌握（移除与首页推荐重复的补强按钮与底部重复复习链接） ── */
+function SubjectMastery({
+  dashboard,
+  recommendedSubject
+}: {
+  dashboard: DashboardData
+  recommendedSubject?: Subject
+}): React.JSX.Element {
   const navigate = useNavigate()
-  const weakest = findWeakest(dashboard)
+  const weakest = findWeakestSubject(dashboard)
   const hasData = dashboard.subjectMastery.some((item) => item.attempts > 0)
   const sorted = [...dashboard.subjectMastery].sort((a, b) => {
     if (a.attempts === 0 && b.attempts === 0) return 0
@@ -214,37 +204,67 @@ function SubjectMastery({ dashboard }: { dashboard: DashboardData }): React.JSX.
     if (b.attempts === 0) return -1
     return a.accuracy - b.accuracy
   })
+
   if (!hasData) {
     return (
       <Section title="科目掌握" description="能力画像来自真实作答">
         <div className="empty-compact">
-          <TargetIcon size={22} className="muted" />
+          <TargetIcon size={22} className="muted" aria-hidden />
           <div>
-            <strong>完成第一组训练，开始建立能力画像</strong>
+            <strong>
+              {dashboard.totalQuestions > 0
+                ? '完成第一组训练，开始建立能力画像'
+                : '导入题库后开始建立能力画像'}
+            </strong>
             <p>系统根据正确率和错题自动生成各科目掌握度。</p>
           </div>
-          <button type="button" className="mastery-action" onClick={() => navigate('/practice')}>
-            开始第一组训练 <ArrowRightIcon size={12} />
-          </button>
+        </div>
+        <div className="mastery-actions">
+          {dashboard.totalQuestions > 0 ? (
+            <button type="button" className="mastery-action" onClick={() => navigate('/diagnosis')}>
+              能力诊断 <ArrowRightIcon size={12} aria-hidden />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="mastery-action"
+              onClick={() => navigate('/knowledge-builder')}
+            >
+              前往知识库工坊 <ArrowRightIcon size={12} aria-hidden />
+            </button>
+          )}
         </div>
       </Section>
     )
   }
+
+  const hasOtherSubjectAction = sorted.some((item) => item.subject !== recommendedSubject)
+
   return (
     <Section
       title="科目掌握"
       description={
         weakest
-          ? `「${SUBJECT_LABELS[weakest.subject] ?? weakest.subject}」掌握度最低，建议优先补强。`
+          ? weakest.subject === recommendedSubject
+            ? `「${weakest.label}」当前正确率最低，已在上方优先推荐。`
+            : `「${weakest.label}」掌握度最低，建议优先补强。`
           : undefined
       }
     >
       <div className="mastery-list">
         {sorted.map((item) => {
-          const label = SUBJECT_LABELS[item.subject] ?? item.subject
+          const label = getSubjectLabel(item.subject)
           const isWeak = weakest?.subject === item.subject
+          const isRecommended = recommendedSubject === item.subject
+          const rowClass = [
+            'mastery-row',
+            isWeak ? 'mastery-row-weak' : '',
+            hasOtherSubjectAction ? '' : 'is-two-col'
+          ]
+            .filter(Boolean)
+            .join(' ')
           return (
-            <div className={`mastery-row ${isWeak ? 'mastery-row-weak' : ''}`} key={item.subject}>
+            <div className={rowClass} key={item.subject}>
               <div className="mastery-info">
                 <strong>
                   {label}
@@ -258,28 +278,32 @@ function SubjectMastery({ dashboard }: { dashboard: DashboardData }): React.JSX.
                 </div>
                 <span className="mastery-percent">{item.accuracy}%</span>
               </div>
-              <button
-                type="button"
-                className="mastery-action"
-                onClick={() =>
-                  navigate(
-                    `/practice?mode=adaptive&count=${Math.min(12, item.attempts > 0 ? 10 : 10)}&subject=${item.subject}&recommended=${SUBJECT_LABELS[item.subject] ?? item.subject}`
-                  )
-                }
-              >
-                {isWeak ? '补强' : '训练'} <ArrowRightIcon size={12} />
-              </button>
+              {!isRecommended ? (
+                <button
+                  type="button"
+                  className="mastery-action"
+                  aria-label={`训练${label}`}
+                  onClick={() =>
+                    navigate(
+                      buildPracticeRoute({
+                        count: 10,
+                        subject: item.subject
+                      })
+                    )
+                  }
+                >
+                  训练 <ArrowRightIcon size={12} aria-hidden />
+                </button>
+              ) : hasOtherSubjectAction ? (
+                <span className="mastery-recommended-note">上方已推荐</span>
+              ) : null}
             </div>
           )
         })}
       </div>
       <div className="mastery-actions">
-        <button type="button" className="mastery-action" onClick={() => navigate('/review')}>
-          {dashboard.dueReviews ? `${dashboard.dueReviews} 题待复习` : '错题复习'}{' '}
-          <ArrowRightIcon size={12} />
-        </button>
         <button type="button" className="mastery-action" onClick={() => navigate('/diagnosis')}>
-          能力诊断 <ArrowRightIcon size={12} />
+          能力诊断 <ArrowRightIcon size={12} aria-hidden />
         </button>
       </div>
     </Section>
@@ -302,12 +326,9 @@ export function DashboardPage(): React.JSX.Element {
   const e2eMode = new URLSearchParams(window.location.search).get('e2e') === '1'
   const [e2eCrash, setE2eCrash] = useState(false)
   if (e2eMode && e2eCrash) throw new Error('E2E：模拟页面渲染崩溃')
-  const weakest = findWeakest(dashboard)
-  const hasTraining =
-    dashboard.todayAttempts > 0 || dashboard.subjectMastery.some((s) => s.attempts > 0)
-  const remaining = Math.max(0, dashboard.dailyTarget - dashboard.todayAttempts)
-  const suggestCount = weakest ? Math.min(12, remaining || 10) : 10
-  const estimatedMin = Math.max(5, Math.round(suggestCount * 0.8))
+
+  const plan = buildDashboardTodayPlan(dashboard)
+  const isEmptyBank = plan.state === 'empty-bank'
 
   return (
     <div className="page">
@@ -324,7 +345,7 @@ export function DashboardPage(): React.JSX.Element {
           <h1 className="dash-quote">{getQuote()}</h1>
           <p className="dash-subtitle">
             {dashboard.totalQuestions > 0
-              ? `知识库 ${dashboard.totalQuestions} 道题 · 连续学习 ${dashboard.studyStreak} 天`
+              ? `知识库 ${dashboard.totalQuestions} 道题`
               : '先导入题库，再开始训练'}
           </p>
           <div className="dash-countdown-row">
@@ -370,7 +391,7 @@ export function DashboardPage(): React.JSX.Element {
                   setEditingGoal(true)
                 }}
               >
-                <CalendarCheckIcon size={13} />
+                <CalendarCheckIcon size={13} aria-hidden />
                 {countdown.status === 'upcoming'
                   ? `距 ${data.settings.examGoalName || '目标考试'} 还有 ${countdown.daysLeft} 天`
                   : countdown.status === 'today'
@@ -387,83 +408,50 @@ export function DashboardPage(): React.JSX.Element {
                   setEditingGoal(true)
                 }}
               >
-                <CalendarCheckIcon size={13} />
+                <CalendarCheckIcon size={13} aria-hidden />
                 设置目标考试倒计时
               </button>
             )}
           </div>
         </div>
-        <div className="dash-header-action">
-          <Button
-            appearance="primary"
-            size="large"
-            icon={<PlayIcon weight="fill" />}
-            onClick={() =>
-              navigate(
-                `/practice?mode=adaptive&count=${remaining || 10}${
-                  weakest
-                    ? `&subject=${weakest.subject}&recommended=${SUBJECT_LABELS[weakest.subject] ?? weakest.subject}`
-                    : ''
-                }`
-              )
-            }
-          >
-            开始训练
-          </Button>
-          <span className="dash-target">
-            今日目标 {dashboard.dailyTarget} 题 · 预计 {estimatedMin} 分钟
-          </span>
-        </div>
       </div>
 
-      {/* 今日任务主区 */}
+      {/* 今日任务主区（唯一主训练入口 + 唯一到期复习入口 + 速算热身次要操作） */}
       <div className="today-task">
         <div className="today-task-info">
-          {hasTraining && weakest ? (
-            <>
-              <span className="today-task-label">今日补强</span>
-              <strong className="today-task-subject">
-                {SUBJECT_LABELS[weakest.subject] ?? weakest.subject}
-              </strong>
-              <span className="today-task-detail">
-                正确率 {weakest.accuracy}% · 建议 {suggestCount} 题 · 约 {estimatedMin} 分钟
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="today-task-label">今日任务</span>
-              <strong className="today-task-subject">完成第一组训练</strong>
-              <span className="today-task-detail">
-                完成 10 题后，系统会根据正确率生成你的补强建议
-              </span>
-            </>
-          )}
+          <div className="today-task-label-row">
+            <span className="today-task-label">{plan.eyebrow}</span>
+            {plan.noDueReviewNote && (
+              <span className="today-task-review-note">{plan.noDueReviewNote}</span>
+            )}
+          </div>
+          <strong className="today-task-subject">{plan.headline}</strong>
+          <span className="today-task-detail">{plan.detail}</span>
         </div>
         <div className="today-task-actions">
           <Button
-            appearance={hasTraining ? 'secondary' : 'primary'}
-            icon={<TargetIcon weight="fill" />}
-            onClick={() =>
-              navigate(
-                `/practice?mode=adaptive&count=${suggestCount}${
-                  weakest
-                    ? `&subject=${weakest.subject}&recommended=${SUBJECT_LABELS[weakest.subject] ?? weakest.subject}`
-                    : '&recommended=首组训练'
-                }`
-              )
-            }
+            appearance="primary"
+            icon={isEmptyBank ? <BookOpenTextIcon weight="fill" /> : <PlayIcon weight="fill" />}
+            onClick={() => navigate(plan.primaryAction.to)}
           >
-            {hasTraining
-              ? `补 ${SUBJECT_LABELS[weakest?.subject ?? 'xingce'] ?? '薄弱科目'}`
-              : '开始第一组训练'}
+            {plan.primaryAction.label}
           </Button>
-          {dashboard.dueReviews > 0 && (
+          {plan.secondaryImportAction && (
             <Button
-              appearance="subtle"
-              icon={<CalendarCheckIcon />}
-              onClick={() => navigate('/review')}
+              appearance="secondary"
+              icon={<FolderOpenIcon />}
+              onClick={() => navigate(plan.secondaryImportAction!.to)}
             >
-              复习 {dashboard.dueReviews} 题
+              {plan.secondaryImportAction.label}
+            </Button>
+          )}
+          {plan.dueReviewAction && (
+            <Button
+              appearance="secondary"
+              icon={<CalendarCheckIcon />}
+              onClick={() => navigate(plan.dueReviewAction!.to)}
+            >
+              {plan.dueReviewAction.label}
             </Button>
           )}
           <Button appearance="subtle" icon={<LightningIcon />} onClick={() => setWarmupOpen(true)}>
@@ -473,12 +461,12 @@ export function DashboardPage(): React.JSX.Element {
       </div>
 
       {/* 统计带 */}
-      <StatStrip dashboard={dashboard} />
+      <StatStrip dashboard={dashboard} plan={plan} />
 
       {/* 节奏 + 掌握 */}
       <div className="dashboard-grid">
         <TrainingRhythm dashboard={dashboard} />
-        <SubjectMastery dashboard={dashboard} />
+        <SubjectMastery dashboard={dashboard} recommendedSubject={plan.recommendedSubject} />
       </div>
 
       {/* 继续进行 + 最近作答 */}
@@ -498,7 +486,7 @@ export function DashboardPage(): React.JSX.Element {
                         已答 {activeAnsweredCount} / {dashboard.activeExam.questionIds.length} 题
                       </span>
                     </div>
-                    <ExamIcon size={20} className="accent" />
+                    <ExamIcon size={20} className="accent" aria-hidden />
                   </div>
                   <ProgressBar
                     value={
@@ -514,32 +502,35 @@ export function DashboardPage(): React.JSX.Element {
                     style={{ marginTop: 10 }}
                     onClick={() => navigate('/exam/run')}
                   >
-                    继续模考 <ArrowRightIcon size={12} />
+                    继续模考 <ArrowRightIcon size={12} aria-hidden />
                   </button>
                 </div>
               )
             })()
           ) : dashboard.activePlan ? (
             (() => {
-              const plan = dashboard.activePlan!
-              const todayDay = currentPlanDay(plan.startDate, plan.durationDays)
-              const undone = plan.items.filter((item) => !item.done)
+              const activePlan = dashboard.activePlan!
+              const todayDay = currentPlanDay(activePlan.startDate, activePlan.durationDays)
+              const undone = activePlan.items.filter((item) => !item.done)
               const nextItem = undone.find((item) => item.day === todayDay) ?? undone[0]
               return (
                 <div>
                   <div className="data-row">
                     <div>
-                      <strong>{plan.title}</strong>
+                      <strong>{activePlan.title}</strong>
                       <span>
                         {nextItem
                           ? `下一步：第 ${nextItem.day} 天 · ${nextItem.title}（${nextItem.completed}/${nextItem.target}）`
-                          : plan.focus.join(' · ')}
+                          : activePlan.focus.join(' · ')}
                       </span>
                     </div>
-                    <BrainIcon size={20} className="accent" />
+                    <BrainIcon size={20} className="accent" aria-hidden />
                   </div>
                   <ProgressBar
-                    value={plan.items.filter((i) => i.done).length / Math.max(1, plan.items.length)}
+                    value={
+                      activePlan.items.filter((i) => i.done).length /
+                      Math.max(1, activePlan.items.length)
+                    }
                     style={{ marginTop: 10 }}
                   />
                   <div className="button-row" style={{ marginTop: 10 }}>
@@ -557,7 +548,7 @@ export function DashboardPage(): React.JSX.Element {
                       className="mastery-action"
                       onClick={() => navigate('/diagnosis')}
                     >
-                      查看计划 <ArrowRightIcon size={12} />
+                      查看计划 <ArrowRightIcon size={12} aria-hidden />
                     </button>
                   </div>
                   <span className="muted" style={{ display: 'block', marginTop: 6, fontSize: 12 }}>
@@ -566,15 +557,31 @@ export function DashboardPage(): React.JSX.Element {
                 </div>
               )
             })()
-          ) : (
+          ) : isEmptyBank ? (
             <div className="empty-compact">
-              <span>今天还没有训练记录</span>
+              <span>导入题库后可在此续练模考或学习计划</span>
               <button
                 type="button"
                 className="mastery-action"
-                onClick={() => navigate('/practice')}
+                onClick={() => navigate('/knowledge-builder')}
               >
-                开始训练 <ArrowRightIcon size={12} />
+                导入题库 <ArrowRightIcon size={12} aria-hidden />
+              </button>
+            </div>
+          ) : (
+            <div className="empty-compact">
+              <span>
+                {dashboard.todayAttempts > 0
+                  ? '当前没有进行中的模考或学习计划'
+                  : '今天还没有进行中的模考或学习计划'}
+              </span>
+              <button
+                type="button"
+                className="mastery-action"
+                onClick={() => navigate(dashboard.todayAttempts > 0 ? '/exam' : '/practice')}
+              >
+                {dashboard.todayAttempts > 0 ? '去模考' : '自主选题'}{' '}
+                <ArrowRightIcon size={12} aria-hidden />
               </button>
             </div>
           )}
@@ -601,6 +608,17 @@ export function DashboardPage(): React.JSX.Element {
                 </li>
               ))}
             </ul>
+          ) : isEmptyBank ? (
+            <div className="empty-compact">
+              <span>导入题库并作答后，这里会记录你的错题和笔记</span>
+              <button
+                type="button"
+                className="mastery-action"
+                onClick={() => navigate('/knowledge-builder')}
+              >
+                导入题库 <ArrowRightIcon size={12} aria-hidden />
+              </button>
+            </div>
           ) : (
             <div className="empty-compact">
               <span>完成一道题后，这里会保留你的错题和笔记</span>
@@ -609,7 +627,7 @@ export function DashboardPage(): React.JSX.Element {
                 className="mastery-action"
                 onClick={() => navigate('/practice')}
               >
-                开始 <ArrowRightIcon size={12} />
+                前往练习 <ArrowRightIcon size={12} aria-hidden />
               </button>
             </div>
           )}
