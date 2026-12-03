@@ -95,7 +95,12 @@
 
 📚 **[题库导入指南](docs/question-bank-import.md)**：三种导入渠道与题库格式说明
 
-> 题舟不分发任何题目内容（版权原因）：内置的示例题库仅供体验功能，正式题库请使用你自己拥有的资料导入。
+### 第三方题库参考
+
+题舟内置示例题库供体验。以下第三方题库由上游项目提供，题舟不随应用分发。请按各项目的使用条款获取资料，再参照上方指南导入本地。
+
+- **行测真题**：`ERRRC/xingcezhenti` 整理了行测题目、配图与解析，供个人学习使用。整库转载或镜像须事先取得书面授权。[项目主页](https://github.com/ERRRC/xingcezhenti) · [使用条款](https://github.com/ERRRC/xingcezhenti/blob/main/LICENSE)
+- **申论真题与材料**：`ERRRC/kaogong-shuati` 收录了申论题目及配套材料。上游注明题库数据仅供个人学习备考，请勿商用或二次分发。[项目主页及版权说明](https://github.com/ERRRC/kaogong-shuati#readme)
 
 ## 隐私承诺
 
