@@ -6,6 +6,7 @@ import type {
   AgentToolStep
 } from '@shared/contracts'
 import { invoke } from '../api'
+import { getTransport } from '../transport'
 
 export interface AgentRunCallbacks {
   onStatus?: (text: string) => void
@@ -28,7 +29,7 @@ export async function runAgentChat(
   callbacks?: AgentRunCallbacks
 ): Promise<{ requestId: string; result: AgentRunResult }> {
   const requestId = input.requestId ?? makeAgentRequestId()
-  const unsubscribe = window.workbench?.onAgentEvent?.((event: AgentStreamEvent) => {
+  const unsubscribe = getTransport().onAgentEvent((event: AgentStreamEvent) => {
     if (event.requestId !== requestId) return
     switch (event.type) {
       case 'status':

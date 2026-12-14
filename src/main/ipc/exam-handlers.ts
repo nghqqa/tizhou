@@ -1,5 +1,5 @@
 import { orderExamQuestionsByModule } from '../services/study'
-import type { IpcContext, IpcHandlerMap } from './types'
+import type { BusinessContext, IpcHandlerMap } from './types'
 
 type ExamHandlerKeys =
   | 'exam.create'
@@ -14,7 +14,7 @@ type ExamHandlerKeys =
   | 'exam.createShenlunPaper'
   | 'exam.paperMatrix'
 
-export function createExamHandlers(ctx: IpcContext): Pick<IpcHandlerMap, ExamHandlerKeys> {
+export function createExamHandlers(ctx: BusinessContext): Pick<IpcHandlerMap, ExamHandlerKeys> {
   const { database, study, isE2EMode } = ctx
   // E2E 注入点：WORKBENCH_E2E_FAIL_SAVE=once 时第一次 exam.save 抛错（验证交卷阻止与重试）
   let e2eExamSaveFailedOnce = false

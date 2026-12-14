@@ -1,4 +1,5 @@
 import type { WorkbenchMethod, WorkbenchRequest, WorkbenchResult } from '@shared/contracts'
+import { getTransport } from './transport'
 
 export function invoke<M extends WorkbenchMethod>(
   request: Extract<WorkbenchRequest, { method: M }>
@@ -6,7 +7,7 @@ export function invoke<M extends WorkbenchMethod>(
 export function invoke<T>(request: WorkbenchRequest): Promise<T>
 export async function invoke<T>(request: WorkbenchRequest): Promise<T> {
   try {
-    return await window.workbench.invoke<T>(request)
+    return await getTransport().invoke<T>(request)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(message.replace(/^Error invoking remote method '[^']+': Error:\s*/, ''))

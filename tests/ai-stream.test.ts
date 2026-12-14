@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseService } from '../src/main/services/database'
+import { AesGcmSecretCipher } from '../src/main/services/secret-cipher'
 import {
   AiService,
   consumeSseStream,
@@ -14,14 +15,8 @@ import { StudyService } from '../src/main/services/study'
 import { extractShenlunStreamPreview } from '../src/renderer/src/services/ai-stream'
 import type { AiMessage } from '../src/shared/contracts'
 
-vi.mock('electron', () => ({
-  safeStorage: {
-    isEncryptionAvailable: () => true,
-    encryptString: (value: string) => Buffer.from(`enc:${value}`, 'utf8'),
-    decryptString: (buffer: Buffer) =>
-      Buffer.from(buffer.toString('utf8').replace(/^enc:/, ''), 'utf8')
-  }
-}))
+// 固定测试主密钥的 AES-GCM 加解密器：替代原先 mock 的 Electron safeStorage，真实加解密且不依赖桌面环境
+const cipher = new AesGcmSecretCipher(Buffer.alloc(32, 0x5a))
 
 const tempDirs: string[] = []
 const openDbs: DatabaseService[] = []
@@ -206,7 +201,7 @@ describe('AiService.askStream & cancelStream & Shenlun abort', () => {
     })
 
     const db = makeDb()
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'lmstudio',
       protocol: 'openai-chat',
@@ -248,7 +243,7 @@ describe('AiService.askStream & cancelStream & Shenlun abort', () => {
     })
 
     const db = makeDb()
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'lmstudio',
       protocol: 'openai-chat',
@@ -311,7 +306,7 @@ describe('AiService.askStream & cancelStream & Shenlun abort', () => {
     })
 
     const db = makeDb()
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'lmstudio',
       protocol: 'openai-chat',
@@ -441,7 +436,7 @@ describe('AiService.askStream & cancelStream & Shenlun abort', () => {
     })
 
     const db = makeDb()
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'ollama',
       protocol: 'google-generate-content',
@@ -470,7 +465,7 @@ describe('AiService.askStream & cancelStream & Shenlun abort', () => {
     })
 
     const db = makeDb()
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'lmstudio',
       protocol: 'openai-chat',
@@ -603,7 +598,7 @@ describe('AiService.askStream & cancelStream & Shenlun abort', () => {
 
   it('blocks hex-normalized IPv4-mapped IPv6 SSRF targets', () => {
     const db = makeDb()
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     expect(() =>
       ai.saveConfig({
         provider: 'openai-compatible',
@@ -630,7 +625,7 @@ describe('AiService.askStream & cancelStream & Shenlun abort', () => {
 
   it('clears saved API key when switching provider or host without entering a new key', () => {
     const db = makeDb()
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'deepseek',
       protocol: 'openai-chat',

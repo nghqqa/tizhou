@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import matter from 'gray-matter'
 import { DatabaseService } from '../src/main/services/database'
+import { AesGcmSecretCipher } from '../src/main/services/secret-cipher'
 import {
   KnowledgeBuilderService,
   MAX_AUTO_VLM_PAGES,
@@ -29,14 +30,8 @@ import type {
 } from '../src/shared/contracts'
 import { FEATURE_PROMPTS, sourceEnvelope, taskDataEnvelope } from '../src/shared/prompts'
 
-vi.mock('electron', () => ({
-  safeStorage: {
-    isEncryptionAvailable: () => true,
-    encryptString: (value: string) => Buffer.from(`enc:${value}`, 'utf8'),
-    decryptString: (buffer: Buffer) =>
-      Buffer.from(buffer.toString('utf8').replace(/^enc:/, ''), 'utf8')
-  }
-}))
+// 固定测试主密钥的 AES-GCM 加解密器：替代原先 mock 的 Electron safeStorage，真实加解密且不依赖桌面环境
+const cipher = new AesGcmSecretCipher(Buffer.alloc(32, 0x5a))
 
 const temporaryDirectories: string[] = []
 const openDatabases: DatabaseService[] = []
@@ -207,7 +202,7 @@ describe('AiService 多模态请求构造', () => {
   })
 
   it('单次请求最多 3 张图，超出拒绝', async () => {
-    const service = new AiService(makeDatabase())
+    const service = new AiService(makeDatabase(), cipher)
     const images = Array.from({ length: MAX_VISION_IMAGES_PER_REQUEST + 1 }, () => PROBE_IMAGE)
     await expect(
       service.askVision(
@@ -225,7 +220,7 @@ describe('AiService 多模态请求构造', () => {
   })
 
   it('非法图片载荷（非 data:image 前缀）拒绝', async () => {
-    const service = new AiService(makeDatabase())
+    const service = new AiService(makeDatabase(), cipher)
     await expect(
       service.askVision(
         {
@@ -250,7 +245,7 @@ describe('AiService 多模态请求构造', () => {
   })
 
   it('askVision 远程 provider 指向回环地址被 SSRF 校验拒绝', async () => {
-    const service = new AiService(makeDatabase())
+    const service = new AiService(makeDatabase(), cipher)
     await expect(
       service.askVision(
         { messages: [userWithImage] },
@@ -281,7 +276,7 @@ describe('AiService 多模态请求构造', () => {
     })
     const port = await listen(server)
     try {
-      const service = new AiService(makeDatabase())
+      const service = new AiService(makeDatabase(), cipher)
       const result = await service.askVision(
         { messages: [userWithImage] },
         {
@@ -312,7 +307,7 @@ describe('AiService 多模态请求构造', () => {
     })
     const port = await listen(server)
     try {
-      const service = new AiService(makeDatabase())
+      const service = new AiService(makeDatabase(), cipher)
       await expect(
         service.askVision(
           { messages: [userWithImage] },
@@ -1421,7 +1416,7 @@ describe('AiService.testVlm 探活（开关未开启也可提前验证）', () =
     })
     const port = await listen(server)
     try {
-      const service = new AiService(makeDatabase())
+      const service = new AiService(makeDatabase(), cipher)
       service.saveConfig({
         provider: 'ollama',
         protocol: 'ollama-openai',
@@ -1440,7 +1435,7 @@ describe('AiService.testVlm 探活（开关未开启也可提前验证）', () =
   })
 
   it('reuse-main 主模型未配密钥：探活失败并写入明确 lastError（开关保持关闭）', async () => {
-    const service = new AiService(makeDatabase())
+    const service = new AiService(makeDatabase(), cipher)
     const view = await service.testVlm()
     expect(view.verified).toBe(false)
     expect(view.lastError).toContain('保存主模型 API Key')

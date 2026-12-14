@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Button,
   FluentProvider,
@@ -12,37 +12,23 @@ import {
   ArrowClockwiseIcon,
   ArrowsInSimpleIcon,
   ArrowsOutSimpleIcon,
-  BrainIcon,
-  BookOpenTextIcon,
-  BooksIcon,
-  ChartLineUpIcon,
-  CheckSquareOffsetIcon,
-  ClipboardTextIcon,
-  CompassIcon,
-  ExamIcon,
   GearIcon,
-  HouseIcon,
-  LightbulbFilamentIcon,
   ListChecksIcon,
   MagnifyingGlassIcon,
   MoonIcon,
-  NotePencilIcon,
   QuestionIcon,
-  RobotIcon,
-  SlidersHorizontalIcon,
   SparkleIcon,
-  SquaresFourIcon,
-  StethoscopeIcon,
-  SunIcon,
-  TargetIcon
+  SunIcon
 } from '@phosphor-icons/react'
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import type { AppUpdateStatus } from '@shared/contracts'
 import { darkTheme, lightTheme } from './theme'
 import { useAppStore } from './store'
 import { invoke } from './api'
+import { filterNavGroups } from './nav-items'
 import { hasOpenModal, isEditableTarget, isMacPlatform } from './services/shortcuts'
 import { getUpdateReminderState, normalizeVersionTag } from './services/update-reminder'
+import { getCapabilities, getTransport } from './transport'
 import { LoadingState } from './components/ui'
 import { CommandPalette } from './components/CommandPalette'
 import { MarkdownContent } from './components/MarkdownContent'
@@ -106,59 +92,6 @@ const SettingsPage = lazy(() =>
   import('./pages/settings/SettingsPage').then((module) => ({ default: module.SettingsPage }))
 )
 
-type IconComponent = ComponentType<{
-  size?: number
-  weight?: 'regular' | 'fill' | 'bold'
-  'aria-hidden'?: boolean
-}>
-
-interface NavItem {
-  label: string
-  path: string
-  icon: IconComponent
-}
-
-const groups: Array<{ label: string; items: NavItem[] }> = [
-  { label: '总览', items: [{ label: '今日工作台', path: '/', icon: HouseIcon }] },
-  {
-    label: '训练',
-    items: [
-      { label: '专项练习', path: '/practice', icon: TargetIcon },
-      { label: '错题复习', path: '/review', icon: CheckSquareOffsetIcon },
-      { label: '模拟考试', path: '/exam', icon: ExamIcon }
-    ]
-  },
-  {
-    label: '知识',
-    items: [
-      { label: '知识库工坊', path: '/knowledge-builder', icon: BookOpenTextIcon },
-      { label: '行测知识', path: '/knowledge/xingce', icon: BooksIcon },
-      { label: '行测方法', path: '/thinking/xingce', icon: LightbulbFilamentIcon },
-      { label: '申论知识', path: '/knowledge/shenlun', icon: ClipboardTextIcon },
-      { label: '申论方法', path: '/thinking/shenlun', icon: BrainIcon },
-      { label: '规律中心', path: '/patterns', icon: SquaresFourIcon }
-    ]
-  },
-  {
-    label: '提升',
-    items: [
-      { label: '申论作答', path: '/shenlun-solution', icon: NotePencilIcon },
-      { label: '学习报告', path: '/reports', icon: ChartLineUpIcon },
-      { label: 'AI 助教', path: '/ai', icon: RobotIcon },
-      { label: 'AI 变式训练', path: '/ai-training', icon: SparkleIcon },
-      { label: '能力诊断', path: '/diagnosis', icon: StethoscopeIcon }
-    ]
-  },
-  {
-    label: '系统',
-    items: [
-      { label: '学习环境', path: '/environment', icon: CompassIcon },
-      { label: '模型设置', path: '/model-settings', icon: SlidersHorizontalIcon },
-      { label: '应用设置', path: '/settings', icon: GearIcon }
-    ]
-  }
-]
-
 function AppShell(): React.JSX.Element {
   const {
     data,
@@ -192,6 +125,8 @@ function AppShell(): React.JSX.Element {
     currentVersion: ''
   })
   const isMac = isMacPlatform()
+  const capabilities = getCapabilities()
+  const navGroups = filterNavGroups(capabilities)
   const isDark =
     data?.settings.theme === 'light'
       ? false
@@ -204,14 +139,15 @@ function AppShell(): React.JSX.Element {
   }
 
   useEffect(() => {
+    if (!capabilities.nativeFullscreen) return () => {}
     void invoke<boolean>({ method: 'window.fullscreen.get' })
       .then((fullscreen) => setFullscreen(fullscreen))
       .catch(() => {})
-    return window.workbench?.onFullscreenChanged?.((fullscreen) => {
+    return getTransport().onFullscreenChanged((fullscreen) => {
       setFullscreen(fullscreen)
       setZenMode(fullscreen)
     })
-  }, [setFullscreen, setZenMode])
+  }, [capabilities.nativeFullscreen, setFullscreen, setZenMode])
 
   useEffect(() => {
     const onGlobalKeyDown = (event: KeyboardEvent): void => {
@@ -255,13 +191,14 @@ function AppShell(): React.JSX.Element {
   const updateBusyRef = useRef(false)
 
   useEffect(() => {
+    if (!capabilities.autoUpdate) return () => {}
     let cancelled = false
     void invoke<AppUpdateStatus>({ method: 'app.update.status' })
       .then((status) => {
         if (!cancelled) setUpdateStatus(status)
       })
       .catch(() => {})
-    const unsubscribe = window.workbench?.onUpdateStatus?.((status) => {
+    const unsubscribe = getTransport().onUpdateStatus((status) => {
       if (cancelled) return
       setUpdateStatus(status)
       setUpdateDialog((prev) =>
@@ -284,9 +221,9 @@ function AppShell(): React.JSX.Element {
     })
     return () => {
       cancelled = true
-      unsubscribe?.()
+      unsubscribe()
     }
-  }, [])
+  }, [capabilities.autoUpdate])
 
   const updateReminder = useMemo(
     () =>
@@ -452,7 +389,7 @@ function AppShell(): React.JSX.Element {
           <kbd className="command-kbd">{isMac ? '⌘K' : 'Ctrl+K'}</kbd>
         </button>
         <nav className="main-nav" aria-label="主导航">
-          {groups.map((group) => (
+          {navGroups.map((group) => (
             <div className="nav-group" key={group.label}>
               <div className="nav-group-label">{group.label}</div>
               {group.items.map((item) => {
@@ -483,29 +420,31 @@ function AppShell(): React.JSX.Element {
           >
             <span className="sidebar-footer-label">{isDark ? '浅色模式' : '深色模式'}</span>
           </Button>
-          <Button
-            className="sidebar-update-btn"
-            appearance="subtle"
-            size="small"
-            icon={<ArrowClockwiseIcon size={15} />}
-            aria-label="检查更新"
-            title={
-              updateReminder.mode === 'downloaded'
-                ? `新版本 v${updateReminder.version} 已下载就绪，点击安装`
-                : updateReminder.mode === 'available'
-                  ? `发现新版本 v${updateReminder.version}，点击查看`
-                  : '检查更新'
-            }
-            onClick={() => void checkForUpdates()}
-          >
-            <span className="sidebar-footer-label">检查更新</span>
-            {updateReminder.showSidebarDot && (
-              <span
-                className={`sidebar-update-dot${updateReminder.mode === 'downloaded' ? ' is-downloaded' : ''}`}
-                aria-hidden
-              />
-            )}
-          </Button>
+          {capabilities.autoUpdate && (
+            <Button
+              className="sidebar-update-btn"
+              appearance="subtle"
+              size="small"
+              icon={<ArrowClockwiseIcon size={15} />}
+              aria-label="检查更新"
+              title={
+                updateReminder.mode === 'downloaded'
+                  ? `新版本 v${updateReminder.version} 已下载就绪，点击安装`
+                  : updateReminder.mode === 'available'
+                    ? `发现新版本 v${updateReminder.version}，点击查看`
+                    : '检查更新'
+              }
+              onClick={() => void checkForUpdates()}
+            >
+              <span className="sidebar-footer-label">检查更新</span>
+              {updateReminder.showSidebarDot && (
+                <span
+                  className={`sidebar-update-dot${updateReminder.mode === 'downloaded' ? ' is-downloaded' : ''}`}
+                  aria-hidden
+                />
+              )}
+            </Button>
+          )}
           <Button
             appearance="subtle"
             size="small"
@@ -537,15 +476,17 @@ function AppShell(): React.JSX.Element {
         <div className="zen-topbar" role="toolbar" aria-label="沉浸专注控制">
           <span className="zen-topbar-label">沉浸专注模式</span>
           <div className="zen-topbar-actions">
-            <button
-              type="button"
-              className="zen-chip-btn"
-              title={isFullscreen ? '退出系统全屏 (F11)' : '切换系统全屏 (F11)'}
-              onClick={() => void invoke({ method: 'window.fullscreen.toggle' })}
-            >
-              <ArrowsOutSimpleIcon size={13} aria-hidden />
-              <span>{isFullscreen ? '退出全屏' : '全屏 F11'}</span>
-            </button>
+            {capabilities.nativeFullscreen && (
+              <button
+                type="button"
+                className="zen-chip-btn"
+                title={isFullscreen ? '退出系统全屏 (F11)' : '切换系统全屏 (F11)'}
+                onClick={() => void invoke({ method: 'window.fullscreen.toggle' })}
+              >
+                <ArrowsOutSimpleIcon size={13} aria-hidden />
+                <span>{isFullscreen ? '退出全屏' : '全屏 F11'}</span>
+              </button>
+            )}
             <button
               type="button"
               className="zen-chip-btn"
@@ -569,7 +510,7 @@ function AppShell(): React.JSX.Element {
             </MessageBar>
           </div>
         )}
-        {updateReminder.showBanner && updateStatus && (
+        {capabilities.autoUpdate && updateReminder.showBanner && updateStatus && (
           <div
             className={`update-banner${updateReminder.mode === 'downloaded' ? ' is-downloaded' : ''}`}
             role="status"
@@ -644,7 +585,16 @@ function AppShell(): React.JSX.Element {
               <Route path="/exam" element={<ExamHomePage />} />
               <Route path="/exam/run" element={<ExamRunPage />} />
               <Route path="/exam/result/:id" element={<ExamResultPage />} />
-              <Route path="/knowledge-builder" element={<KnowledgeBuilderPage />} />
+              <Route
+                path="/knowledge-builder"
+                element={
+                  capabilities.knowledgeBuilder ? (
+                    <KnowledgeBuilderPage />
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
+                }
+              />
               <Route
                 path="/knowledge/xingce"
                 element={<KnowledgePage subject="xingce" kind="knowledge" />}
@@ -667,7 +617,12 @@ function AppShell(): React.JSX.Element {
               <Route path="/ai" element={<AiPage />} />
               <Route path="/ai-training" element={<AiTrainingPage />} />
               <Route path="/diagnosis" element={<DiagnosisPage />} />
-              <Route path="/environment" element={<EnvironmentPage />} />
+              <Route
+                path="/environment"
+                element={
+                  capabilities.localVault ? <EnvironmentPage /> : <Navigate to="/" replace />
+                }
+              />
               <Route path="/model-settings" element={<ModelSettingsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
@@ -690,7 +645,7 @@ function AppShell(): React.JSX.Element {
       />
       <ShortcutHelpDialog open={shortcutHelpOpen} onClose={() => setShortcutHelpOpen(false)} />
       <SpeedCalcWarmupDialog open={warmupOpen} onClose={() => setWarmupOpen(false)} />
-      {updateDialog.open && (
+      {capabilities.autoUpdate && updateDialog.open && (
         <div
           className="update-modal-backdrop"
           onMouseDown={(event) => {
@@ -846,7 +801,7 @@ export function App(): React.JSX.Element {
     return () => media.removeEventListener('change', update)
   }, [])
   useEffect(() => {
-    return window.workbench?.onSettingsUpdated?.(syncSettings)
+    return getTransport().onSettingsUpdated(syncSettings)
   }, [syncSettings])
   const isDark =
     settings?.theme === 'light' ? false : settings?.theme === 'system' ? systemDark : true

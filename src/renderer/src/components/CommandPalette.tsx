@@ -5,6 +5,7 @@ import type { KnowledgeDocument, Question } from '@shared/contracts'
 import { matchesSearchTerms } from '@shared/search'
 import { invoke } from '../api'
 import { useImeSearchInput } from '../services/search-input'
+import { getCapabilities } from '../transport'
 import { extractSearchSnippet } from '../services/study-helpers'
 
 interface CommandPaletteProps {
@@ -30,6 +31,8 @@ const STATIC_PAGES: Array<{
   subtitle: string
   path: string
   keywords: string
+  /** 桌面专属能力标记：当前端缺该能力时条目不出现在检索结果 */
+  capability?: 'knowledgeBuilder' | 'localVault'
 }> = [
   {
     id: 'nav-home',
@@ -78,7 +81,8 @@ const STATIC_PAGES: Array<{
     title: '知识库工坊',
     subtitle: '知识 · 导入 PDF/Word/Markdown 题库',
     path: '/knowledge-builder',
-    keywords: '导入 ocr pdf 建库 工坊'
+    keywords: '导入 ocr pdf 建库 工坊',
+    capability: 'knowledgeBuilder'
   },
   {
     id: 'nav-kx',
@@ -148,7 +152,8 @@ const STATIC_PAGES: Array<{
     title: '学习环境',
     subtitle: '系统 · Obsidian 联动与运行时状态',
     path: '/environment',
-    keywords: '环境 obsidian'
+    keywords: '环境 obsidian',
+    capability: 'localVault'
   },
   {
     id: 'nav-models',
@@ -238,9 +243,11 @@ export function CommandPalette({
 
   const entries = useMemo<PaletteEntry[]>(() => {
     const trimmed = search.committedValue.trim()
+    const capabilities = getCapabilities()
     const list: PaletteEntry[] = []
 
     const pageMatches = STATIC_PAGES.filter((item) => {
+      if (item.capability && !capabilities[item.capability]) return false
       if (!trimmed) return true
       return matchesSearchTerms(`${item.title} ${item.subtitle} ${item.keywords}`, trimmed)
     }).slice(0, trimmed ? 8 : 6)
@@ -285,16 +292,18 @@ export function CommandPalette({
           onClose()
         }
       })
-      list.push({
-        id: 'action-fullscreen',
-        group: '页面与快捷操作',
-        title: '切换窗口全屏 (F11)',
-        subtitle: '快捷操作 · 进入或退出考场全屏',
-        run: () => {
-          onClose()
-          void invoke({ method: 'window.fullscreen.toggle' })
-        }
-      })
+      if (getCapabilities().nativeFullscreen) {
+        list.push({
+          id: 'action-fullscreen',
+          group: '页面与快捷操作',
+          title: '切换窗口全屏 (F11)',
+          subtitle: '快捷操作 · 进入或退出考场全屏',
+          run: () => {
+            onClose()
+            void invoke({ method: 'window.fullscreen.toggle' })
+          }
+        })
+      }
     }
 
     if (

@@ -1,8 +1,6 @@
-import { dialog } from 'electron'
 import type { IpcContext, IpcHandlerMap } from './types'
 
 type BuilderHandlerKeys =
-  | 'knowledgeBuilder.source.choose'
   | 'knowledgeBuilder.source.scan'
   | 'knowledgeBuilder.engine.status'
   | 'knowledgeBuilder.engine.install'
@@ -28,17 +26,6 @@ type BuilderHandlerKeys =
 export function createBuilderHandlers(ctx: IpcContext): Pick<IpcHandlerMap, BuilderHandlerKeys> {
   const { knowledgeBuilder } = ctx
   return {
-    'knowledgeBuilder.source.choose': async () => {
-      const win = ctx.getMainWindow()
-      const options = {
-        title: '选择未整理的知识库原料目录',
-        properties: ['openDirectory'] as Array<'openDirectory'>
-      }
-      const selected = win
-        ? await dialog.showOpenDialog(win, options)
-        : await dialog.showOpenDialog(options)
-      return selected.canceled ? undefined : selected.filePaths[0]
-    },
     'knowledgeBuilder.source.scan': (params) => knowledgeBuilder.scan(params.path),
     'knowledgeBuilder.engine.status': () => knowledgeBuilder.engineStatus(),
     'knowledgeBuilder.engine.install': () => knowledgeBuilder.installEngine(),

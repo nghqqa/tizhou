@@ -1,3 +1,5 @@
+import { getTransport } from '../transport'
+
 export interface ShortcutItem {
   keys: string[]
   description: string
@@ -11,7 +13,7 @@ export interface ShortcutGroup {
 }
 
 export function isMacPlatform(): boolean {
-  return typeof window !== 'undefined' && window.workbench?.platform === 'darwin'
+  return getTransport().platform === 'darwin'
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {

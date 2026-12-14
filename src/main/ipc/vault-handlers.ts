@@ -1,10 +1,8 @@
-import { dialog } from 'electron'
-import type { IpcContext, IpcHandlerMap } from './types'
+import type { BusinessContext, IpcHandlerMap } from './types'
 
 type VaultHandlerKeys =
   | 'bootstrap'
   | 'dashboard.get'
-  | 'vault.choose'
   | 'vault.connect'
   | 'vault.reindex'
   | 'vault.list'
@@ -20,11 +18,10 @@ type VaultHandlerKeys =
   | 'vault.normalizeRegions'
   | 'vault.categories'
   | 'vault.facets'
-  | 'vault.asset'
   | 'documents.list'
 
-export function createVaultHandlers(ctx: IpcContext): Pick<IpcHandlerMap, VaultHandlerKeys> {
-  const { database, vaults, ai, knowledgeBuilder } = ctx
+export function createVaultHandlers(ctx: BusinessContext): Pick<IpcHandlerMap, VaultHandlerKeys> {
+  const { database, vaults, ai } = ctx
   return {
     bootstrap: () => {
       // 解析规则升级后（如地区推导去污染）：活动库在本版本首次使用前强制重新解析一次，
@@ -43,17 +40,6 @@ export function createVaultHandlers(ctx: IpcContext): Pick<IpcHandlerMap, VaultH
       }
     },
     'dashboard.get': () => database.getDashboard(),
-    'vault.choose': async () => {
-      const win = ctx.getMainWindow()
-      const options = {
-        title: '选择 Markdown 知识库目录',
-        properties: ['openDirectory'] as Array<'openDirectory'>
-      }
-      const selected = win
-        ? await dialog.showOpenDialog(win, options)
-        : await dialog.showOpenDialog(options)
-      return selected.canceled ? undefined : selected.filePaths[0]
-    },
     'vault.connect': (params) => {
       const connected = vaults.connect(params.path)
       vaults.startWatching()
@@ -91,14 +77,6 @@ export function createVaultHandlers(ctx: IpcContext): Pick<IpcHandlerMap, VaultH
     'vault.normalizeRegions': () => database.normalizeActiveVaultRegions(),
     'vault.categories': (params) => database.listCategories(params),
     'vault.facets': (params) => database.getQuestionFacets(params?.subject, params?.region),
-    'vault.asset': (params) => {
-      try {
-        return vaults.readAssetDataUrl(params.sourceFilePath, params.assetPath)
-      } catch {
-        // 暂存产物（任务 raw 目录）不在知识库内——回退到任务目录校验读取
-        return knowledgeBuilder.readJobAssetDataUrl(params.sourceFilePath, params.assetPath)
-      }
-    },
     'documents.list': (params) => database.listDocuments(params)
   }
 }

@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { app, BrowserWindow, shell } from 'electron'
 import { UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP, clampUiScale } from '../shared/defaults'
+import { ElectronSafeStorageCipher } from './desktop/electron-safe-storage-cipher'
 import { registerIpcHandlers } from './ipc'
 import { AgentRuntime } from './services/agent-runtime'
 import { AiService } from './services/ai'
@@ -279,7 +280,7 @@ async function initialize(): Promise<void> {
   database = new DatabaseService(databasePath, dataDirectory, backupDirectory)
   migration = new MigrationService(database, dataDirectory)
   const vaults = new VaultService(database)
-  const ai = new AiService(database)
+  const ai = new AiService(database, new ElectronSafeStorageCipher())
   const integrations = new IntegrationService(database)
   const study = new StudyService(database, ai)
   const agent = new AgentRuntime(database, study, ai)
@@ -319,6 +320,10 @@ async function initialize(): Promise<void> {
     updater,
     dataDirectory,
     isE2EMode,
+    // 流式事件统一经此推送到主窗口（与改造前各处理器内联的窗口存活检查等价）
+    pushEvent: ({ channel, payload }) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload)
+    },
     getMainWindow: () => mainWindow,
     applyWindowZoom,
     relaunchApp: () => {

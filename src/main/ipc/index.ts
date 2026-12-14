@@ -1,22 +1,41 @@
 import { ipcMain } from 'electron'
 import type { WorkbenchRequest } from '../../shared/contracts'
 import { createBuilderHandlers } from './builder-handlers'
+import { createDesktopHandlers } from './desktop-handlers'
 import { createExamHandlers } from './exam-handlers'
 import { createInsightsAiHandlers } from './insights-ai-handlers'
+import { createSettingsHandlers } from './settings-handlers'
 import { createStudyHandlers } from './study-handlers'
 import { createSystemHandlers } from './system-handlers'
-import type { IpcContext, IpcHandlerMap } from './types'
+import type { BusinessContext, IpcContext, IpcHandlerMap, WorkbenchPushEvent } from './types'
 import { createVaultHandlers } from './vault-handlers'
 
-export type { IpcContext, IpcHandler, IpcHandlerMap } from './types'
+export type {
+  BusinessContext,
+  IpcContext,
+  IpcHandler,
+  IpcHandlerMap,
+  WorkbenchPushEvent
+} from './types'
 
 export function registerIpcHandlers(ctx: IpcContext): void {
+  // 路由分两组：business 是宿主无关的纯业务处理器（Node 服务器可复用），
+  // desktop/system/builder 承载 Electron 宿主专属能力（对话框、窗口、本机文件）
+  const business: BusinessContext = {
+    ...ctx,
+    onSettingsSaved: (saved) => {
+      ctx.applyWindowZoom(saved.uiScale)
+      if (!saved.autoCheckUpdates) ctx.updater.cancelScheduledCheck()
+    }
+  }
   const handlers: IpcHandlerMap = {
-    ...createVaultHandlers(ctx),
+    ...createSettingsHandlers(business),
+    ...createVaultHandlers(business),
+    ...createStudyHandlers(business),
+    ...createExamHandlers(business),
+    ...createInsightsAiHandlers(business),
     ...createBuilderHandlers(ctx),
-    ...createStudyHandlers(ctx),
-    ...createExamHandlers(ctx),
-    ...createInsightsAiHandlers(ctx),
+    ...createDesktopHandlers(ctx),
     ...createSystemHandlers(ctx)
   }
 

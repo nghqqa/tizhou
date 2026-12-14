@@ -7,6 +7,7 @@ import type { Schema } from 'hast-util-sanitize'
 import remarkGfm from 'remark-gfm'
 import type { PluggableList } from 'unified'
 import { invoke } from '../api'
+import { getCapabilities, getTransport } from '../transport'
 
 // 插件与组件映射必须是稳定引用：内联字面量会让 react-markdown 在每次父组件
 // 重渲染时整树重建，图片随之重新走 IPC 加载，表现为点击后闪“正在读取图片”。
@@ -36,6 +37,44 @@ function rememberAsset(key: string, value: string): void {
 }
 
 function VaultImage(props: {
+  src?: string
+  alt?: string
+  sourceFilePath?: string
+}): React.JSX.Element {
+  // 取图方式只看能力标记：网页端拼服务端 HTTP 地址（无 IPC、无缓存），桌面端沿用 vault.asset data URL
+  if (getCapabilities().assetUrlMode === 'http-url') {
+    return <HttpAssetImage {...props} />
+  }
+  return <VaultDataUrlImage {...props} />
+}
+
+function HttpAssetImage(props: {
+  src?: string
+  alt?: string
+  sourceFilePath?: string
+}): React.JSX.Element {
+  // 只记录加载失败的 src：换图后自动脱离旧错误态，不残留
+  const [failure, setFailure] = useState<{ src: string } | null>(null)
+  const { src, alt, sourceFilePath } = props
+  if (!src) return <span className="muted">正在读取图片：{alt || '未命名图片'}</span>
+  if (failure?.src === src) return <span className="muted">图片不可用：{alt || src}</span>
+  if (src.startsWith('data:image/')) {
+    return <img src={src} alt={alt ?? ''} loading="lazy" onError={() => setFailure({ src })} />
+  }
+  if (!sourceFilePath || /^[a-z][a-z0-9+.-]*:/i.test(src)) {
+    return <span className="muted">图片不可用：{alt || src}</span>
+  }
+  return (
+    <img
+      src={getTransport().resolveAssetUrl(sourceFilePath, src)}
+      alt={alt ?? ''}
+      loading="lazy"
+      onError={() => setFailure({ src })}
+    />
+  )
+}
+
+function VaultDataUrlImage(props: {
   src?: string
   alt?: string
   sourceFilePath?: string

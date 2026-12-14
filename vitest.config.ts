@@ -1,6 +1,15 @@
+import { resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
+  // 与 electron.vite.config.ts / tsconfig.web.json 的路径别名一致：
+  // 渲染层模块（如 transport）在单测中可直接导入
+  resolve: {
+    alias: {
+      '@shared': resolve('src/shared'),
+      '@renderer': resolve('src/renderer/src')
+    }
+  },
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],

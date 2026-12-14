@@ -1,5 +1,6 @@
 import type { AiAskInput, AiAskResult, AiStreamEvent } from '@shared/contracts'
 import { invoke } from '../api'
+import { getTransport } from '../transport'
 
 export interface StreamHandle {
   requestId: string
@@ -19,7 +20,7 @@ export function subscribeAiStream(
   onDelta: (accumulated: string, delta: string) => void
 ): () => void {
   let accumulated = ''
-  const off = window.workbench?.onAiStream?.((event: AiStreamEvent) => {
+  const off = getTransport().onAiStream((event: AiStreamEvent) => {
     if (event.requestId !== requestId) return
     if (event.type === 'reset') {
       accumulated = ''

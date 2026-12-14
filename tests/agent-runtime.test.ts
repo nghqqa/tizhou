@@ -2,7 +2,7 @@ import { createServer, type AddressInfo, type Server } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { AgentRuntime } from '../src/main/services/agent-runtime'
 import { executeAgentTool, executeApprovedAction } from '../src/main/services/agent-tools'
 import {
@@ -17,6 +17,7 @@ import {
   type ToolTurnMessage
 } from '../src/main/services/ai'
 import { DatabaseService } from '../src/main/services/database'
+import { AesGcmSecretCipher } from '../src/main/services/secret-cipher'
 import { StudyService } from '../src/main/services/study'
 import type {
   AgentStreamEvent,
@@ -25,14 +26,8 @@ import type {
   VaultInfo
 } from '../src/shared/contracts'
 
-vi.mock('electron', () => ({
-  safeStorage: {
-    isEncryptionAvailable: () => true,
-    encryptString: (value: string) => Buffer.from(`enc:${value}`, 'utf8'),
-    decryptString: (buffer: Buffer) =>
-      Buffer.from(buffer.toString('utf8').replace(/^enc:/, ''), 'utf8')
-  }
-}))
+// 固定测试主密钥的 AES-GCM 加解密器：替代原先 mock 的 Electron safeStorage，真实加解密且不依赖桌面环境
+const cipher = new AesGcmSecretCipher(Buffer.alloc(32, 0x5a))
 
 const tempDirs: string[] = []
 const openDbs: DatabaseService[] = []
@@ -649,7 +644,7 @@ describe('AgentRuntime execution, human confirmation, fallback, memories, and ca
       )
     })
 
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'lmstudio',
       protocol: 'openai-chat',
@@ -758,7 +753,7 @@ describe('AgentRuntime execution, human confirmation, fallback, memories, and ca
       )
     })
 
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'lmstudio',
       protocol: 'openai-chat',
@@ -810,7 +805,7 @@ describe('AgentRuntime execution, human confirmation, fallback, memories, and ca
       res.end(JSON.stringify({ choices: [{ message: { content: '明白，已参考记忆。' } }] }))
     })
 
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'lmstudio',
       protocol: 'openai-chat',
@@ -847,7 +842,7 @@ describe('AgentRuntime execution, human confirmation, fallback, memories, and ca
       }
     })
 
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'lmstudio',
       protocol: 'openai-chat',
@@ -1041,7 +1036,7 @@ describe('Agent regression fixes', () => {
   it('preserves existing note when append substring already exists and navigates to /review?tab=notes', () => {
     const db = makeDb()
     const { questions } = seedWorkbench(db)
-    const study = new StudyService(db, new AiService(db))
+    const study = new StudyService(db, new AiService(db, cipher))
 
     db.saveNote('q-zl-1', '先算现期再求基期；注意排除百分数混淆')
     const res = executeApprovedAction(
@@ -1065,7 +1060,7 @@ describe('Agent regression fixes', () => {
   it('creates review session without abandoning active practice session and routes to /review', () => {
     const db = makeDb()
     const { questions } = seedWorkbench(db)
-    const study = new StudyService(db, new AiService(db))
+    const study = new StudyService(db, new AiService(db, cipher))
 
     const existingPractice = db.createPracticeSession(
       { mode: 'sequence', count: 1, feedbackMode: 'immediate' },
@@ -1101,7 +1096,7 @@ describe('Agent regression fixes', () => {
   it('excludes shenlun exams, sums multi-exam sunk costs, expands category aliases, and skips already-queued review items', () => {
     const db = makeDb()
     seedWorkbench(db)
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     const study = new StudyService(db, ai)
 
     const essayQ: Question = {
@@ -1261,7 +1256,7 @@ describe('Agent regression fixes', () => {
       res.end(JSON.stringify({ error: { message: 'invalid tool_use block in history' } }))
     })
 
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'lmstudio',
       protocol: 'openai-chat',
@@ -1311,7 +1306,7 @@ describe('Agent regression fixes', () => {
         }
       }
     })
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'lmstudio',
       protocol: 'openai-chat',
@@ -1353,7 +1348,7 @@ describe('Agent regression fixes', () => {
         }
       })
     })
-    const ai = new AiService(db)
+    const ai = new AiService(db, cipher)
     ai.saveConfig({
       provider: 'ollama',
       protocol: 'ollama-openai',

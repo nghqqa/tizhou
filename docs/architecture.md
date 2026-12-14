@@ -12,14 +12,23 @@
 
 ## 进程边界
 
-渲染进程不启用 Node 集成，并保持 Chromium 沙箱。所有能力通过 CJS preload 暴露的类型化 `window.workbench` API 访问。主进程对路径、URL、模型输入和备份文件再次校验。
+渲染进程不启用 Node 集成，并保持 Chromium 沙箱。渲染层业务代码只通过 `WorkbenchTransport` 访问后端，不直接引用桌面桥接；桌面端由 `ElectronTransport` 封装 CJS preload 暴露的类型化 `window.workbench` API。主进程对路径、URL、模型输入和备份文件再次校验。
+
+## 跨端边界
+
+多端改造分阶段推进，总体方案见 `multiplatform-plan.md`。已确立的边界：
+
+- 平台能力：`src/shared/platform.ts` 定义各端能力标记。渲染层按能力显隐桌面专属功能并决定取图方式，不直接判断运行环境。
+- RPC 访问策略：`src/shared/rpc-policy.ts` 把每个方法归类为可访问、只读或仅桌面端。新增方法未归类时类型检查失败，默认不暴露到网络端。
+- 主进程分层：业务服务不依赖 Electron，凭据加解密经 `SecretCipher` 注入。IPC 分为纯业务路由与桌面宿主路由，前者只依赖与宿主无关的 `BusinessContext`，可供服务端复用。
+- 守卫测试：`tests/platform-boundaries.test.ts` 与 `tests/ipc-boundary.test.ts` 扫描源码，清单外的文件引入 Electron 或 `window.workbench` 时测试失败。
 
 ## 数据边界
 
 1. Vault 内容：只读 Markdown 与白名单图片附件。索引可重建，并保留最多 5 份压缩索引快照。
 2. 用户数据：SQLite，包含作答、错题、收藏、笔记、计划、申论草稿和模考。
 3. AI 变式记录与申论草稿：独立表，不进入 Vault。
-4. 凭据：使用 Electron `safeStorage` 加密，配置文件只保存密文。
+4. 凭据：经 `SecretCipher` 加密，桌面端使用 Electron `safeStorage`（系统密钥链），配置文件只保存 base64 密文。
 5. 知识工坊暂存：应用数据目录中的任务清单、原始 Markdown 和待审核产物。原料文件保持只读。
 6. 应用管理 Vault：只有人工批准的 Markdown 产物进入该目录，并通过现有 Vault 索引器校验。
 

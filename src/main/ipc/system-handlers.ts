@@ -12,8 +12,6 @@ type SystemHandlerKeys =
   | 'app.update.download'
   | 'app.update.install'
   | 'folder.pick'
-  | 'settings.get'
-  | 'settings.save'
   | 'runtime.status'
   | 'integration.get'
   | 'integration.save'
@@ -27,7 +25,6 @@ type SystemHandlerKeys =
   | 'backup.restore'
   | 'diagnostics.run'
   | 'diagnostics.export'
-  | 'user.resetLearningData'
   | 'shell.openPath'
   | 'window.fullscreen.toggle'
   | 'window.fullscreen.get'
@@ -68,13 +65,6 @@ export function createSystemHandlers(ctx: IpcContext): Pick<IpcHandlerMap, Syste
         ? await dialog.showOpenDialog(win, options)
         : await dialog.showOpenDialog(options)
       return selected.canceled ? undefined : selected.filePaths[0]
-    },
-    'settings.get': () => database.getAppSettings(),
-    'settings.save': (params) => {
-      const saved = database.saveAppSettings(params)
-      applyWindowZoom(saved.uiScale)
-      if (!saved.autoCheckUpdates) updater.cancelScheduledCheck()
-      return saved
     },
     'runtime.status': () => diagnostics.runtimeStatus(),
     'integration.get': () => integrations.getConfig(),
@@ -119,12 +109,6 @@ export function createSystemHandlers(ctx: IpcContext): Pick<IpcHandlerMap, Syste
       if (selected.canceled || !selected.filePath) return undefined
       writeFileSync(selected.filePath, JSON.stringify(report, null, 2), 'utf8')
       return selected.filePath
-    },
-    'user.resetLearningData': (params) => {
-      if (params.confirmation !== '清空学习数据') throw new Error('确认文字不匹配')
-      database.createBackup('pre-restore')
-      database.resetLearningData()
-      return database.getDashboard()
     },
     'shell.openPath': async (params) => {
       const requested = resolve(params.path)

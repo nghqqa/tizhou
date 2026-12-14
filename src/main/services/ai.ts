@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
-import { safeStorage } from 'electron'
 import type {
   AiAskInput,
   AiAskResult,
@@ -20,6 +19,7 @@ import { DEFAULT_AI_CONFIG } from '../../shared/defaults'
 import { basePromptForPurpose, FEATURE_PROMPTS } from '../../shared/prompts'
 import { now, safeParseJson as safeParse } from '../utils/common'
 import { DatabaseService } from './database'
+import type { SecretCipher } from './secret-cipher'
 
 /** 已存模型配置（不含密钥）：导出供单测构造多模态请求体 */
 export interface StoredAiConfig {
@@ -890,7 +890,10 @@ export class AiService {
   private readonly userCancelled = new Set<string>()
   private readonly cancelExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-  constructor(private readonly database: DatabaseService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly cipher: SecretCipher
+  ) {}
 
   providers(): AiProviderInfo[] {
     return PROVIDERS.map((provider) => ({ ...provider }))
@@ -1141,9 +1144,8 @@ export class AiService {
   private encryptApiKey(apiKey?: string): string | null {
     const trimmed = apiKey?.trim()
     if (!trimmed) return null
-    if (!safeStorage.isEncryptionAvailable())
-      throw new Error('当前系统安全存储不可用，API Key 未保存')
-    return safeStorage.encryptString(trimmed).toString('base64')
+    if (!this.cipher.isAvailable()) throw new Error('当前系统安全存储不可用，API Key 未保存')
+    return this.cipher.encrypt(trimmed)
   }
 
   private readKeyFromRecord(
@@ -1151,10 +1153,10 @@ export class AiService {
     label: string
   ): string {
     if (!record?.encrypted_key || typeof record.encrypted_key !== 'string') return ''
-    if (!safeStorage.isEncryptionAvailable())
+    if (!this.cipher.isAvailable())
       throw new Error(`当前系统安全存储不可用，无法读取${label} API Key`)
     try {
-      return safeStorage.decryptString(Buffer.from(record.encrypted_key, 'base64'))
+      return this.cipher.decrypt(record.encrypted_key)
     } catch {
       throw new Error(`${label ? `${label} ` : ''}API Key 无法解密，请重新保存`)
     }

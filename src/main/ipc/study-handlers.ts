@@ -1,20 +1,10 @@
-import { writeFileSync } from 'node:fs'
-import { dialog } from 'electron'
-import {
-  libraryExportFileName,
-  renderQuestionLibraryHtml,
-  renderQuestionLibraryMarkdown,
-  renderQuestionLibraryPdfHtml
-} from '../services/library-export'
-import { renderHtmlToPdfBuffer } from '../services/pdf-export'
-import type { IpcContext, IpcHandlerMap } from './types'
+import type { BusinessContext, IpcHandlerMap } from './types'
 
 type StudyHandlerKeys =
   | 'questions.get'
   | 'questions.userMeta'
   | 'wrongQuestion.setCause'
   | 'questions.library'
-  | 'questions.library.export'
   | 'practice.select'
   | 'practice.session.start'
   | 'practice.session.active'
@@ -39,8 +29,8 @@ type StudyHandlerKeys =
   | 'constructed.saveSelfCheck'
   | 'constructed.history'
 
-export function createStudyHandlers(ctx: IpcContext): Pick<IpcHandlerMap, StudyHandlerKeys> {
-  const { database, study } = ctx
+export function createStudyHandlers(ctx: BusinessContext): Pick<IpcHandlerMap, StudyHandlerKeys> {
+  const { database, study, pushEvent } = ctx
   return {
     'questions.get': (params) => database.getQuestion(params.id),
     'questions.userMeta': (params) => database.getQuestionsUserMeta(params.questionIds),
@@ -49,55 +39,6 @@ export function createStudyHandlers(ctx: IpcContext): Pick<IpcHandlerMap, StudyH
       return true
     },
     'questions.library': (params) => database.listQuestionLibrary(params),
-    'questions.library.export': async (params) => {
-      const items = database.listQuestionLibrary({
-        tab: params.tab,
-        category: params.category,
-        wrongCause: params.wrongCause,
-        query: params.query,
-        minWrongCount: params.minWrongCount,
-        limit: 500
-      })
-      if (!items.length) throw new Error('当前筛选下没有可导出的题目')
-      const isPdf = params.format === 'pdf'
-      const isHtml = params.format === 'html'
-      const win = ctx.getMainWindow()
-      const options = {
-        title: isPdf
-          ? '导出 A4 试卷 PDF'
-          : isHtml
-            ? '导出可打印题单 (HTML)'
-            : '导出题单 (Markdown)',
-        defaultPath: libraryExportFileName(params),
-        filters: isPdf
-          ? [{ name: 'A4 试卷 PDF', extensions: ['pdf'] }]
-          : isHtml
-            ? [{ name: 'HTML 打印版', extensions: ['html'] }]
-            : [{ name: 'Markdown', extensions: ['md'] }]
-      }
-      const selected = win
-        ? await dialog.showSaveDialog(win, options)
-        : await dialog.showSaveDialog(options)
-      if (selected.canceled || !selected.filePath) return undefined
-      const resolveAssetDataUrl = (sourceFilePath: string, assetPath: string): string | null => {
-        try {
-          return sourceFilePath ? ctx.vaults.readAssetDataUrl(sourceFilePath, assetPath) : null
-        } catch {
-          return null
-        }
-      }
-      if (isPdf) {
-        const html = renderQuestionLibraryPdfHtml(items, params, { resolveAssetDataUrl })
-        const pdfBuffer = await renderHtmlToPdfBuffer(html)
-        writeFileSync(selected.filePath, pdfBuffer)
-        return selected.filePath
-      }
-      const output = isHtml
-        ? renderQuestionLibraryHtml(items, params, new Date(), resolveAssetDataUrl)
-        : renderQuestionLibraryMarkdown(items, params)
-      writeFileSync(selected.filePath, output, 'utf8')
-      return selected.filePath
-    },
     'practice.select': (params) => study.selectPractice(params),
     'practice.session.start': (params) => {
       const questions = study.selectPractice(params)
@@ -129,23 +70,23 @@ export function createStudyHandlers(ctx: IpcContext): Pick<IpcHandlerMap, StudyH
         params.requestId
           ? {
               onChunk: (delta) => {
-                const win = ctx.getMainWindow()
-                if (win && !win.isDestroyed()) {
-                  win.webContents.send('workbench:ai-stream', {
+                pushEvent({
+                  channel: 'workbench:ai-stream',
+                  payload: {
                     requestId: params.requestId!,
                     type: 'chunk',
                     delta
-                  })
-                }
+                  }
+                })
               },
               onReset: () => {
-                const win = ctx.getMainWindow()
-                if (win && !win.isDestroyed()) {
-                  win.webContents.send('workbench:ai-stream', {
+                pushEvent({
+                  channel: 'workbench:ai-stream',
+                  payload: {
                     requestId: params.requestId!,
                     type: 'reset'
-                  })
-                }
+                  }
+                })
               }
             }
           : undefined
