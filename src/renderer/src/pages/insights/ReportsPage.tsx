@@ -14,6 +14,7 @@ import {
   YAxis
 } from 'recharts'
 import type { ConstructedAttemptRecord, ReportData } from '@shared/contracts'
+import { reportFileName, renderReportMarkdown } from '@shared/report-markdown'
 import { formatFullDate, invoke } from '../../api'
 import {
   EmptyState,
@@ -23,13 +24,16 @@ import {
   Section,
   Stat
 } from '../../components/ui'
+import { downloadTextFile } from '../../services/web-export'
 import { useAppStore } from '../../store'
+import { getCapabilities } from '../../transport'
 import { EfficiencyQuadrantChart } from './EfficiencyQuadrantChart'
 import { ScoreEstimatorSection } from './ScoreEstimatorSection'
 
 export function ReportsPage(): React.JSX.Element {
   const navigate = useNavigate()
   const showToast = useAppStore((state) => state.showToast)
+  const capabilities = getCapabilities()
   const [range, setRange] = useState<ReportData['range']>('30d')
   const [report, setReport] = useState<ReportData>()
   const [essayRecords, setEssayRecords] = useState<ConstructedAttemptRecord[]>([])
@@ -37,6 +41,17 @@ export function ReportsPage(): React.JSX.Element {
   const [error, setError] = useState('')
 
   async function exportMarkdown(): Promise<void> {
+    // 网页端没有写盘 RPC：用页面已加载的报告在浏览器侧生成 Markdown 下载
+    if (!capabilities.localFileDialog) {
+      if (!report) {
+        showToast('报告尚未加载完成')
+        return
+      }
+      const fileName = reportFileName(range)
+      downloadTextFile(fileName, renderReportMarkdown(report))
+      showToast(`已导出：${fileName}`)
+      return
+    }
     try {
       const savedPath = await invoke<string | undefined>({
         method: 'reports.exportMarkdown',
@@ -118,13 +133,15 @@ export function ReportsPage(): React.JSX.Element {
               <option value="all">全部时间</option>
             </Select>
             <Button onClick={() => void exportMarkdown()}>导出 Markdown</Button>
-            <Button
-              appearance="primary"
-              icon={<ClipboardTextIcon />}
-              onClick={() => void exportToObsidian()}
-            >
-              导出到 Obsidian
-            </Button>
+            {capabilities.obsidian && (
+              <Button
+                appearance="primary"
+                icon={<ClipboardTextIcon />}
+                onClick={() => void exportToObsidian()}
+              >
+                导出到 Obsidian
+              </Button>
+            )}
           </>
         }
       />

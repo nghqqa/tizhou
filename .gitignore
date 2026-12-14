@@ -54,3 +54,8 @@ SHA256SUMS.txt
 # 官网工程（website/）本地产物；.env.deploy 已被上方 .env.* 模式覆盖
 website/node_modules/
 website/dist/
+
+# 多端改造：网页端与服务端构建产物，以及服务端数据目录（含题库发布产物、用户学习库与主密钥，均含用户内容，绝不入库）
+dist-web/
+dist-server/
+server-data/

@@ -11,12 +11,15 @@ import type {
 import { formatFullDate, invoke } from '../../api'
 import { ConfirmDialog, ErrorState, PageHeader, Section, StatusDot } from '../../components/ui'
 import { useAppStore } from '../../store'
+import { getCapabilities } from '../../transport'
 import { VlmSettingsSection } from './VlmSettingsSection'
 
 export function ModelSettingsPage(): React.JSX.Element {
   const initial = useAppStore((state) => state.data!.ai)
   const initialize = useAppStore((state) => state.initialize)
   const showToast = useAppStore((state) => state.showToast)
+  // VLM 按页精校只服务于知识库工坊，随工坊留在桌面端；网页端整块隐藏且不发起相关 RPC
+  const vlmAvailable = getCapabilities().knowledgeBuilder
   const [config, setConfig] = useState<AiConfigView>(initial)
   const [maxTokensInput, setMaxTokensInput] = useState(() => String(initial.maxTokens))
   const [providers, setProviders] = useState<AiProviderInfo[]>([])
@@ -43,6 +46,8 @@ export function ModelSettingsPage(): React.JSX.Element {
   }, [])
 
   useEffect(() => {
+    // ai.vlmConfig.get 是桌面专属方法，网页端服务端会拒绝：跳过加载，避免未处理的 rejection
+    if (!vlmAvailable) return
     void invoke<VlmConfigView>({ method: 'ai.vlmConfig.get' })
       .then((view) => {
         setVlm(view)
@@ -491,27 +496,29 @@ export function ModelSettingsPage(): React.JSX.Element {
           </Button>
         </Section>
       </div>
-      <VlmSettingsSection
-        providers={providers}
-        vlm={vlm}
-        vlmMode={vlmMode}
-        vlmProvider={vlmProvider}
-        vlmProtocol={vlmProtocol}
-        vlmBaseUrl={vlmBaseUrl}
-        vlmModel={vlmModel}
-        vlmApiKey={vlmApiKey}
-        vlmBusy={vlmBusy}
-        onToggleEnabled={(checked) => void toggleVlmEnabled(checked)}
-        onModeChange={handleVlmModeChange}
-        onProviderChange={handleVlmProviderChange}
-        onProtocolChange={setVlmProtocol}
-        onBaseUrlChange={setVlmBaseUrl}
-        onModelChange={setVlmModel}
-        onApiKeyChange={setVlmApiKey}
-        onSave={() => void saveVlmConfig()}
-        onTest={() => void testVlm()}
-        onRequestClearCredential={() => setPendingClearKind('vlm')}
-      />
+      {vlmAvailable && (
+        <VlmSettingsSection
+          providers={providers}
+          vlm={vlm}
+          vlmMode={vlmMode}
+          vlmProvider={vlmProvider}
+          vlmProtocol={vlmProtocol}
+          vlmBaseUrl={vlmBaseUrl}
+          vlmModel={vlmModel}
+          vlmApiKey={vlmApiKey}
+          vlmBusy={vlmBusy}
+          onToggleEnabled={(checked) => void toggleVlmEnabled(checked)}
+          onModeChange={handleVlmModeChange}
+          onProviderChange={handleVlmProviderChange}
+          onProtocolChange={setVlmProtocol}
+          onBaseUrlChange={setVlmBaseUrl}
+          onModelChange={setVlmModel}
+          onApiKeyChange={setVlmApiKey}
+          onSave={() => void saveVlmConfig()}
+          onTest={() => void testVlm()}
+          onRequestClearCredential={() => setPendingClearKind('vlm')}
+        />
+      )}
       <ConfirmDialog
         open={Boolean(pendingClearKind)}
         title={pendingClearKind === 'main' ? '删除主模型加密凭据？' : '删除视觉模型加密凭据？'}
@@ -526,7 +533,8 @@ export function ModelSettingsPage(): React.JSX.Element {
         onCancel={() => setPendingClearKind(null)}
         onConfirm={() => {
           if (pendingClearKind === 'main') return performClearCredential()
-          if (pendingClearKind === 'vlm') return performClearVlmCredential()
+          // VLM 区块未渲染时 pendingClearKind 不会被置为 'vlm'，这里再兜底挡一层
+          if (pendingClearKind === 'vlm' && vlmAvailable) return performClearVlmCredential()
         }}
       />
     </div>

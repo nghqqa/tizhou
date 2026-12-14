@@ -19,6 +19,7 @@ import {
   type useReadingTypography
 } from '../../components/ReadingTypographyControl'
 import { formatMaterialSource } from '../../services/study-helpers'
+import { getCapabilities } from '../../transport'
 
 interface ShenlunNavBarProps {
   current?: Question
@@ -180,20 +181,23 @@ export function ShenlunNavBar({
             规范词/金句
           </Button>
         )}
-        <Button
-          size="small"
-          appearance="subtle"
-          icon={<PencilSimpleIcon />}
-          disabled={evaluating || !canEdit}
-          title={
-            canEdit
-              ? '就地勘误材料/作答要求/参考解析'
-              : '内置示例题库为只读，连接本地 Markdown 知识库后可勘误'
-          }
-          onClick={onOpenEdit}
-        >
-          勘误
-        </Button>
+        {/* 就地勘误要写回本地 Markdown：网页端的只读题库整颗按钮都不出现（桌面端保持原样） */}
+        {getCapabilities().localVault && (
+          <Button
+            size="small"
+            appearance="subtle"
+            icon={<PencilSimpleIcon />}
+            disabled={evaluating || !canEdit}
+            title={
+              canEdit
+                ? '就地勘误材料/作答要求/参考解析'
+                : '内置示例题库为只读，连接本地 Markdown 知识库后可勘误'
+            }
+            onClick={onOpenEdit}
+          >
+            勘误
+          </Button>
+        )}
         <Button
           size="small"
           appearance={zenMode ? 'secondary' : 'outline'}

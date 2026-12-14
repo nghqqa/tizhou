@@ -7,14 +7,25 @@ import type {
 } from '@shared/contracts'
 import { getDefaultCapabilities } from '@shared/platform'
 import type { WorkbenchTransport } from './types'
+import {
+  ASSETS_PATH,
+  AUTH_TOKEN_STORAGE_KEY,
+  CLIENT_ID_HEADER,
+  CLIENT_ID_QUERY,
+  EVENTS_PATH,
+  RPC_PATH
+} from '@shared/server-protocol'
 
-/** 服务端协议约定：路径与请求头常量由渲染层与服务端两侧共同引用，避免拼写漂移 */
-export const RPC_PATH = '/api/rpc'
-export const EVENTS_PATH = '/api/events'
-export const ASSETS_PATH = '/api/assets'
-export const CLIENT_ID_HEADER = 'X-Tizhou-Client-Id'
-export const CLIENT_ID_QUERY = 'clientId'
-export const AUTH_TOKEN_STORAGE_KEY = 'tizhou.authToken'
+// 服务端协议常量（路径、请求头、令牌存储键）定义在 src/shared/server-protocol.ts，由渲染层与服务端共同引用；
+// 这里原样转出，既有导入与单测不受影响
+export {
+  ASSETS_PATH,
+  AUTH_TOKEN_STORAGE_KEY,
+  CLIENT_ID_HEADER,
+  CLIENT_ID_QUERY,
+  EVENTS_PATH,
+  RPC_PATH
+} from '@shared/server-protocol'
 
 /** 流式请求发出前等待 SSE 通道 open 的上限；超时后照常发送，宁可丢分片也不卡住请求 */
 const STREAM_OPEN_WAIT_MS = 8000
@@ -130,7 +141,10 @@ export class HttpTransport implements WorkbenchTransport {
     this.baseUrl =
       options.apiBaseUrl !== undefined ? normalizeBaseUrl(options.apiBaseUrl) : defaultBaseUrl()
     this.clientId = options.clientId ?? makeClientId()
-    this.fetchImpl = options.fetchImpl ?? fetch
+    // 原生 fetch 必须以全局对象为 this 调用：直接存成字段再以 this.fetchImpl(…) 调用时，
+    // this 变成了传输层实例，浏览器按 Web IDL 规则抛出 Illegal invocation（Node 的 fetch 不校验，单测发现不了）
+    this.fetchImpl =
+      options.fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init))
     this.eventSourceFactory = options.eventSourceFactory ?? defaultEventSourceFactory
     this.getToken = options.getToken ?? defaultReadToken
   }

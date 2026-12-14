@@ -37,6 +37,7 @@ import {
 } from '../../services/ai-stream'
 import { hasOpenModal, isEditableTarget } from '../../services/shortcuts'
 import { useImeSearchInput } from '../../services/search-input'
+import { getCapabilities } from '../../transport'
 import {
   extractWordLimit,
   readStoredRegion,
@@ -845,7 +846,9 @@ export function ShenlunSolutionPage(): React.JSX.Element {
               currentIndex={currentIndex}
               totalVisible={totalVisible}
               zenMode={zenMode}
-              canEdit={Boolean(!vault?.isBuiltin && current?.filePath)}
+              canEdit={Boolean(
+                getCapabilities().localVault && !vault?.isBuiltin && current?.filePath
+              )}
               snippetOpen={snippetOpen}
               onToggleTimer={() => setShowTimer((prev) => !prev)}
               onToggleOfficialTypography={() => setOfficialTypography((value) => !value)}

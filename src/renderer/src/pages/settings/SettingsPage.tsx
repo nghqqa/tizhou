@@ -13,11 +13,15 @@ import { invoke } from '../../api'
 import { RegionCascadePicker } from '../../components/RegionCascadePicker'
 import { ConfirmDialog, ErrorState, PageHeader, Section } from '../../components/ui'
 import { useAppStore } from '../../store'
+import { getCapabilities } from '../../transport'
 import { BackupMigrationSection } from './BackupMigrationSection'
 import { VaultManagementSection } from './VaultManagementSection'
 
 export function SettingsPage(): React.JSX.Element {
   const { data, updateSettings, initialize, showToast } = useAppStore()
+  const capabilities = getCapabilities()
+  const desktopVault = capabilities.localVault
+  const desktopFileDialog = capabilities.localFileDialog
   const [settings, setSettings] = useState<AppSettings>(data!.settings)
   const [numDrafts, setNumDrafts] = useState(() => ({
     dailyTarget: String(data!.settings.dailyTarget),
@@ -69,20 +73,27 @@ export function SettingsPage(): React.JSX.Element {
   }, [data?.settings.uiScale, data?.settings.theme, data?.settings.skippedUpdateVersion])
 
   useEffect(() => {
-    void invoke<BackupInfo[]>({ method: 'backup.list' }).then(setBackups)
-    void invoke<VaultInfo[]>({ method: 'vault.list' }).then(setVaults)
-    void invoke<VaultSnapshotInfo[]>({
-      method: 'vault.snapshots',
-      params: { vaultId: data!.vault.id }
-    }).then(setSnapshots)
+    // 这些都是桌面专属 RPC：网页端服务端会一律拒绝，必须按能力位跳过，避免挂载时产生未处理的 rejection
+    if (desktopFileDialog) {
+      void invoke<BackupInfo[]>({ method: 'backup.list' }).then(setBackups)
+    }
+    if (desktopVault) {
+      void invoke<VaultInfo[]>({ method: 'vault.list' }).then(setVaults)
+      void invoke<VaultSnapshotInfo[]>({
+        method: 'vault.snapshots',
+        params: { vaultId: data!.vault.id }
+      }).then(setSnapshots)
+    }
     void invoke<QuestionFacets>({ method: 'vault.facets' })
       .then(setFacets)
       .catch(() => setFacets({ years: [], regions: [], papers: [] }))
-    void invoke<{ totalBytes: number; entries: number }>({
-      method: 'knowledgeBuilder.cache.stats'
-    })
-      .then(setCacheStats)
-      .catch(() => setCacheStats(undefined))
+    if (capabilities.knowledgeBuilder) {
+      void invoke<{ totalBytes: number; entries: number }>({
+        method: 'knowledgeBuilder.cache.stats'
+      })
+        .then(setCacheStats)
+        .catch(() => setCacheStats(undefined))
+    }
   }, [])
 
   async function clearVaultWarnings(): Promise<void> {
@@ -383,7 +394,11 @@ export function SettingsPage(): React.JSX.Element {
       <PageHeader
         eyebrow="系统 · 应用设置"
         title="应用设置"
-        description="管理界面、训练默认值、知识库和可恢复备份。第三方受许可保护的内容包不会被导入。"
+        description={
+          desktopVault
+            ? '管理界面、训练默认值、知识库和可恢复备份。第三方受许可保护的内容包不会被导入。'
+            : '管理界面、训练默认值和知识库信息。第三方受许可保护的内容包不会被导入。'
+        }
       />
       {error && <ErrorState message={error} />}
       {message && (
@@ -406,29 +421,32 @@ export function SettingsPage(): React.JSX.Element {
                 <option value="system">跟随系统</option>
               </Select>
             </Field>
-            <Field label="界面缩放（Ctrl +/-/0）">
-              <Select
-                value={String(settings.uiScale ?? 100)}
-                onChange={(_, value) => {
-                  const nextScale = Number(value.value) || 100
-                  setSettings((prev) => ({ ...prev, uiScale: nextScale }))
-                  void updateSettings({ uiScale: nextScale })
-                }}
-              >
-                {!UI_SCALE_PRESETS.includes(
-                  (settings.uiScale ?? 100) as (typeof UI_SCALE_PRESETS)[number]
-                ) && (
-                  <option value={String(settings.uiScale)}>{settings.uiScale}%（自定义）</option>
-                )}
-                <option value="90">90%（紧凑）</option>
-                <option value="100">100%（默认）</option>
-                <option value="110">110%（适中）</option>
-                <option value="120">120%（推荐 · 大屏）</option>
-                <option value="130">130%（大号）</option>
-                <option value="140">140%（超大）</option>
-                <option value="150">150%（特大）</option>
-              </Select>
-            </Field>
+            {/* 网页端缩放由浏览器原生能力承担（Ctrl +/-），界面缩放是桌面主进程应用到窗口的设置 */}
+            {capabilities.nativeUiScale && (
+              <Field label="界面缩放（Ctrl +/-/0）">
+                <Select
+                  value={String(settings.uiScale ?? 100)}
+                  onChange={(_, value) => {
+                    const nextScale = Number(value.value) || 100
+                    setSettings((prev) => ({ ...prev, uiScale: nextScale }))
+                    void updateSettings({ uiScale: nextScale })
+                  }}
+                >
+                  {!UI_SCALE_PRESETS.includes(
+                    (settings.uiScale ?? 100) as (typeof UI_SCALE_PRESETS)[number]
+                  ) && (
+                    <option value={String(settings.uiScale)}>{settings.uiScale}%（自定义）</option>
+                  )}
+                  <option value="90">90%（紧凑）</option>
+                  <option value="100">100%（默认）</option>
+                  <option value="110">110%（适中）</option>
+                  <option value="120">120%（推荐 · 大屏）</option>
+                  <option value="130">130%（大号）</option>
+                  <option value="140">140%（超大）</option>
+                  <option value="150">150%（特大）</option>
+                </Select>
+              </Field>
+            )}
             <Field label="每日目标题数">
               <Input
                 type="number"
@@ -513,34 +531,37 @@ export function SettingsPage(): React.JSX.Element {
                 }}
               />
             </Field>
-            <Field label="保留备份数量">
-              <Input
-                type="number"
-                min={1}
-                max={100}
-                value={numDrafts.backupRetention}
-                onChange={(_, value) => {
-                  setNumDrafts((prev) => ({ ...prev, backupRetention: value.value }))
-                  const parsed = Number(value.value.trim())
-                  if (
-                    value.value.trim() &&
-                    Number.isFinite(parsed) &&
-                    parsed >= 1 &&
-                    parsed <= 100
-                  ) {
-                    setSettings((prev) => ({ ...prev, backupRetention: Math.round(parsed) }))
-                  }
-                }}
-                onBlur={() => {
-                  const parsed = Number(numDrafts.backupRetention.trim())
-                  const clamped = Number.isFinite(parsed)
-                    ? Math.min(100, Math.max(1, Math.round(parsed)))
-                    : settings.backupRetention
-                  setNumDrafts((prev) => ({ ...prev, backupRetention: String(clamped) }))
-                  setSettings((prev) => ({ ...prev, backupRetention: clamped }))
-                }}
-              />
-            </Field>
+            {/* 本地备份策略是桌面端概念：网页端没有每日备份也没有本地备份目录 */}
+            {desktopFileDialog && (
+              <Field label="保留备份数量">
+                <Input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={numDrafts.backupRetention}
+                  onChange={(_, value) => {
+                    setNumDrafts((prev) => ({ ...prev, backupRetention: value.value }))
+                    const parsed = Number(value.value.trim())
+                    if (
+                      value.value.trim() &&
+                      Number.isFinite(parsed) &&
+                      parsed >= 1 &&
+                      parsed <= 100
+                    ) {
+                      setSettings((prev) => ({ ...prev, backupRetention: Math.round(parsed) }))
+                    }
+                  }}
+                  onBlur={() => {
+                    const parsed = Number(numDrafts.backupRetention.trim())
+                    const clamped = Number.isFinite(parsed)
+                      ? Math.min(100, Math.max(1, Math.round(parsed)))
+                      : settings.backupRetention
+                    setNumDrafts((prev) => ({ ...prev, backupRetention: String(clamped) }))
+                    setSettings((prev) => ({ ...prev, backupRetention: clamped }))
+                  }}
+                />
+              </Field>
+            )}
             <Field label="目标考试名称">
               <Input
                 value={settings.examGoalName ?? ''}
@@ -574,44 +595,50 @@ export function SettingsPage(): React.JSX.Element {
               onChange={(_, value) => setSettings({ ...settings, reduceMotion: value.checked })}
             />
           </div>
-          <div className="data-row">
-            <div>
-              <strong>每日自动备份</strong>
-              <span>每天首次启动时创建一份</span>
+          {desktopFileDialog && (
+            <div className="data-row">
+              <div>
+                <strong>每日自动备份</strong>
+                <span>每天首次启动时创建一份</span>
+              </div>
+              <Switch
+                checked={settings.autoBackup}
+                onChange={(_, value) => setSettings({ ...settings, autoBackup: value.checked })}
+              />
             </div>
-            <Switch
-              checked={settings.autoBackup}
-              onChange={(_, value) => setSettings({ ...settings, autoBackup: value.checked })}
-            />
-          </div>
-          <div className="data-row">
-            <div>
-              <strong>启动时自动检查更新</strong>
-              <span>
-                打开应用时在后台静默检查新版本并温和提醒，仅请求版本信息
-                {settings.skippedUpdateVersion ? (
-                  <>
-                    {' '}
-                    · 已跳过版本 v{settings.skippedUpdateVersion}{' '}
-                    <button
-                      type="button"
-                      className="update-skip-reset-btn"
-                      onClick={() => {
-                        setSettings((prev) => ({ ...prev, skippedUpdateVersion: '' }))
-                        void updateSettings({ skippedUpdateVersion: '' })
-                      }}
-                    >
-                      恢复提醒
-                    </button>
-                  </>
-                ) : null}
-              </span>
+          )}
+          {capabilities.autoUpdate && (
+            <div className="data-row">
+              <div>
+                <strong>启动时自动检查更新</strong>
+                <span>
+                  打开应用时在后台静默检查新版本并温和提醒，仅请求版本信息
+                  {settings.skippedUpdateVersion ? (
+                    <>
+                      {' '}
+                      · 已跳过版本 v{settings.skippedUpdateVersion}{' '}
+                      <button
+                        type="button"
+                        className="update-skip-reset-btn"
+                        onClick={() => {
+                          setSettings((prev) => ({ ...prev, skippedUpdateVersion: '' }))
+                          void updateSettings({ skippedUpdateVersion: '' })
+                        }}
+                      >
+                        恢复提醒
+                      </button>
+                    </>
+                  ) : null}
+                </span>
+              </div>
+              <Switch
+                checked={settings.autoCheckUpdates}
+                onChange={(_, value) =>
+                  setSettings({ ...settings, autoCheckUpdates: value.checked })
+                }
+              />
             </div>
-            <Switch
-              checked={settings.autoCheckUpdates}
-              onChange={(_, value) => setSettings({ ...settings, autoCheckUpdates: value.checked })}
-            />
-          </div>
+          )}
           <div className="button-row" style={{ marginTop: 16 }}>
             <Button appearance="primary" disabled={busy} onClick={() => void saveSettings()}>
               保存应用设置
@@ -636,24 +663,28 @@ export function SettingsPage(): React.JSX.Element {
           }
         />
       </div>
-      <BackupMigrationSection
-        backups={backups}
-        cacheStats={cacheStats}
-        busy={busy}
-        onClearCache={() => void clearConversionCache()}
-        onCreateBackup={() => void createBackup()}
-        onRequestRestore={(backupPath) =>
-          setPendingConfirm({ kind: 'restoreBackup', path: backupPath })
-        }
-        onExportMigration={() => void exportMigration()}
-        onImportMigration={() => void importMigration()}
-      />
+      {desktopFileDialog && (
+        <BackupMigrationSection
+          backups={backups}
+          cacheStats={cacheStats}
+          busy={busy}
+          onClearCache={() => void clearConversionCache()}
+          onCreateBackup={() => void createBackup()}
+          onRequestRestore={(backupPath) =>
+            setPendingConfirm({ kind: 'restoreBackup', path: backupPath })
+          }
+          onExportMigration={() => void exportMigration()}
+          onImportMigration={() => void importMigration()}
+        />
+      )}
       <div className="grid two">
-        <Section
-          title="Markdown 格式提示"
-          description="frontmatter 字段允许中英文值，路径变化不会改变基于内容生成的稳定题号。"
-        >
-          <pre className="markdown" style={{ whiteSpace: 'pre-wrap' }}>{`---
+        {/* Markdown 格式提示面向自建题库用户：网页端题库由服务端发布，看不到该格式 */}
+        {desktopVault && (
+          <Section
+            title="Markdown 格式提示"
+            description="frontmatter 字段允许中英文值，路径变化不会改变基于内容生成的稳定题号。"
+          >
+            <pre className="markdown" style={{ whiteSpace: 'pre-wrap' }}>{`---
 id: my-question-001
 kind: question
 subject: xingce
@@ -673,7 +704,8 @@ B. 选项二
 ## 解析
 
 解析内容`}</pre>
-        </Section>
+          </Section>
+        )}
         <Section
           title="危险操作"
           description="只清空学习证据，不删除知识库目录、模型凭据和应用设置。操作前自动创建本地快照。"

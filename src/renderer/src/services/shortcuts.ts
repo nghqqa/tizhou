@@ -12,8 +12,19 @@ export interface ShortcutGroup {
   items: ShortcutItem[]
 }
 
+/** 浏览器暴露的操作系统线索：userAgentData 更新更可靠，旧浏览器回退到已废弃的 navigator.platform */
+interface NavigatorUaDataLike {
+  platform?: string
+}
+
 export function isMacPlatform(): boolean {
-  return getTransport().platform === 'darwin'
+  const platform = getTransport().platform
+  if (platform !== 'web') return platform === 'darwin'
+  // 网页端没有 process.platform：改读浏览器信息判断操作系统（这里判断的是 OS 不是运行环境）。
+  // iPadOS 的 Safari 会把平台报成 Mac，正则里补上 iphone / ipad 一并覆盖
+  const nav = navigator as Navigator & { userAgentData?: NavigatorUaDataLike }
+  const hint = nav.userAgentData?.platform ?? nav.platform ?? ''
+  return /mac|iphone|ipad/i.test(hint)
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {

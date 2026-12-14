@@ -20,7 +20,9 @@ import { OptionContent } from '../../components/OptionContent'
 import { QuestionEditDialog } from '../../components/QuestionEditDialog'
 import { EmptyState, ErrorState, LoadingState, Section } from '../../components/ui'
 import { useImeSearchInput } from '../../services/search-input'
+import { exportQuestionLibraryOnWeb, libraryExportChannel } from '../../services/web-export'
 import { useAppStore } from '../../store'
+import { getCapabilities } from '../../transport'
 import type { Category } from './constants'
 
 export function QuestionLibraryView({
@@ -32,6 +34,7 @@ export function QuestionLibraryView({
   const showToast = useAppStore((state) => state.showToast)
   const refreshVault = useAppStore((state) => state.refreshVault)
   const vault = useAppStore((state) => state.data?.vault)
+  const capabilities = getCapabilities()
   const [items, setItems] = useState<QuestionLibraryItem[]>()
   const [categories, setCategories] = useState<Category[]>([])
   const [category, setCategory] = useState('')
@@ -155,22 +158,35 @@ export function QuestionLibraryView({
     if (!items?.length || exporting) return
     setExporting(true)
     setError('')
+    const exportParams = {
+      tab,
+      category: category || undefined,
+      wrongCause: tab === 'wrong' && wrongCause ? wrongCause : undefined,
+      query: activeQuery || undefined,
+      minWrongCount: tab === 'wrong' && stubbornOnly ? 2 : undefined,
+      includeAnswers: exportIncludeAnswers,
+      includeNotes: true,
+      format,
+      pdfLayout
+    }
     try {
-      const target = await invoke<string | undefined>({
-        method: 'questions.library.export',
-        params: {
-          tab,
-          category: category || undefined,
-          wrongCause: tab === 'wrong' && wrongCause ? wrongCause : undefined,
-          query: activeQuery || undefined,
-          minWrongCount: tab === 'wrong' && stubbornOnly ? 2 : undefined,
-          includeAnswers: exportIncludeAnswers,
-          includeNotes: true,
-          format,
-          pdfLayout
+      // 桌面端有原生存盘对话框，沿用主进程写盘的 RPC；网页端在浏览器侧生成下载或打印视图
+      if (libraryExportChannel(capabilities) === 'desktop-rpc') {
+        const target = await invoke<string | undefined>({
+          method: 'questions.library.export',
+          params: exportParams
+        })
+        if (target) showToast(`已导出：${target}`)
+      } else {
+        const result = await exportQuestionLibraryOnWeb(exportParams)
+        if (result.kind === 'downloaded') {
+          showToast(`已导出：${result.fileName}`)
+        } else if (result.kind === 'print-view') {
+          showToast('已打开打印视图，请在打印对话框中选择「另存为 PDF」')
+        } else {
+          showToast('浏览器拦截了打印窗口，请允许本站弹出窗口后重试')
         }
-      })
-      if (target) showToast(`已导出：${target}`)
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '导出失败')
     } finally {
@@ -355,7 +371,7 @@ export function QuestionLibraryView({
                           {q.year && <span className="pill">{q.year}</span>}
                         </div>
                         <div className="button-row">
-                          {!vault?.isBuiltin && q.filePath && (
+                          {capabilities.localVault && !vault?.isBuiltin && q.filePath && (
                             <Button
                               size="small"
                               appearance="subtle"

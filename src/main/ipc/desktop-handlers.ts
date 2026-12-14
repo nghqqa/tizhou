@@ -83,7 +83,8 @@ export function createDesktopHandlers(ctx: IpcContext): Pick<IpcHandlerMap, Desk
         ? await dialog.showSaveDialog(win, options)
         : await dialog.showSaveDialog(options)
       if (selected.canceled || !selected.filePath) return undefined
-      const resolveAssetDataUrl = (sourceFilePath: string, assetPath: string): string | null => {
+      // 桌面端把题图读成 data URL 内嵌进导出内容；网页端由渲染层传入服务端 HTTP 地址，渲染器两者都认
+      const resolveAssetUrl = (sourceFilePath: string, assetPath: string): string | null => {
         try {
           return sourceFilePath ? ctx.vaults.readAssetDataUrl(sourceFilePath, assetPath) : null
         } catch {
@@ -91,13 +92,13 @@ export function createDesktopHandlers(ctx: IpcContext): Pick<IpcHandlerMap, Desk
         }
       }
       if (isPdf) {
-        const html = renderQuestionLibraryPdfHtml(items, params, { resolveAssetDataUrl })
+        const html = renderQuestionLibraryPdfHtml(items, params, { resolveAssetUrl })
         const pdfBuffer = await renderHtmlToPdfBuffer(html)
         writeFileSync(selected.filePath, pdfBuffer)
         return selected.filePath
       }
       const output = isHtml
-        ? renderQuestionLibraryHtml(items, params, new Date(), resolveAssetDataUrl)
+        ? renderQuestionLibraryHtml(items, params, new Date(), resolveAssetUrl)
         : renderQuestionLibraryMarkdown(items, params)
       writeFileSync(selected.filePath, output, 'utf8')
       return selected.filePath

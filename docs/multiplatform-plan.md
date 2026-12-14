@@ -89,6 +89,7 @@ export interface PlatformCapabilities {
   obsidian: boolean // Obsidian 联动与备份
   autoUpdate: boolean // Electron 应用内自动更新
   nativeFullscreen: boolean // F11 系统全屏切换
+  nativeUiScale: boolean // 界面缩放由桌面主进程应用到窗口（网页端缩放是浏览器原生能力，不提供该设置项）
   localFileDialog: boolean // 系统原生存盘/选目录对话框
   accountSync: boolean // 账号登录、恢复码、多端云同步
   offlinePacks: boolean // 弱网/断网离线题包
@@ -119,6 +120,8 @@ export interface PlatformCapabilities {
   1. 复用 `VaultService` 解析现有 Markdown Vault，写入只读 `catalog.sqlite`（仅保留 `vault_registry`, `questions`, `documents`, `app_meta`）。
   2. 收集所有题目和文档引用的白名单图片附件，生成标准化相对路径并复制到 `<输出目录>/assets/`，写入 `asset-manifest.json`（校验所有路径严格位于 Vault 根目录内，禁止路径穿越和符号链接逃逸）。
   3. 服务端启动时只读打开 `catalog.sqlite`，图片由 `GET /api/assets?sourceFilePath=...&assetPath=...` 经白名单映射直接流式返回，响应头带 `Cache-Control: public, max-age=86400, immutable`（若带内容哈希）或 `ETag`。
+- 发布时的归一化（Phase 2 落地）：题库产物不携带构建机目录。文件路径改写为题库内正斜杠相对路径，题库路径改写为 `catalog://<发布 ID>`，题目与文档 ID 的前缀由「安装路径哈希」换成与路径无关的稳定发布 ID（学习记录按题目 ID 关联，换目录或换机器重建不会让旧记录失联）。发布 ID 可用 `--id` 指定，默认沿用上一次构建的 ID，首次由题库目录名派生。
+- 附件产物按内容哈希命名（`assets/<xx>/<sha256>.<ext>`），内容相同的图片只存一份；重建时未变的附件不重复复制，不再被引用的旧附件会被清理。
 
 ### 5.2 多用户存储架构（共享只读题库 + 每用户独立 SQLite）
 
@@ -139,6 +142,7 @@ export interface PlatformCapabilities {
 - **跨库查询方式**：
   - 方案优先：对 `DatabaseService` 支持可选的 `catalogDatabasePath`，打开用户库后执行 `ATTACH DATABASE '<catalog.sqlite>' AS catalog`（只读），或在 `DatabaseService` 内部区分 `catalogDb`（只读，所有进程共享单例）与 `userDb`（按用户实例）。
   - **推荐实现**：在 `DatabaseService` 中显式拆分 `catalogDb` 与 `userDb`（桌面端 `catalogDb === userDb`，服务端 `catalogDb` 为全局只读单例、`userDb` 为用户库）。这样**无需 `ATTACH` 跨库锁竞争**，且 `questionRepo` 读 `catalogDb`、`studyRepo/analyticsRepo` 读 `userDb` + `catalogDb` 边界清晰、易测试！
+- **Phase 2 过渡实现（拆分落地前）**：服务端以单个用户库运行，题库表随用户库带入。启动时比较题库内容指纹，有变化就在一个事务内按主键 upsert 题库表，只删除题库里已不存在的题目和文档（被移除题目的错题、复习、收藏、笔记随外键级联清理，其余用户数据与全部作答历史保留，与桌面端重新索引一致）。Phase 3 完成 `catalogDb/userDb` 拆分后，这套同步逻辑由只读 `catalogDb` 取代。
 
 ### 5.3 账号与零门槛同步（吸收「答岸」已验证路径）
 

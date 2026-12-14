@@ -81,4 +81,96 @@ describe('共享层', () => {
     )
     expect(offenders).toEqual([])
   })
+
+  it('渲染层只经 @shared 别名使用共享代码，不直接引用主进程或服务端源码', () => {
+    const offenders = listSourceFiles('src/renderer/src').filter((path) =>
+      /from\s+['"][^'"]*(\/main\/|src\/main|\/server\/|src\/server)/.test(readSource(path))
+    )
+    expect(offenders).toEqual([])
+  })
+})
+
+describe('Node 服务端的边界', () => {
+  const serverFiles = listSourceFiles('src/server')
+
+  it('服务端目录存在且不依赖 electron', () => {
+    expect(serverFiles.length).toBeGreaterThan(5)
+    expect(serverFiles.filter(importingElectron)).toEqual([])
+  })
+
+  it('服务端只从主进程复用纯业务模块，不加载任何桌面宿主专属服务', () => {
+    // 允许清单之外一律拒绝：对话框与窗口（desktop/system/builder handlers、ipc/index）、
+    // 本机文件操作（integrations、migration、pdf-export）、Python/OCR（knowledge-builder、pip-mirror、
+    // python-runtime）、更新器等只要出现在服务端导入里，这里立刻变红
+    const allowedMainImports = [
+      'ipc/exam-handlers',
+      'ipc/insights-ai-handlers',
+      'ipc/settings-handlers',
+      'ipc/study-handlers',
+      'ipc/types',
+      'ipc/vault-handlers',
+      'services/ai',
+      'services/agent-runtime',
+      'services/database',
+      'services/db/mappers',
+      'services/db/migrations',
+      'services/db/system-repo',
+      'services/secret-cipher',
+      'services/study',
+      'services/vault',
+      'utils/common'
+    ]
+    const offenders = serverFiles.filter((path) => {
+      const imported = [...readSource(path).matchAll(/from\s+['"]([^'"]*main\/[^'"]*)['"]/g)].map(
+        (match) => match[1]!
+      )
+      return imported.some(
+        (specifier) => !allowedMainImports.some((allowed) => specifier.endsWith(`/${allowed}`))
+      )
+    })
+    expect(offenders).toEqual([])
+  })
+})
+
+/** 把 tsconfig include 里的极简 glob（只用到 ** 与 *）转成正则 */
+function globToRegExp(pattern: string): RegExp {
+  const segments = pattern.split('/')
+  const source = segments
+    .map((segment, index) => {
+      const isLast = index === segments.length - 1
+      if (segment === '**') {
+        // `**/` 可匹配零层或多层目录：由它自己负责斜杠，不再与段间分隔符重复
+        return isLast ? '.*' : '(?:.+/)?'
+      }
+      // 先转义字面量再替换通配符，否则会把刚插入的 [^/]* 当成需要转义的字符
+      const literal = segment.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')
+      return isLast ? literal : `${literal}/`
+    })
+    .join('')
+  return new RegExp(`^${source}$`)
+}
+
+describe('类型检查覆盖', () => {
+  it('src 下每个源文件都落在某个 tsconfig 的 include 里，新增目录不会被静默漏检', () => {
+    const includes = ['tsconfig.node.json', 'tsconfig.web.json'].flatMap((config) => {
+      const parsed = JSON.parse(readSource(config).replace(/^\uFEFF/, '')) as { include?: string[] }
+      return parsed.include ?? []
+    })
+    const patterns = includes.map(globToRegExp)
+    const uncovered = listSourceFiles('src').filter(
+      (path) => !patterns.some((pattern) => pattern.test(path))
+    )
+    expect(uncovered).toEqual([])
+  })
+
+  it('根目录的全部 vite 配置都纳入 Node 工程类型检查', () => {
+    const nodeConfig = JSON.parse(readSource('tsconfig.node.json').replace(/^\uFEFF/, '')) as {
+      include?: string[]
+    }
+    const viteConfigs = readdirSync(repoRoot)
+      .filter((name) => /^(electron\.)?vite(\.[a-z]+)?\.config\.ts$|^vite\.shared\.ts$/.test(name))
+      .sort()
+    expect(viteConfigs.length).toBeGreaterThanOrEqual(4)
+    for (const config of viteConfigs) expect(nodeConfig.include, config).toContain(config)
+  })
 })

@@ -133,10 +133,8 @@ describe('library-export（错题本/收藏夹/笔记库导出）', () => {
       { tab: 'wrong', includeAnswers: true, includeNotes: true, pdfLayout: 'exam' },
       {
         generatedAt: fixedDate,
-        resolveAssetDataUrl: (_file, asset) =>
-          asset.startsWith('assets/')
-            ? `data:image/png;base64,ZmFrZQ==`
-            : 'http://evil.example/x.png'
+        resolveAssetUrl: (_file, asset) =>
+          asset.startsWith('assets/') ? `data:image/png;base64,ZmFrZQ==` : '../outside.png'
       }
     )
 
@@ -144,6 +142,8 @@ describe('library-export（错题本/收藏夹/笔记库导出）', () => {
     expect(examPdfHtml).toContain('参考答案速查与解析')
     expect(examPdfHtml).toContain('class="ans-grid"')
     expect(examPdfHtml).toContain('src="data:image/png;base64,ZmFrZQ=="')
+    // 解析器给出非 data:/http(s) 地址（这里是相对路径）时不写入 src：选项 B 的配图地址不被采信
+    expect(examPdfHtml).not.toContain('outside.png')
     expect(examPdfHtml).not.toContain('javascript:alert(1)')
     expect(examPdfHtml).not.toContain('<script>bad()</script>')
     expect(examPdfHtml).toContain('&lt;script&gt;bad()&lt;/script&gt;')
@@ -156,6 +156,43 @@ describe('library-export（错题本/收藏夹/笔记库导出）', () => {
     expect(annotatedPdfHtml).not.toContain('class="ans-grid"')
     expect(annotatedPdfHtml).toContain('A4 题解对照版')
     expect(annotatedPdfHtml).toContain('<strong>参考答案：</strong>')
+  })
+
+  it('网页端：解析器返回服务端 HTTP(S) 图片地址时写入 src，与桌面端 data URL 同一套渲染', () => {
+    const fixedDate = new Date(2026, 10, 20)
+    const item: QuestionLibraryItem = {
+      ...SAMPLE_ITEMS[0]!,
+      question: {
+        ...SAMPLE_ITEMS[0]!.question,
+        filePath: 'xingce/demo.md',
+        stem: '观察规律 ![图形](assets/fig1.png)',
+        options: [{ key: 'A', text: '图A', image: 'assets/optA.png' }]
+      }
+    }
+    const params = { tab: 'wrong' as const, includeAnswers: true, includeNotes: true }
+    const httpHtml = renderQuestionLibraryHtml(
+      [item],
+      params,
+      fixedDate,
+      (_file, asset) =>
+        `https://tizhou.example/api/assets?sourceFilePath=xingce%2Fdemo.md&assetPath=${encodeURIComponent(asset)}`
+    )
+    expect(httpHtml).toContain(
+      'src="https://tizhou.example/api/assets?sourceFilePath=xingce%2Fdemo.md&amp;assetPath=assets%2Ffig1.png"'
+    )
+    expect(httpHtml).toContain(
+      'src="https://tizhou.example/api/assets?sourceFilePath=xingce%2Fdemo.md&amp;assetPath=assets%2FoptA.png"'
+    )
+
+    // 协议限定 http(s)：javascript:、data: 以外的伪协议与相对路径都不能借解析器混进 src
+    const hostileHtml = renderQuestionLibraryHtml(
+      [item],
+      params,
+      fixedDate,
+      () => 'javascript:alert(1)'
+    )
+    expect(hostileHtml).not.toContain('javascript:alert(1)')
+    expect(hostileHtml).toContain('[附图：图形]')
   })
 
   it('MD/HTML 支持选项配图，无答案试卷 PDF 保留笔记且申论长答案不撑爆速查网格', () => {

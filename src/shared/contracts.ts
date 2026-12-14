@@ -932,11 +932,23 @@ export interface AppSettings {
   defaultRegion?: string
 }
 
+/** 服务端运行时标记：只出现在网页端 / App 端的 bootstrap 结果里，桌面端不发送 */
+export interface ServerRuntimeInfo {
+  /** 服务端版本号（package.json 的 version） */
+  version: string
+  /** 服务端本次启动时间（UTC ISO） */
+  startedAt: string
+  /** 只读题库的发布信息：id 与构建时写入 catalog 的发布 ID 一致 */
+  bank: { id: string; fingerprint: string; builtAt: string }
+}
+
 export interface BootstrapData {
   dashboard: DashboardData
   settings: AppSettings
   vault: VaultInfo
   ai: AiConfigView
+  /** 仅服务端返回：标记当前数据来自题舟服务端的只读题库 */
+  runtime?: ServerRuntimeInfo
 }
 
 export interface BackupInfo {

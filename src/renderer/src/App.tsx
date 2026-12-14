@@ -349,7 +349,7 @@ function AppShell(): React.JSX.Element {
         <div className="brand-mark">
           <ListChecksIcon size={30} weight="bold" />
         </div>
-        <Spinner size="large" label="正在准备本地工作台" />
+        <Spinner size="large" label="正在准备工作台" />
       </div>
     )
   }
@@ -466,8 +466,8 @@ function AppShell(): React.JSX.Element {
             appearance="subtle"
             size="small"
             icon={<GearIcon />}
-            aria-label="知识库设置"
-            title="知识库设置"
+            aria-label={data.runtime ? '题库设置（只读题库由服务端提供）' : '知识库设置'}
+            title={data.runtime ? '题库设置（只读题库由服务端提供）' : '知识库设置'}
             onClick={() => navigate('/settings')}
           />
         </div>

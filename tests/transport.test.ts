@@ -167,6 +167,26 @@ describe('HttpTransport.invoke', () => {
     expect(JSON.parse(init.body as string)).toEqual({ method: 'bootstrap' })
   })
 
+  it('未注入 fetchImpl 时以全局对象为 this 调用原生 fetch（以实例为 this 调用会被浏览器拒绝：Illegal invocation）', async () => {
+    // 普通函数替身记录调用时的 this：走传输层的默认取值路径，而不是测试注入的 fetchImpl
+    const receivers: unknown[] = []
+    const globalFetch = vi.fn(function (this: unknown) {
+      receivers.push(this)
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: true, result: { dashboard: true } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+    })
+    vi.stubGlobal('fetch', globalFetch)
+    const transport = new HttpTransport({ apiBaseUrl: 'http://server.test', clientId: 'client-1' })
+    await expect(transport.invoke({ method: 'bootstrap' })).resolves.toEqual({ dashboard: true })
+    expect(receivers).toHaveLength(1)
+    // 严格模式下以普通函数形式调用时 this 为 undefined，浏览器会把它视作全局对象；绝不能是传输层实例
+    expect(receivers[0] === undefined || receivers[0] === globalThis).toBe(true)
+  })
+
   it('同步与异步令牌都附加 Authorization Bearer，无令牌时不附加', async () => {
     const fetchMock = makeFetch({ ok: true, result: 1 })
     await makeHttpTransport(fetchMock, { getToken: () => 'tok-sync' }).invoke({

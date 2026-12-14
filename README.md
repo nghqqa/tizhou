@@ -116,13 +116,14 @@
 
 **技术栈**
 
-| 层       | 技术                                                   |
-| -------- | ------------------------------------------------------ |
-| 桌面框架 | Electron 43（electron-vite 构建）                      |
-| 界面     | React 19 + Fluent UI 9，宣纸白 / 墨黑双主题            |
-| 数据     | SQLite（学习记录）+ Markdown（题库与知识文档）         |
-| OCR      | RapidOCR（PP-OCR 同源 ONNX 模型，本地离线）+ pypdfium2 |
-| 更新     | electron-updater + GitHub Releases                     |
+| 层       | 技术                                                                                              |
+| -------- | ------------------------------------------------------------------------------------------------- |
+| 桌面框架 | Electron 43（electron-vite 构建）                                                                 |
+| 界面     | React 19 + Fluent UI 9，宣纸白 / 墨黑双主题                                                       |
+| 数据     | SQLite（学习记录）+ Markdown（题库与知识文档）                                                    |
+| OCR      | RapidOCR（PP-OCR 同源 ONNX 模型，本地离线）+ pypdfium2                                            |
+| 更新     | electron-updater + GitHub Releases                                                                |
+| 网页端   | 复用同一套 React 界面（Vite 独立构建到 `dist-web/`）+ Node 内置 http 服务端（多端改造，开发预览） |
 
 **项目结构**
 
@@ -131,9 +132,10 @@ src/
 ├── main/              Electron 主进程：数据库、题库解析、OCR、AI、更新
 ├── renderer/          React 界面：训练、模考、知识中心、设置
 ├── shared/            类型契约、Prompt 协议、OCR 解析器
+├── server/            Node 服务端与题库发布脚本（供网页端使用）
 └── preload/           IPC 桥
 tools/                 OCR worker（Python）、直导脚本、打包烟雾测试
-tests/                 Vitest 单元测试（876 项通过，含真实 OCR 与 Agent 运行时集成测试）
+tests/                 Vitest 单元测试（1013 项通过，含真实 OCR 与 Agent 运行时集成测试）
 docs/                  用户手册、导入指南、UAT 清单、架构文档
 ```
 
@@ -150,6 +152,20 @@ npm run package        # 打包 Windows 安装包
 npm run smoke:packaged # 打包后烟雾测试（输出到 dist-smoke/，不影响正式产物）
 npm run release        # 一键发版流水线（门禁→打包→双端推送与 CI→双源上架→匿名校验→官网同步）
 ```
+
+**网页端与服务端（多端改造，开发预览）**
+
+把现有的本地 Markdown 题库发布成服务端只读题库，再用浏览器访问同一套界面：
+
+```bash
+npm run server:build-bank -- --vault "E:\path\to\your-vault"   # 发布题库：catalog.sqlite + assets/ + asset-manifest.json
+npm run dev:server    # 终端一：Node 服务端（默认 127.0.0.1:8787，改动后自动重启）
+npm run dev:web       # 终端二：网页端开发服务器，/api 代理到服务端
+```
+
+浏览器打开 <http://localhost:5173>。生产部署用 `npm run build:web && npm run build:server && npm run start:server`，由服务端单端口托管网页端。
+
+当前阶段服务端没有登录鉴权，默认只监听本机回环地址，只适合本机自用与开发验证；对外部署要等账号与多用户隔离完成（见 [`docs/multiplatform-plan.md`](docs/multiplatform-plan.md)）。
 
 </details>
 

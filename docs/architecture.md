@@ -23,6 +23,20 @@
 - 主进程分层：业务服务不依赖 Electron，凭据加解密经 `SecretCipher` 注入。IPC 分为纯业务路由与桌面宿主路由，前者只依赖与宿主无关的 `BusinessContext`，可供服务端复用。
 - 守卫测试：`tests/platform-boundaries.test.ts` 与 `tests/ipc-boundary.test.ts` 扫描源码，清单外的文件引入 Electron 或 `window.workbench` 时测试失败。
 
+### Node 服务端与题库发布（多端改造 Phase 2）
+
+- 服务端形态：`src/server/` 基于 Node 内置 `node:http`，不新增依赖。开发与生产共用 `vite.server.config.ts` 打包，产物在 `dist-server/`，可单端口托管 `dist-web/`。
+- 导入边界：服务端只允许导入一份明确列出的纯业务模块清单（五个纯业务 IPC 工厂、数据库与题库服务、加解密器）。守卫测试逐文件比对，桌面宿主模块（对话框、本机文件、Python、Obsidian、更新器）一旦出现在服务端导入里立即失败。
+- RPC 分发：`POST /api/rpc` 先过 `isWebRpcAllowed` 再查处理器表。处理器表的键集合与 Web 白名单严格相等，桌面专属方法连处理器都不存在。每个请求构造一份轻量 `BusinessContext`，流式事件经 `pushEvent` 只投递给发起请求的 `clientId`。
+- 响应信封：成功 `{ ok: true, result }`，失败 `{ ok: false, error }`。业务处理器抛出的提示属于预期内失败，回 HTTP 200 加失败信封，浏览器控制台不会留下资源加载错误；协议层问题才用状态码：越权方法 403、请求体不合法 400、超限 413、内容类型不符 415。
+- 来源校验：请求的 `Host` 必须是本机回环主机名或显式白名单里的主机，用于挡住 DNS 重绑定；浏览器带 `Origin` 的请求必须与 `Host` 同源或在跨域白名单里，用于挡住跨站请求伪造。RPC 强制 `application/json` 内容类型，使跨站的简单请求必然触发预检。
+- 题库发布：`npm run server:build-bank` 复用 `VaultService` 全量解析现有 Markdown 题库，只保留 `vault_registry`、`questions`、`documents`、`app_meta` 四张表，其余用户表与凭据表全部裁掉。产物不包含构建机目录：文件路径改写为题库内相对路径，题库路径改写为 `catalog://`，题目与文档 ID 的前缀换成与路径无关的稳定发布 ID（学习记录按题目 ID 关联，换目录重建不会失联）。
+- 附件：只收录题干、选项、解析与文档正文实际引用的图片。路径必须落在题库真实目录内（词法拒绝 `..` 越界，再解析符号链接比对真实目录），类型限定 png、jpg、jpeg、gif、webp。产物按内容哈希命名，重建时未变的附件不重复复制。`GET /api/assets` 只用归一化后的键查 `asset-manifest.json`，磁盘路径完全来自清单里约定形态的哈希文件名，不拿用户输入拼路径。
+- 题库同步：本阶段服务端只有一个用户库。启动时比较题库内容指纹，有变化就在一个事务内按主键 upsert 题库表，只删除题库里已不存在的题目和文档。被移除题目的错题、复习、收藏、笔记随外键级联清理，其余题目的用户数据与全部作答历史保留，与桌面端重新索引的结果一致。必须用 `ON CONFLICT … DO UPDATE`，`INSERT OR REPLACE` 在冲突时先删后插，会触发外键级联误删用户数据。
+- 凭据：服务端用 `AesGcmSecretCipher`，主密钥取自环境变量 `TIZHOU_SECRET_KEY`。未设置时回退到数据目录下的 `secret.key`（首次启动随机生成），仅适合本机自用。
+- 尚未提供：登录鉴权与多用户隔离（Phase 3）、账号同步与离线题包。服务端默认只监听 `127.0.0.1`，监听其他地址时启动日志会明确警告。
+- 守卫测试：`tests/platform-boundaries.test.ts` 覆盖服务端导入清单与全仓类型检查覆盖，`tests/server-rpc.test.ts` 覆盖处理器表与白名单相等，`tests/server.test.ts` 与 `tests/server-build-bank.test.ts` 走真实 HTTP 与文件系统验证。
+
 ## 数据边界
 
 1. Vault 内容：只读 Markdown 与白名单图片附件。索引可重建，并保留最多 5 份压缩索引快照。

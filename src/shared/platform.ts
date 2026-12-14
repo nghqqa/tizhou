@@ -9,7 +9,7 @@ export type AssetUrlMode = 'ipc-data-url' | 'http-url'
 /** 各端能力标记：渲染层只依据这组布尔值决定功能显隐与取图方式，不直接判断运行环境 */
 export interface PlatformCapabilities {
   target: PlatformTarget
-  /** 选择/切换本地 Markdown 目录、重建索引、快照回滚 */
+  /** 选择/切换本地 Markdown 目录、重建索引、快照回滚，以及就地勘误写回源 Markdown 文件 */
   localVault: boolean
   /** 本地 Python MarkItDown / OCR 知识工坊 */
   knowledgeBuilder: boolean
@@ -19,6 +19,8 @@ export interface PlatformCapabilities {
   autoUpdate: boolean
   /** F11 系统全屏切换 */
   nativeFullscreen: boolean
+  /** 界面缩放由桌面主进程应用到窗口（网页端缩放是浏览器原生能力，不提供该设置项） */
+  nativeUiScale: boolean
   /** 系统原生存盘/选目录对话框（关闭时导出改走浏览器下载或打印视图） */
   localFileDialog: boolean
   /** 账号登录、恢复码、多端云同步 */
@@ -35,6 +37,7 @@ const SERVER_CLIENT_CAPABILITIES: Omit<PlatformCapabilities, 'target'> = {
   obsidian: false,
   autoUpdate: false,
   nativeFullscreen: false,
+  nativeUiScale: false,
   localFileDialog: false,
   accountSync: true,
   offlinePacks: true,
@@ -52,6 +55,7 @@ export function getDefaultCapabilities(target: PlatformTarget): PlatformCapabili
         obsidian: true,
         autoUpdate: true,
         nativeFullscreen: true,
+        nativeUiScale: true,
         localFileDialog: true,
         accountSync: false,
         offlinePacks: false,

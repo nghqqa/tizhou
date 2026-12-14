@@ -44,6 +44,7 @@ import {
 } from '../../hooks/useLocalStorageState'
 import { streamAiAsk } from '../../services/ai-stream'
 import { hasOpenModal } from '../../services/shortcuts'
+import { getCapabilities } from '../../transport'
 import {
   formatMaterialSource,
   isDataAnalysisCategory,
@@ -1127,7 +1128,10 @@ export function Trainer({
   const useSplit = Boolean(current.material && materialSplit)
   const sharedMaterialKey =
     siblingIndices.length > 1 ? `mat-group:${questions[siblingIndices[0]!]!.id}` : `q:${current.id}`
-  const canEditQuestion = Boolean(!vault?.isBuiltin && current.filePath)
+  // questions.update 只在桌面端可用：网页端（只读题库）隐藏就地勘误入口
+  const canEditQuestion = Boolean(
+    getCapabilities().localVault && !vault?.isBuiltin && current.filePath
+  )
   // 速查卡是行测模块公式卡，对申论主观题无意义：申论题不展示入口与面板
   const formulaCardAvailable = current.subject !== 'shenlun'
 
@@ -1220,23 +1224,26 @@ export function Trainer({
               草稿纸
             </Button>
             <span className="toolbar-sep" aria-hidden="true" />
-            <Button
-              size="small"
-              appearance="subtle"
-              icon={<PencilSimpleIcon />}
-              disabled={!canEditQuestion}
-              title={
-                canEditQuestion
-                  ? '就地修改题干/选项/答案/解析并写回源 Markdown'
-                  : '内置示例题库为只读，连接本地 Markdown 知识库后可就地勘误'
-              }
-              onClick={() => {
-                cancelRapidAdvance()
-                setEditOpen(true)
-              }}
-            >
-              勘误
-            </Button>
+            {/* 就地勘误要写回本地 Markdown：网页端的只读题库整颗按钮都不出现（桌面端保持原样，含不可编辑时的禁用态） */}
+            {getCapabilities().localVault && (
+              <Button
+                size="small"
+                appearance="subtle"
+                icon={<PencilSimpleIcon />}
+                disabled={!canEditQuestion}
+                title={
+                  canEditQuestion
+                    ? '就地修改题干/选项/答案/解析并写回源 Markdown'
+                    : '内置示例题库为只读，连接本地 Markdown 知识库后可就地勘误'
+                }
+                onClick={() => {
+                  cancelRapidAdvance()
+                  setEditOpen(true)
+                }}
+              >
+                勘误
+              </Button>
+            )}
             <Button
               size="small"
               appearance={zenMode ? 'secondary' : 'subtle'}
