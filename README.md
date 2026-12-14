@@ -165,7 +165,7 @@ npm run dev:web       # 终端二：网页端开发服务器，/api 代理到服
 
 浏览器打开 <http://localhost:5173>。生产部署用 `npm run build:web && npm run build:server && npm run start:server`，由服务端单端口托管网页端。
 
-当前阶段服务端没有登录鉴权，默认只监听本机回环地址，只适合本机自用与开发验证；对外部署要等账号与多用户隔离完成（见 [`docs/multiplatform-plan.md`](docs/multiplatform-plan.md)）。
+网页端首次打开自动建立匿名会话，可直接刷题；在「账号与云同步」里注册或登录后，匿名期间的学习记录并入账号，换设备登录或用恢复码即可继续，还可以缓存离线题包，断网照常练习、联网后自动同步。服务端环境变量（监听地址、主密钥、AI 策略、会话与限流参数等）见 [`.env.example`](.env.example)。默认只监听本机回环地址；对外部署必须显式设置 `TIZHOU_SECRET_KEY`（加密用户 API Key 的主密钥），并把网页端的来源列进 `TIZHOU_WEB_ORIGIN`（见 [`docs/multiplatform-plan.md`](docs/multiplatform-plan.md)）。
 
 </details>
 

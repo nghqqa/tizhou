@@ -39,8 +39,8 @@
                        │  Node API Server (src/server)
                        │  - 鉴权 (auth.sqlite: Guest/User/Recovery)
                        │  - 每用户独立库 users/<uid>.sqlite
-                       │  - 白名单 POST /api/rpc
-                       │  - 会话级 SSE GET /api/events
+│  - 白名单 POST /api/rpc
+│  - 会话级 SSE GET /api/events（先用 POST /api/events/ticket 换一次性票据）
                        │  - 安全静态资源 GET /api/assets
                        │  - 离线题包 GET /api/offline-packs
                        └────────────┬─────────────┘
@@ -142,7 +142,10 @@ export interface PlatformCapabilities {
 - **跨库查询方式**：
   - 方案优先：对 `DatabaseService` 支持可选的 `catalogDatabasePath`，打开用户库后执行 `ATTACH DATABASE '<catalog.sqlite>' AS catalog`（只读），或在 `DatabaseService` 内部区分 `catalogDb`（只读，所有进程共享单例）与 `userDb`（按用户实例）。
   - **推荐实现**：在 `DatabaseService` 中显式拆分 `catalogDb` 与 `userDb`（桌面端 `catalogDb === userDb`，服务端 `catalogDb` 为全局只读单例、`userDb` 为用户库）。这样**无需 `ATTACH` 跨库锁竞争**，且 `questionRepo` 读 `catalogDb`、`studyRepo/analyticsRepo` 读 `userDb` + `catalogDb` 边界清晰、易测试！
-- **Phase 2 过渡实现（拆分落地前）**：服务端以单个用户库运行，题库表随用户库带入。启动时比较题库内容指纹，有变化就在一个事务内按主键 upsert 题库表，只删除题库里已不存在的题目和文档（被移除题目的错题、复习、收藏、笔记随外键级联清理，其余用户数据与全部作答历史保留，与桌面端重新索引一致）。Phase 3 完成 `catalogDb/userDb` 拆分后，这套同步逻辑由只读 `catalogDb` 取代。
+- **Phase 2 过渡实现（已被 Phase 3 取代）**：拆分落地前服务端以单个用户库运行，题库表随用户库带入，启动时按主键 upsert 同步。
+- **Phase 3 落地**：`DatabaseService` 暴露 `catalogDb`（只读题库）与 `userDb`（用户学习库），桌面端两者是同一条连接。服务端全体用户共享一条只读的题库连接；每个用户库打开时执行 `ATTACH DATABASE 'file:<catalog.sqlite>?mode=ro' AS catalog`，用户库里只建用户表，不建题库表，所以未限定的 `questions` 解析到挂载的题库，全部跨表 JOIN 沿用桌面端的 SQL。只读挂载让改写题库的语句在 SQLite 层直接失败，`BEGIN IMMEDIATE` 不占题库写锁，避免了多用户间的跨库锁竞争。
+- **跨库外键**：SQLite 不支持跨库外键。分库模式下 `wrong_questions`、`review_tasks`、`favorites`、`user_notes` 不声明指向 `questions` 的外键，由 repo 层补齐：收藏与笔记写入前校验题目存在；用户库记录对齐过的题库指纹，指纹变化时清掉已下架题目的这四类记录，作答历史保留，结果与桌面端重新索引时的级联删除一致。
+- **连接池**：`src/server/users/user-store.ts` 按 LRU 保持最多 `TIZHOU_MAX_OPEN_USERS`（默认 128）个打开的学习库，正在处理请求的用户不会被换出；每个用户的工作区各建一份业务服务，AI 流式请求的取消与 Agent 状态天然按用户隔离。
 
 ### 5.3 账号与零门槛同步（吸收「答岸」已验证路径）
 
@@ -156,6 +159,26 @@ export interface PlatformCapabilities {
 4. **账号注销（App Store 审核硬性要求）**：
    - `DELETE /api/auth/account` 校验密码后删除账号记录、失效全部会话并物理删除 `users/<userId>.sqlite`。
 
+**Phase 3 落地细节**：
+
+- 接口（均要求 JSON 请求体，沿用 Host / Origin 校验与 CORS 规则）：
+
+  | 方法与路径                            | 鉴权         | 说明                                                                                                 |
+  | :------------------------------------ | :----------- | :--------------------------------------------------------------------------------------------------- |
+  | `POST /api/auth/guest`                | 无           | 签发访客身份与令牌；按客户端地址限流（`TIZHOU_AUTH_RATE_LIMIT`，默认每分钟 10 个）                   |
+  | `POST /api/auth/register`             | 可选访客令牌 | 邮箱加密码（8 到 200 位，`scrypt` 哈希）；带着访客令牌时把访客数据并入新账号                         |
+  | `POST /api/auth/login`                | 可选访客令牌 | 同上；账号不存在与密码错误的响应完全一致                                                             |
+  | `POST /api/auth/logout`               | 必须         | 撤销当前会话                                                                                         |
+  | `GET /api/auth/me`                    | 必须         | 当前身份、会话到期时间、AI 策略视图、是否有未用的恢复码                                              |
+  | `POST /api/auth/recovery-code/create` | 必须         | 生成 12 位恢复码（形如 `XXXX-XXXX-XXXX`），同时作废旧的；明文只返回一次，服务端只存哈希              |
+  | `POST /api/auth/recovery-code/claim`  | 可选访客令牌 | 认领恢复码：单次有效、默认 30 天过期；带着访客令牌时把访客数据并入恢复码所属账号                     |
+  | `DELETE /api/auth/account`            | 必须         | 注册用户须带密码；访客凭令牌即可。删除账号记录、全部会话与学习库文件（仍有请求在处理时等它结束再删） |
+
+- 并入是幂等的：目标学习库在一个事务里并入数据并登记来源，同一个来源重复触发（注册中途失败后重试）不会重复计入；登记的同时访客令牌失效、访客学习库文件删除。
+- 会话令牌是 32 字节随机串，服务端只存 SHA-256 哈希；注册用户会话默认 30 天、访客 365 天，使用中自动顺延。
+- 闲置访客超过 `TIZHOU_GUEST_RETENTION_DAYS`（默认 30 天）不再访问时，匿名身份与学习数据一并清理；注册过或留有未用恢复码的访客不受影响。
+- SSE 鉴权：`POST /api/events/ticket`（Bearer）签发 30 秒内有效、只能用一次、绑定「用户 + clientId」的票据，`GET /api/events?clientId=...&ticket=...` 建连。长期令牌不出现在任何地址里；`src/server/events.ts` 按「用户 + clientId」投递，设置变更只推给同一用户。
+
 ### 5.4 AI 能力策略（支持可切换配置）
 
 通过服务端环境变量 `TIZHOU_AI_MODE` 控制：
@@ -163,6 +186,13 @@ export interface PlatformCapabilities {
 - `byok`（默认最省钱）：用户在 Web/App 填写自己的 API Key，经 `AesGcmSecretCipher` 加密后存在自己的用户库中，由服务端代发请求避免浏览器 CORS 问题。
 - `managed`：服务端统一配置平台模型 Key，按账号类型限制每日调用次数（如匿名 5 次/日、登录用户 30 次/日），前端隐藏 Key 配置项。
 - `hybrid`：默认走平台限额额度，允许用户填写自己的 Key 解除限额。
+
+**Phase 3 落地细节**：
+
+- 平台模型与限额由环境变量配置（完整说明见 `.env.example`）：`TIZHOU_AI_PLATFORM_PROVIDER` / `PROTOCOL` / `BASE_URL` / `MODEL` / `API_KEY`，`TIZHOU_AI_GUEST_DAILY_LIMIT`（默认 5）、`TIZHOU_AI_USER_DAILY_LIMIT`（默认 30）。`managed` 与 `hybrid` 没有配置平台模型时拒绝启动。
+- 只有调用成功才计入配额：`ai.ask`、`ai.askStream`、`agent.run`、`constructed.evaluate`、`ai.test` 按次计入；参数校验失败或模型报错不占次数；模型列表查询不计。超限时回 HTTP 429，信封带 `code: "quota-exceeded"`。
+- `AiService` 经可选的 `AiAccessPolicy` 决定「用谁的配置、发哪个 Key」，桌面端不提供策略，行为不变。平台 Key 只存在于服务端进程，任何响应都不带明文。
+- 网页端不能保存指向本机模型服务（Ollama、LM Studio）的配置：这类服务只允许回环地址，放到服务器上等于让用户指挥服务器访问自己的端口。平台自己可以用本机模型。
 
 ---
 
@@ -183,6 +213,14 @@ export interface PlatformCapabilities {
 - 服务端提供 `GET /api/offline-packs`（按模块拉取 N 题及关联图片清单）。
 - 客户端用 IndexedDB（`src/renderer/src/services/offline-store.ts`）缓存题包与待同步作答队列（每条记录带 `clientMutationId` UUID）。
 - 断网时仍可进入离线专项练习并本地判题；恢复联网后自动将队列幂等同步至服务端 `attempt.submit` / `wrongQuestion.setCause`。
+
+**Phase 3 落地细节**：
+
+- `GET /api/offline-packs?subject=xingce&category=...&count=50`（须登录）：按科目与模块随机抽题，题量上限 200，没做过的题优先，材料组（资料分析一拖五等）整组进出；返回题目与题目引用的图片清单（只含题库内已收录的附件），地址可直接取图。
+- 幂等：`attempt.submit` 可带 `clientMutationId`，同一个键在用户库里只落一次作答，重复提交返回首次的结果；学习计划进度不会因重放重复计数。幂等记录保留 30 天后清理。离线练习不采集错因，所以待同步队列里目前只有作答。
+- `offline-store.ts` 的队列按身份归属：每条记录带着创建时的身份，只回传给该身份或它并入的账号，换了账号后不会把别人的离线作答记到当前账号上。
+- 回传时机：入队时在线则立即回传；断网入队的记录在联网事件、身份变化时回传。另有一套 5 秒起步、最长 1 分钟的退避重试，不依赖浏览器的联网事件（路由器连着但没有外网时 `navigator.onLine` 始终为真）。
+- 界面：导航「系统 · 账号与云同步」（路由 `/account`）提供登录注册、恢复码、退出与注销、离线题包下载与离线练习；仅在 `capabilities.accountSync` 为真的端出现。
 
 ### 6.3 Capacitor 原生 App 集成
 

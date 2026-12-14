@@ -195,6 +195,9 @@
 
 先阅读 `docs/multiplatform-plan.md` 第 6.1 节，并检查：
 
+- Phase 3 衔接基线：账号与云同步页已经存在，路由 `/account`（`src/renderer/src/pages/account/`，含登录注册、恢复码、退出与注销、离线题包与离线练习），只在 `capabilities.accountSync` 为真的端出现。本阶段把它作为「我的」页里的一个入口聚合进去，不要重写；账号注销入口必须保留（App Store 审核 5.1.1(v)）。
+- `src/renderer/src/services/offline-store.ts` 已实现题包缓存、待同步队列与自动回传，本阶段只做界面适配（触控尺寸、底部操作栏、断网提示），不要改动队列与回传逻辑。
+
 - `src/renderer/index.html`
 - `src/renderer/src/App.tsx`
 - `src/renderer/src/styles/layout.css`、`responsive.css`、`practice-exam.css`、`dashboard.css`、`shenlun.css`
@@ -247,6 +250,10 @@
 ### 必读文档
 
 先阅读 `docs/multiplatform-plan.md` 第 6.3 节与第 7 节，并检查 Phase 1~4 已完成的 `vite.web.config.ts`、`src/shared/platform.ts`、`src/renderer/src/transport/http-transport.ts`、`src/renderer/src/services/offline-store.ts`。
+
+- Phase 3 衔接基线（令牌存储）：登录令牌与会话身份目前存在 localStorage（`tizhou.authToken`、`tizhou.authIdentity`）。`createHttpTransport` 的 `getToken` / `setToken` / `getIdentity` / `setIdentity` 选项就是为换成 Capacitor Preferences 预留的注入点，不要再造第二套存储。
+- Phase 3 衔接基线（SSE）：流式事件用一次性票据流程（`POST /api/events/ticket` 换票据，再 `GET /api/events?clientId=...&ticket=...`），`EventSource` 在 Capacitor WebView 里同样可用；WebView 与服务端跨源时必须把 WebView 的来源列进 `TIZHOU_WEB_ORIGIN`，SSE 响应会带上 CORS 头。长期令牌不能放进地址栏。
+- Phase 3 衔接基线（离线）：`OfflineStore.start(transport, target)` 的第二个参数可以是任意 `EventTarget`，联网监听基于它上面的 `online` / `offline` 事件，可由 `@capacitor/network` 在该对象上派发；回传另有退避重试，不依赖这两个事件。
 
 ### 本阶段任务范围
 
