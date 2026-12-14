@@ -131,26 +131,31 @@
 ```markdown
 请你作为「题舟（tizhou）」仓库的高级全栈工程师，执行多端改造的 **Phase 3：多用户隔离 + 零门槛账号云同步 + 轻离线题包**。
 
-### 必读文档
+### 必读文档与衔接基线
 
-先阅读 `docs/multiplatform-plan.md` 第 5 节（5.2、5.3、5.4）与第 6.2 节，并检查 Phase 2 已落地的 `src/server/` 与 `src/main/services/database.ts`、`src/main/services/db/*.ts`。
+先阅读 `docs/multiplatform-plan.md` 第 5 节（5.2、5.3、5.4）与第 6.2 节，并检查 Phase 2 已落地的服务端实现（继续保持**纯 `node:http`、零新增第三方运行时依赖**）：
+
+- `src/server/http-server.ts`、`src/server/rpc.ts`、`src/server/events.ts`、`src/server/config.ts`、`src/server/secret-key.ts`、`src/server/bank/catalog.ts`
+- `src/shared/server-protocol.ts`、`src/shared/platform.ts`
+- `src/main/services/database.ts`、`src/main/services/db/*.ts`
 
 ### 本阶段任务范围
 
-1. **拆分 `DatabaseService` 的只读题库连接与用户数据库连接**：
+1. **拆分 `DatabaseService` 的只读题库连接与用户数据库连接（替代 Phase 2 的单库整表同步）**：
    - 在 `src/main/services/database.ts` 及其 `db/*` repo 中支持双库模式：`catalogDb`（只读题库：`vault_registry`, `questions`, `documents`）与 `userDb`（用户学习表：`attempts`, `wrong_questions`, `review_tasks`, `favorites`, `user_notes`, `learning_sessions`, `exam_sessions`, `constructed_drafts`, `constructed_attempts`, `learning_plans`, `plan_completions`, `ai_config`, `ai_training_attempts`, `ai_conversations`, `study_snippets`, `learner_memories`, `settings`）。
-   - **关键约束**：Electron 桌面端默认 `catalogDb === userDb`（单库模式，零破坏）；服务端模式共享全局只读 `catalog.sqlite`，按用户打开独立的 `users/<userId>.sqlite`（带 LRU 连接池管理与 WAL 模式）。
-   - 仔细排查所有跨表 JOIN（例如 `wrong_questions` JOIN `questions`、`attempts` JOIN `questions`）：若 `catalogDb !== userDb`，可在打开 `userDb` 时以只读方式 `ATTACH DATABASE '<catalog.sqlite>' AS catalog` 并通过临时视图/表映射，或在 repo 层做安全查询，确保**全部现有统计、刷题、错题、模考、报告、诊断功能在分库模式下 100% 正常工作**。
+   - **关键约束**：Electron 桌面端默认 `catalogDb === userDb`（单库模式，零破坏）；服务端模式共享 `server-data/catalog/catalog.sqlite`（只读），不再往每个用户库里复制 4.6 万题，按用户打开独立的 `users/<userId>.sqlite`（带 LRU 连接池管理与 WAL 模式，避免大量文件句柄泄露）。
+   - 仔细排查所有跨表 JOIN（例如 `wrong_questions` JOIN `questions`、`attempts` JOIN `questions`）与外键约束：若 `catalogDb !== userDb`，可在打开 `userDb` 时以只读方式 `ATTACH DATABASE '<catalog.sqlite>' AS catalog`（注意跨库外键限制与临时视图/表映射），或在 repo 层做安全查询，确保**全部现有统计、刷题、错题、模考、报告、诊断功能在分库模式下 100% 正常工作**。
 2. **多用户鉴权与零门槛同步（`src/server/auth/`）**：
    - 维护 `auth.sqlite`：`users`（邮箱唯一、`node:crypto` `scrypt` 密码哈希）、`sessions`（签名/随机 Token + 过期时间）、`guests`、`recovery_codes`（哈希存储）、`ai_usage_daily`（每日 AI 配额统计）。
-   - 实现 REST 路由：
+   - 实现 REST 路由（沿用 `src/server/http-server.ts` 的 Host/Origin 校验与 CORS 规则）：
      - `POST /api/auth/guest`：签发匿名 Guest 身份与 Token（免注册直接刷题）。
      - `POST /api/auth/register` & `POST /api/auth/login`：注册/登录；若携带未合并的 Guest Token，在事务内将 Guest 库学习数据幂等合并到正式用户库。
      - `POST /api/auth/logout` & `GET /api/auth/me`
      - `POST /api/auth/recovery-code/create` & `POST /api/auth/recovery-code/claim`：免注册跨设备恢复码迁移。
      - `DELETE /api/auth/account`：校验密码后彻底注销账号并删除对应用户库文件（满足 App Store 审核要求）。
-   - 所有 `/api/rpc`、`/api/events`、`/api/offline-packs` 请求必须经鉴权中间件解析出 `userId`，仅操作该用户的 `userDb` 与该用户的 SSE 队列。
+   - 所有 `/api/rpc`、`/api/events`、`/api/offline-packs` 请求必须经鉴权中间件解析出 `userId`，仅操作该用户的 `userDb` 与该用户的 SSE 队列（`src/server/events.ts` 按 `userId + clientId` 双重绑定，防止跨用户抢占或窃听 `clientId`）。
    - **SSE 跨端鉴权兼容（重要）**：浏览器原生 `EventSource` 无法发送 `Authorization: Bearer` 头，且 iOS WKWebView（后续 Phase 5 Capacitor）常拦截跨源 Cookie。请采用「短时一次性 SSE Ticket（`POST /api/events/ticket` 走 Bearer 鉴权签发 30 秒单次票据 -> `GET /api/events?clientId=...&ticket=...`）」或将 `HttpTransport` 的 SSE 改为带 `Authorization` 头的 `fetch` 流式读取，切勿把长期 Token 放在 URL 查询串中。
+   - **安全启动检查**：当监听非回环地址（如 `0.0.0.0`）且未显式设置 `TIZHOU_SECRET_KEY` 时输出强告警（或提供严格模式拒绝使用本机自动生成的 `secret.key`）。
 3. **服务端 AI 模式策略（`TIZHOU_AI_MODE=byok | managed | hybrid`）**：
    - `byok`：用户自带 Key，经 `AesGcmSecretCipher` 加密存各自 `userDb`。
    - `managed`：统一使用环境变量配置的平台模型 Key，按日限额（Guest 与正式用户可独立配额），前端隐藏敏感 Key 配置。
