@@ -1,0 +1,229 @@
+/* 账号与云同步页：身份卡、登录注册表单、恢复码、离线题包。
+   只用设计令牌，结构与设置页保持一致 */
+
+/* ---- 身份卡 ---- */
+.account-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--tz-border);
+  border-radius: var(--tz-radius);
+  background: var(--tz-surface);
+}
+
+.account-identity-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: var(--tz-vermillion);
+  background: var(--tz-vermillion-bg);
+}
+
+.account-identity-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.account-identity-body strong {
+  display: block;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.account-identity-body p {
+  margin: 4px 0 0;
+  color: var(--tz-ink-3);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.account-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: 2px;
+  color: var(--tz-pine);
+  background: var(--tz-pine-bg);
+}
+
+.account-badge.is-guest {
+  color: var(--tz-amber);
+  background: var(--tz-amber-bg);
+}
+
+/* ---- 登录 / 注册 ---- */
+/* Fluent 的字段默认让内容收缩成自身宽度：表单里的控件都要撑满整行 */
+.account-page .fui-Field {
+  align-items: stretch;
+}
+
+.account-password-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.account-password-row .account-password-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-mode-switch {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 3px;
+  border-radius: var(--tz-radius);
+  background: var(--tz-surface-2);
+}
+
+.account-mode-tab {
+  flex: 1;
+  min-height: 36px;
+  border: 0;
+  border-radius: var(--tz-radius-sm);
+  font: inherit;
+  font-size: 13px;
+  color: var(--tz-ink-3);
+  background: transparent;
+  cursor: pointer;
+}
+
+.account-mode-tab[aria-pressed='true'] {
+  color: var(--tz-ink);
+  background: var(--tz-surface);
+  box-shadow: var(--tz-shadow-sm);
+}
+
+.account-form-title {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* 交互之后再显示校验错误：没动过的必填项不标红 */
+.account-field .field-error {
+  display: none;
+  margin: 4px 0 0;
+  color: var(--tz-vermillion-deep);
+  font-size: 12px;
+}
+
+.account-field:has(input:user-invalid) .field-error {
+  display: block;
+}
+
+.account-field:has(input:user-invalid) input {
+  border-color: var(--tz-vermillion);
+}
+
+/* ---- 恢复码 ---- */
+.recovery-code {
+  display: inline-block;
+  margin: 4px 8px 4px 0;
+  padding: 6px 12px;
+  border: 1px dashed var(--tz-border-strong);
+  border-radius: var(--tz-radius);
+  font-family: var(--tz-font-code);
+  font-size: 18px;
+  letter-spacing: 2px;
+  color: var(--tz-ink);
+  background: var(--tz-surface-2);
+  user-select: all;
+}
+
+.account-hint {
+  margin: 6px 0 0;
+  color: var(--tz-ink-3);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* ---- 离线题包 ---- */
+.offline-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+
+.offline-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tz-pine);
+  background: var(--tz-pine-bg);
+}
+
+.offline-pill.is-offline {
+  color: var(--tz-vermillion-deep);
+  background: var(--tz-vermillion-bg);
+}
+
+.offline-pack-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.offline-pack-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--tz-border);
+  border-radius: var(--tz-radius);
+  background: var(--tz-surface);
+}
+
+.offline-pack-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.offline-pack-row-main strong {
+  font-size: 13.5px;
+}
+
+.offline-pack-row-main small {
+  display: block;
+  margin-top: 2px;
+  color: var(--tz-ink-3);
+  font-size: 12px;
+}
+
+/* ---- 离线练习 ---- */
+.offline-practice-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--tz-ink-3);
+}
+
+.offline-practice-progress progress {
+  flex: 1;
+  height: 6px;
+}
+
+@media (pointer: coarse) {
+  .account-mode-tab,
+  .offline-pack-row .fui-Button {
+    min-height: 44px;
+  }
+}

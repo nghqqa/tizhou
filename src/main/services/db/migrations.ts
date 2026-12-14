@@ -1,29 +1,20 @@
+import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { extractRegionFromText, normalizeRegionName } from '../../../shared/region'
 import {
   type Row,
   extractPaperNamesFromJson,
+  pruneClientMutations,
   relativeDirectoryInVault,
   runInTransaction
 } from './mappers'
 
-export function openDatabase(databasePath: string): DatabaseSync {
-  const database = new DatabaseSync(databasePath)
-  database.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
-  return database
-}
+/** 用户表里指向题目的外键子句：题目被移除时，这道题的错题、复习、收藏与笔记随之级联清理 */
+const QUESTION_FOREIGN_KEY = `,
+      FOREIGN KEY(question_id) REFERENCES questions(id) ON DELETE CASCADE`
 
-export function migrateDatabase(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS app_meta (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS settings (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
+/** 题库表：题库注册、索引快照、题目与知识文档。桌面单库与只读题库产物都包含这四张表 */
+const CATALOG_SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS vault_registry (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -85,6 +76,24 @@ export function migrateDatabase(db: DatabaseSync): void {
       FOREIGN KEY(vault_id) REFERENCES vault_registry(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_documents_kind_subject ON documents(kind, subject);
+  `
+
+/**
+ * 用户表（学习记录、模型凭据与设置）。questionForeignKey 是指向题目表的外键子句：
+ * 单库模式传 QUESTION_FOREIGN_KEY；分库模式下题目在另一个只读题库文件里，
+ * SQLite 不支持跨库外键，传空串省略子句，引用完整性由 repo 层保证
+ */
+function userSchemaSql(questionForeignKey: string): string {
+  return `
+    CREATE TABLE IF NOT EXISTS app_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS attempts (
       id TEXT PRIMARY KEY,
       question_id TEXT NOT NULL,
@@ -107,26 +116,22 @@ export function migrateDatabase(db: DatabaseSync): void {
       mastered INTEGER NOT NULL DEFAULT 0,
       last_wrong_cause TEXT,
       first_wrong_at TEXT NOT NULL,
-      last_attempt_at TEXT NOT NULL,
-      FOREIGN KEY(question_id) REFERENCES questions(id) ON DELETE CASCADE
+      last_attempt_at TEXT NOT NULL${questionForeignKey}
     );
     CREATE TABLE IF NOT EXISTS review_tasks (
       question_id TEXT PRIMARY KEY,
       due_at TEXT NOT NULL,
-      completed_at TEXT,
-      FOREIGN KEY(question_id) REFERENCES questions(id) ON DELETE CASCADE
+      completed_at TEXT${questionForeignKey}
     );
     CREATE INDEX IF NOT EXISTS idx_review_due ON review_tasks(due_at, completed_at);
     CREATE TABLE IF NOT EXISTS favorites (
       question_id TEXT PRIMARY KEY,
-      created_at TEXT NOT NULL,
-      FOREIGN KEY(question_id) REFERENCES questions(id) ON DELETE CASCADE
+      created_at TEXT NOT NULL${questionForeignKey}
     );
     CREATE TABLE IF NOT EXISTS user_notes (
       question_id TEXT PRIMARY KEY,
       content TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      FOREIGN KEY(question_id) REFERENCES questions(id) ON DELETE CASCADE
+      updated_at TEXT NOT NULL${questionForeignKey}
     );
     CREATE TABLE IF NOT EXISTS learning_sessions (
       id TEXT PRIMARY KEY,
@@ -242,20 +247,34 @@ export function migrateDatabase(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_learner_memories_updated ON learner_memories(updated_at DESC);
-  `)
-  const examColumns = db.prepare('PRAGMA table_info(exam_sessions)').all() as Row[]
-  if (!examColumns.some((column) => String(column.name) === 'question_snapshots_json')) {
-    db.exec(
-      "ALTER TABLE exam_sessions ADD COLUMN question_snapshots_json TEXT NOT NULL DEFAULT '{}'"
-    )
-  }
-  if (!examColumns.some((column) => String(column.name) === 'uncertain_ids_json')) {
-    db.exec("ALTER TABLE exam_sessions ADD COLUMN uncertain_ids_json TEXT NOT NULL DEFAULT '[]'")
-  }
-  const wrongColumns = db.prepare('PRAGMA table_info(wrong_questions)').all() as Row[]
-  if (!wrongColumns.some((column) => String(column.name) === 'review_stage')) {
-    db.exec('ALTER TABLE wrong_questions ADD COLUMN review_stage INTEGER NOT NULL DEFAULT 0')
-  }
+    CREATE TABLE IF NOT EXISTS sync_mutations (
+      client_mutation_id TEXT PRIMARY KEY,
+      method TEXT NOT NULL,
+      result_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sync_mutations_time ON sync_mutations(created_at DESC);
+  `
+}
+
+/** 题库表名：只出现在只读题库与桌面单库里，分库模式的用户库不建这些表 */
+export const CATALOG_TABLE_NAMES = ['vault_registry', 'vault_snapshots', 'questions', 'documents']
+
+/** 用户表里以 question_id 关联题库的四张表：单库模式靠外键级联，分库模式由 reconcileWithCatalog 清理 */
+export const QUESTION_LINKED_TABLES = ['wrong_questions', 'review_tasks', 'favorites', 'user_notes']
+
+/** 用户库里记录「上次对齐过的题库指纹」的 app_meta 键 */
+const CATALOG_FINGERPRINT_META = 'server_catalog_fingerprint'
+
+export function openDatabase(databasePath: string): DatabaseSync {
+  const database = new DatabaseSync(databasePath)
+  database.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
+  return database
+}
+
+/** 桌面单库：题库表与用户表建在同一个文件里，题目外键保留 */
+export function migrateDatabase(db: DatabaseSync): void {
+  db.exec(`${CATALOG_SCHEMA_SQL}${userSchemaSql(QUESTION_FOREIGN_KEY)}`)
   const questionColumns = db.prepare('PRAGMA table_info(questions)').all() as Row[]
   for (const [name, type] of [
     ['region', 'TEXT'],
@@ -276,7 +295,9 @@ export function migrateDatabase(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_questions_vault_subject_paper ON questions(vault_id, subject, paper);
     CREATE INDEX IF NOT EXISTS idx_questions_vault_subject_region_category ON questions(vault_id, subject, region, category);
   `)
+  migrateUserColumns(db)
   db.prepare('INSERT OR IGNORE INTO app_meta(key, value) VALUES (?, ?)').run('schema_version', '1')
+  pruneClientMutations(db)
   const backfilled = db
     .prepare("SELECT value FROM app_meta WHERE key = 'region_backfill_papers_v1'")
     .get() as Row | undefined
@@ -322,6 +343,66 @@ export function migrateDatabase(db: DatabaseSync): void {
       )
     })
   }
+}
+
+/**
+ * 分库模式的用户库：只建用户表，不建题库表（题库在另一个只读文件里，以 catalog 之名挂载进来），
+ * 也不做题目地区的回填与规整（那是题库产物自己的事）。调用方须在之后挂载题库
+ */
+export function migrateUserDatabase(db: DatabaseSync): void {
+  db.exec(userSchemaSql(''))
+  migrateUserColumns(db)
+  db.prepare('INSERT OR IGNORE INTO app_meta(key, value) VALUES (?, ?)').run('schema_version', '1')
+  pruneClientMutations(db)
+}
+
+/** 早期版本用 ALTER 追加的用户表列（两种模式共用） */
+function migrateUserColumns(db: DatabaseSync): void {
+  const examColumns = db.prepare('PRAGMA table_info(exam_sessions)').all() as Row[]
+  if (!examColumns.some((column) => String(column.name) === 'question_snapshots_json')) {
+    db.exec(
+      "ALTER TABLE exam_sessions ADD COLUMN question_snapshots_json TEXT NOT NULL DEFAULT '{}'"
+    )
+  }
+  if (!examColumns.some((column) => String(column.name) === 'uncertain_ids_json')) {
+    db.exec("ALTER TABLE exam_sessions ADD COLUMN uncertain_ids_json TEXT NOT NULL DEFAULT '[]'")
+  }
+  const wrongColumns = db.prepare('PRAGMA table_info(wrong_questions)').all() as Row[]
+  if (!wrongColumns.some((column) => String(column.name) === 'review_stage')) {
+    db.exec('ALTER TABLE wrong_questions ADD COLUMN review_stage INTEGER NOT NULL DEFAULT 0')
+  }
+}
+
+/**
+ * 分库模式下的外键替代：用户库里仍引用着、但题库里已经没有的题目（题库重新发布后下架的题），
+ * 其错题、复习、收藏、笔记一并清掉，与单库模式下 ON DELETE CASCADE 的结果一致；
+ * 作答历史（attempts 本就没有外键）原样保留。用户库对齐过的题库指纹没变时什么都不做。
+ * 调用前提：当前连接已把题库挂载为 catalog，且主库里没有题库表
+ */
+export function reconcileWithCatalog(db: DatabaseSync, catalogFingerprint: string): boolean {
+  const current = db
+    .prepare('SELECT value FROM app_meta WHERE key = ?')
+    .get(CATALOG_FINGERPRINT_META) as Row | undefined
+  if (current?.value === catalogFingerprint) return false
+  runInTransaction(db, () => {
+    for (const table of QUESTION_LINKED_TABLES) {
+      db.exec(
+        `DELETE FROM main.${table} WHERE question_id NOT IN (SELECT id FROM catalog.questions)`
+      )
+    }
+    db.prepare('INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)').run(
+      CATALOG_FINGERPRINT_META,
+      catalogFingerprint
+    )
+  })
+  return true
+}
+
+/** 题库文件的只读挂载语句：URI 的 mode=ro 让任何对题库表的写入在 SQLite 层直接失败，也不占题库的写锁 */
+export function attachCatalogStatement(catalogPath: string): string {
+  // 单引号在 SQL 字面量里要写成两个；pathToFileURL 已把空格、中文、百分号等编码成 %XX
+  const uri = `${pathToFileURL(catalogPath).href}?mode=ro`
+  return `ATTACH DATABASE '${uri.replace(/'/g, "''")}' AS catalog`
 }
 
 /** 地区回填/规整取数：JOIN vault_registry 拿到题库根目录，文件路径才能截成题库内目录段 */

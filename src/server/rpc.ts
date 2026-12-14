@@ -9,11 +9,12 @@ import { createVaultHandlers } from '../main/ipc/vault-handlers'
 
 type AnyHandler = (params: never) => unknown
 
-/** RPC 层可控的请求错误：status 是回给客户端的 HTTP 状态码 */
+/** RPC 层可控的请求错误：status 是回给客户端的 HTTP 状态码，code 让客户端区分失败种类（未登录、超配额等） */
 export class RpcError extends Error {
   constructor(
-    readonly status: 400 | 403 | 404 | 413 | 415 | 500,
-    message: string
+    readonly status: 400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 429 | 500,
+    message: string,
+    readonly code?: string
   ) {
     super(message)
     this.name = 'RpcError'

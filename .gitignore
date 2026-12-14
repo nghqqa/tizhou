@@ -18,6 +18,8 @@ coverage/
 .env.*
 # 官网部署配置模板需要入库；真实值只放 .env.deploy（仍被 .env.* 忽略）
 !.env.deploy.example
+# 服务端环境变量示例同样需要入库；真实的 .env 仍被忽略
+!.env.example
 *.pem
 *.pfx
 *.p12

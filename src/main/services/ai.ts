@@ -108,7 +108,7 @@ interface RequestSpec {
   body: Record<string, unknown>
 }
 
-const PROVIDERS: AiProviderInfo[] = [
+export const PROVIDERS: AiProviderInfo[] = [
   {
     id: 'deepseek',
     name: 'DeepSeek',
@@ -228,8 +228,13 @@ const PROVIDERS: AiProviderInfo[] = [
   }
 ]
 
-function providerInfo(provider: AiProvider): AiProviderInfo {
+export function providerInfo(provider: AiProvider): AiProviderInfo {
   return PROVIDERS.find((item) => item.id === provider) ?? PROVIDERS[0]!
+}
+
+/** 服务类型是否属于「本机模型」（Ollama、LM Studio）：只允许回环地址，在服务器上不能由用户指定 */
+export function isLocalProvider(provider: AiProvider): boolean {
+  return providerInfo(provider).local
 }
 
 function normalizeHostname(hostname: string): string {
@@ -287,7 +292,7 @@ function isPrivateAddress(address: string): boolean {
   )
 }
 
-function parseBaseUrl(value: string, provider: AiProvider): URL {
+export function parseBaseUrl(value: string, provider: AiProvider): URL {
   const trimmed = value.trim().replace(/\/+$/, '')
   let parsed: URL
   try {
@@ -885,6 +890,19 @@ export async function consumeSseStream(
   }
 }
 
+/**
+ * 模型访问策略：服务端用它决定「当前用户用谁的 Key、哪个模型配置」，以及允许用户保存什么配置。
+ * 桌面端不提供，一切沿用用户自己的配置；提供后由策略接管，明文 Key 永远不出服务端
+ */
+export interface AiAccessPolicy {
+  /** 对外展示的模型配置（不含 Key 明文） */
+  viewConfig(userConfig: AiConfigView): AiConfigView
+  /** 实际发请求时用的配置与 Key；返回 undefined 表示沿用用户自己的配置与 Key */
+  resolveTarget(userConfig: AiConfigView): { config: StoredAiConfig; apiKey: string } | undefined
+  /** 保存用户自己的配置前校验：平台统一提供模型时拒绝保存，并挡住服务器上不该由用户指定的服务类型 */
+  assertCanSave(input: AiConfigInput): void
+}
+
 export class AiService {
   private readonly activeStreams = new Map<string, AbortController>()
   private readonly userCancelled = new Set<string>()
@@ -892,14 +910,27 @@ export class AiService {
 
   constructor(
     private readonly database: DatabaseService,
-    private readonly cipher: SecretCipher
+    private readonly cipher: SecretCipher,
+    private readonly access?: AiAccessPolicy
   ) {}
+
+  /** 释放：中止全部进行中的流式请求并清掉取消记号的过期定时器。用户工作区被换出或注销时调用 */
+  dispose(): void {
+    // 先记下「已取消」再中止：进行中的流式请求会以「已中止」收场，而不是报成请求超时。
+    // 取消记号由各请求自己的收尾代码清除，这里不能提前清空
+    for (const requestId of this.activeStreams.keys()) this.userCancelled.add(requestId)
+    for (const controller of this.activeStreams.values()) controller.abort()
+    this.activeStreams.clear()
+    for (const timer of this.cancelExpiryTimers.values()) clearTimeout(timer)
+    this.cancelExpiryTimers.clear()
+  }
 
   providers(): AiProviderInfo[] {
     return PROVIDERS.map((provider) => ({ ...provider }))
   }
 
-  getConfig(): AiConfigView {
+  /** 用户自己保存在学习库里的模型配置（没有访问策略时也就是对外展示的配置） */
+  private readStoredConfig(): AiConfigView {
     const record = this.database.getAiRecord()
     if (!record) return { ...DEFAULT_AI_CONFIG }
     const fallback = this.toStored(DEFAULT_AI_CONFIG)
@@ -922,7 +953,13 @@ export class AiService {
     }
   }
 
+  getConfig(): AiConfigView {
+    const userConfig = this.readStoredConfig()
+    return this.access ? this.access.viewConfig(userConfig) : userConfig
+  }
+
   saveConfig(input: AiConfigInput): AiConfigView {
+    this.access?.assertCanSave(input)
     const previous = this.getConfig()
     const baseUrl = parseBaseUrl(input.baseUrl, input.provider).toString().replace(/\/$/, '')
     const config: StoredAiConfig = {
@@ -1115,16 +1152,15 @@ export class AiService {
     if (requireEnabled && !view.enabled)
       throw new Error('VLM 按页精校未开启，请先在模型设置中打开该开关')
     if (view.mode === 'reuse-main') {
-      const main = this.getConfig()
-      const apiKey = this.readApiKey()
+      const { config, apiKey } = this.resolveRuntimeTarget()
       // reuse-main 探活/精校都复用主模型：主模型密钥必须先就位
-      if (providerInfo(main.provider).apiKeyRequired && !apiKey)
+      if (providerInfo(config.provider).apiKeyRequired && !apiKey)
         throw new Error(
           requireEnabled
             ? '请先在模型设置中保存 API Key'
             : 'reuse-main 模式将复用主模型，请先在模型设置中保存主模型 API Key'
         )
-      return { config: this.toStored(main), apiKey }
+      return { config, apiKey }
     }
     if (!view.provider || !view.protocol || !view.baseUrl || !view.model)
       throw new Error('视觉模型配置不完整，请在模型设置中补全服务地址与模型名称')
@@ -1163,8 +1199,7 @@ export class AiService {
   }
 
   async discoverModels(): Promise<string[]> {
-    const config = this.toStored(this.getConfig())
-    const apiKey = this.readApiKey()
+    const { config, apiKey } = this.resolveRuntimeTarget()
     if (providerInfo(config.provider).apiKeyRequired && !apiKey) throw new Error('请先保存 API Key')
     await verifyNetworkTarget(config.baseUrl, config.provider)
     const cleanBase = config.baseUrl.replace(
@@ -1218,6 +1253,8 @@ export class AiService {
   }
 
   async test(): Promise<AiConfigView> {
+    let verified = true
+    let failure: string | undefined
     try {
       const result = await this.ask(
         {
@@ -1231,19 +1268,39 @@ export class AiService {
       )
       if (result.content.trim() !== 'OK')
         throw new Error('模型已连接，但未按连接测试协议返回 OK，请检查模型兼容性')
-      const view = this.getConfig()
-      this.database.saveAiRecord(JSON.stringify(this.toStored(view)), null, true, now())
     } catch (error) {
-      const view = this.getConfig()
+      verified = false
+      failure = error instanceof Error ? error.message : '连接失败'
+    }
+    // 探活结果记在用户自己的配置上。请求走的是平台配置时（托管或回落），不能把平台的模型信息写进用户库，
+    // 也不能把平台 Key 的探活结果冒充成用户自己配置的状态
+    if (this.usesOwnConfig()) {
+      const view = this.readStoredConfig()
       this.database.saveAiRecord(
         JSON.stringify(this.toStored(view)),
         null,
-        false,
+        verified,
         now(),
-        error instanceof Error ? error.message : '连接失败'
+        failure
       )
     }
     return this.getConfig()
+  }
+
+  /** 实际发请求用的配置与 Key：没有访问策略（桌面端）或用户自带 Key 时用自己的，否则用平台配置 */
+  private resolveRuntimeTarget(): { config: StoredAiConfig; apiKey: string } {
+    const userConfig = this.readStoredConfig()
+    return (
+      this.access?.resolveTarget(userConfig) ?? {
+        config: this.toStored(userConfig),
+        apiKey: this.readApiKey()
+      }
+    )
+  }
+
+  /** 发请求时用的是不是用户自己保存的配置 */
+  private usesOwnConfig(): boolean {
+    return this.access?.resolveTarget(this.readStoredConfig()) === undefined
   }
 
   private prepareAskContext(input: AiAskInput): {
@@ -1251,8 +1308,7 @@ export class AiService {
     apiKey: string
     messages: AiMessage[]
   } {
-    const config = this.toStored(this.getConfig())
-    const apiKey = this.readApiKey()
+    const { config, apiKey } = this.resolveRuntimeTarget()
     if (providerInfo(config.provider).apiKeyRequired && !apiKey)
       throw new Error('请先在模型设置中保存 API Key')
     if (input.messages.length === 0) throw new Error('消息不能为空')
@@ -1548,8 +1604,7 @@ export class AiService {
     tools: AgentToolDefinition[],
     options?: { requestId?: string; timeoutMs?: number; toolChoice?: 'auto' | 'none' }
   ): Promise<ToolTurnResult> {
-    const config = this.toStored(this.getConfig())
-    const apiKey = this.readApiKey()
+    const { config, apiKey } = this.resolveRuntimeTarget()
     if (providerInfo(config.provider).apiKeyRequired && !apiKey) {
       throw new Error('请先配置并保存模型 API Key')
     }

@@ -414,6 +414,20 @@ function pruneStaleAssets(assetsDir: string, keep: ReadonlySet<string>): number 
   return removed
 }
 
+/** 换库。Windows 上文件被占用时无法覆盖：运行中的服务端全程持有题库的只读句柄，
+ *  这时给出明确的处理指引，而不是甩一个原始的 EPERM 重命名错误 */
+function replaceCatalogFile(buildPath: string, catalogPath: string): void {
+  try {
+    renameSync(buildPath, catalogPath)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'EPERM' && code !== 'EBUSY') throw error
+    throw new Error(
+      `无法替换题库文件 ${catalogPath}：文件正被占用（通常是服务端还在运行）。请先停止服务端，再执行构建，然后重新启动`
+    )
+  }
+}
+
 /** 构建题库发布产物。任何一步失败都会清掉半成品并抛错，上一次的完整产物保持可用 */
 export function buildBank(options: BuildBankOptions): BuildBankReport {
   const startedAt = Date.now()
@@ -485,7 +499,7 @@ export function buildBank(options: BuildBankOptions): BuildBankReport {
     writeFileSync(manifestTmpPath, JSON.stringify(manifest), 'utf8')
     for (const suffix of ['-wal', '-shm'])
       rmSync(`${join(outDir, CATALOG_FILE)}${suffix}`, { force: true })
-    renameSync(buildPath, join(outDir, CATALOG_FILE))
+    replaceCatalogFile(buildPath, join(outDir, CATALOG_FILE))
     renameSync(manifestTmpPath, manifestPath)
     const prunedAssets = pruneStaleAssets(
       assetsDir,

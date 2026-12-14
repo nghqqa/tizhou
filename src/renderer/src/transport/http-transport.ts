@@ -6,14 +6,32 @@ import type {
   WorkbenchRequest
 } from '@shared/contracts'
 import { getDefaultCapabilities } from '@shared/platform'
-import type { WorkbenchTransport } from './types'
+import type {
+  AccountClient,
+  OfflinePackClient,
+  SessionChangeEvent,
+  SessionChangeReason,
+  WorkbenchTransport
+} from './types'
+import type {
+  AuthIdentity,
+  AuthMeResponse,
+  AuthSessionResponse,
+  OfflinePack,
+  RecoveryCodeResponse
+} from '@shared/server-protocol'
 import {
   ASSETS_PATH,
+  AUTH_IDENTITY_STORAGE_KEY,
+  AUTH_PATH,
   AUTH_TOKEN_STORAGE_KEY,
   CLIENT_ID_HEADER,
   CLIENT_ID_QUERY,
   EVENTS_PATH,
-  RPC_PATH
+  EVENTS_TICKET_PATH,
+  OFFLINE_PACKS_PATH,
+  RPC_PATH,
+  SSE_TICKET_QUERY
 } from '@shared/server-protocol'
 
 // 服务端协议常量（路径、请求头、令牌存储键）定义在 src/shared/server-protocol.ts，由渲染层与服务端共同引用；
@@ -29,6 +47,24 @@ export {
 
 /** 流式请求发出前等待 SSE 通道 open 的上限；超时后照常发送，宁可丢分片也不卡住请求 */
 const STREAM_OPEN_WAIT_MS = 8000
+/** SSE 断线后的重连退避：票据是一次性的，浏览器自动重连只会被拒，重建连接得由传输层换新票据 */
+const RECONNECT_BASE_DELAY_MS = 1000
+const RECONNECT_MAX_DELAY_MS = 15_000
+
+/** 传输层失败的种类：离线补传要靠它区分「网络没通，该重试」与「服务端明确拒绝，不该重试」 */
+export type TransportErrorKind = 'network' | 'protocol' | 'business' | 'unauthorized'
+
+export class TransportError extends Error {
+  constructor(
+    message: string,
+    readonly kind: TransportErrorKind,
+    readonly status?: number,
+    readonly code?: string
+  ) {
+    super(message)
+    this.name = 'TransportError'
+  }
+}
 
 /** 浏览器 EventSource 的最小结构描述，便于单测注入替身 */
 export interface EventSourceLike {
@@ -43,8 +79,14 @@ export type EventSourceFactory = (url: string, init?: EventSourceInit) => EventS
 export interface HttpTransportOptions {
   /** 服务端地址；缺省读 VITE_API_BASE_URL，空串表示同源 */
   apiBaseUrl?: string
-  /** 请求令牌；缺省读 localStorage（部分浏览器隐私模式会抛错，须吞掉） */
+  /** 读取令牌；缺省读 localStorage（部分浏览器隐私模式会抛错，须吞掉） */
   getToken?: () => string | null | undefined | Promise<string | null | undefined>
+  /** 保存或清除令牌；缺省写 localStorage */
+  setToken?: (token: string | null | undefined) => void
+  /** 读取上次记住的会话身份（只用于界面展示与判断「登录是否失效」，不是凭据） */
+  getIdentity?: () => AuthIdentity | null | Promise<AuthIdentity | null>
+  /** 记住或清除会话身份 */
+  setIdentity?: (identity: AuthIdentity | null) => void
   /** 本标签页标识，服务端据此把流式事件路由回发起请求的标签页 */
   clientId?: string
   fetchImpl?: typeof fetch
@@ -75,6 +117,46 @@ function defaultReadToken(): Token {
     return localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)
   } catch {
     return null
+  }
+}
+
+function defaultWriteToken(token: Token): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    if (token) localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token)
+    else localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY)
+  } catch {
+    // 隐私模式下存储不可写：本次会话仍可用，刷新后需要重新建立会话
+  }
+}
+
+function isAuthIdentity(value: unknown): value is AuthIdentity {
+  if (typeof value !== 'object' || value === null) return false
+  const candidate = value as Record<string, unknown>
+  return (
+    typeof candidate.userId === 'string' &&
+    (candidate.kind === 'guest' || candidate.kind === 'user')
+  )
+}
+
+function defaultReadIdentity(): AuthIdentity | null {
+  if (typeof localStorage === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(AUTH_IDENTITY_STORAGE_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : null
+    return isAuthIdentity(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function defaultWriteIdentity(identity: AuthIdentity | null): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    if (identity) localStorage.setItem(AUTH_IDENTITY_STORAGE_KEY, JSON.stringify(identity))
+    else localStorage.removeItem(AUTH_IDENTITY_STORAGE_KEY)
+  } catch {
+    // 存不下不影响使用，只是刷新后不知道上次是不是登录用户
   }
 }
 
@@ -117,25 +199,53 @@ function isStreamingRequest(request: WorkbenchRequest): boolean {
   )
 }
 
-/** 网页端传输通道：RPC 走 POST /api/rpc，流式与设置变更事件走共享 SSE 连接 */
+/** 断网时用本地缓存的图片顶替服务端附件地址；联网时不介入，仍走可被浏览器缓存的 HTTP 地址 */
+type AssetUrlOverride = (remoteUrl: string) => string | undefined
+let assetUrlOverride: AssetUrlOverride | undefined
+
+export function setAssetUrlOverride(override: AssetUrlOverride | undefined): void {
+  assetUrlOverride = override
+}
+
+/** 网页端传输通道：RPC 走 POST /api/rpc，流式与设置变更事件走共享 SSE 连接，账号与会话走 /api/auth/* */
 export class HttpTransport implements WorkbenchTransport {
   readonly platform = 'web'
   readonly capabilities = getDefaultCapabilities('web')
+  readonly account: AccountClient
+  readonly offlinePacks: OfflinePackClient
 
   private readonly baseUrl: string
   private readonly clientId: string
   private readonly fetchImpl: typeof fetch
   private readonly eventSourceFactory: EventSourceFactory
   private readonly getToken: () => Token | Promise<Token>
+  private readonly setToken: (token: Token) => void
+  private readonly getIdentity: () => AuthIdentity | null | Promise<AuthIdentity | null>
+  private readonly setIdentity: (identity: AuthIdentity | null) => void
+
+  /** undefined 表示还没从存储读取，null 表示确认没有令牌 */
+  private token: Token = undefined
+  private identity: AuthIdentity | null = null
+  private sessionLoaded: Promise<void> | null = null
+  /** 正在进行的访客会话创建：并发请求共用同一个，不会建出一堆访客 */
+  private guestCreation: Promise<string> | null = null
 
   private source: EventSourceLike | null = null
   private channelOpen = false
+  private connecting = false
+  /** 建连进行中时又有人需要连接（多半是会话刚被更换）：等这一次收场后重新发起 */
+  private reopenRequested = false
+  /** 每次关闭或重建连接加一：迟到的异步步骤据此发现自己已经过期 */
+  private channelGeneration = 0
+  private reconnectAttempt = 0
+  private reconnectTimer: ReturnType<typeof setTimeout> | undefined
   private readonly openWaiters = new Set<() => void>()
   private readonly aiStreamListeners: Array<Listener<AiStreamEvent>> = []
   private readonly agentEventListeners: Array<Listener<AgentStreamEvent>> = []
   private readonly settingsListeners: Array<Listener<AppSettings>> = []
   private readonly fullscreenListeners: Array<Listener<boolean>> = []
   private readonly updateStatusListeners: Array<Listener<AppUpdateStatus>> = []
+  private readonly sessionListeners: Array<Listener<SessionChangeEvent>> = []
 
   constructor(options: HttpTransportOptions = {}) {
     this.baseUrl =
@@ -147,14 +257,99 @@ export class HttpTransport implements WorkbenchTransport {
       options.fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init))
     this.eventSourceFactory = options.eventSourceFactory ?? defaultEventSourceFactory
     this.getToken = options.getToken ?? defaultReadToken
+    this.setToken = options.setToken ?? defaultWriteToken
+    this.getIdentity = options.getIdentity ?? defaultReadIdentity
+    this.setIdentity = options.setIdentity ?? defaultWriteIdentity
+
+    this.account = {
+      me: async () => {
+        const me = await this.requestJson(AUTH_PATH.me, {
+          method: 'GET',
+          token: await this.ensureToken()
+        })
+        this.rememberIdentity(me.identity)
+        return me as unknown as AuthMeResponse
+      },
+      login: (email, password) => this.signIn(AUTH_PATH.login, email, password),
+      register: (email, password) => this.signIn(AUTH_PATH.register, email, password),
+      logout: async () => {
+        const token = await this.ensureToken()
+        try {
+          await this.requestJson(AUTH_PATH.logout, { method: 'POST', token, body: {} })
+        } catch (error) {
+          // 令牌本来就已失效：会话早没了，退出照样算成功
+          if (!(error instanceof TransportError) || error.kind !== 'unauthorized') throw error
+        }
+        this.forgetSession()
+        this.emitSession('sign-out')
+        // 退出后界面仍需要一个可用会话：紧接着就是一个全新的访客身份
+        await this.ensureToken()
+      },
+      deleteAccount: async (password) => {
+        const token = await this.ensureToken()
+        await this.requestJson(AUTH_PATH.account, {
+          method: 'DELETE',
+          token,
+          body: password ? { password } : {}
+        })
+        this.forgetSession()
+        this.emitSession('account-deleted')
+        await this.ensureToken()
+      },
+      createRecoveryCode: async () => {
+        const created = await this.requestJson(AUTH_PATH.recoveryCreate, {
+          method: 'POST',
+          token: await this.ensureToken(),
+          body: {}
+        })
+        return created as unknown as RecoveryCodeResponse
+      },
+      claimRecoveryCode: async (code) => {
+        // 带上当前会话（多半是访客）：服务端会把它的学习数据并入恢复码所属的账号
+        const token = await this.currentToken()
+        const claimed = (await this.requestJson(AUTH_PATH.recoveryClaim, {
+          method: 'POST',
+          token,
+          body: { code }
+        })) as unknown as AuthSessionResponse
+        this.adoptSession(claimed, 'sign-in')
+        return claimed
+      },
+      onSessionChanged: (listener) => this.subscribe(this.sessionListeners, listener, false)
+    }
+
+    this.offlinePacks = {
+      fetchPack: async (params) => {
+        const query = new URLSearchParams()
+        if (params.subject) query.set('subject', params.subject)
+        if (params.category) query.set('category', params.category)
+        if (params.count !== undefined) query.set('count', String(params.count))
+        const token = await this.ensureToken()
+        const response = await this.requestJson(`${OFFLINE_PACKS_PATH}?${query}`, {
+          method: 'GET',
+          token
+        })
+        return response.pack as OfflinePack
+      }
+    }
   }
 
   async invoke<T>(request: WorkbenchRequest): Promise<T> {
-    const token = await this.getToken()
+    const token = await this.ensureToken()
     const streaming = isStreamingRequest(request)
-    if (streaming) await this.waitForChannelOpen()
+    if (streaming) {
+      this.ensureChannel()
+      await this.waitForChannelOpen()
+    }
     try {
-      return await this.post(request, token)
+      try {
+        return await this.postRpc<T>(request, token)
+      } catch (error) {
+        // 令牌失效（过期、被撤销、服务端重启后账号被删）：换一个新会话重试一次。
+        // 之前是登录用户的话会在这里被切回访客，并通过 onSessionChanged 提醒重新登录
+        if (!(error instanceof TransportError) || error.kind !== 'unauthorized') throw error
+        return this.postRpc<T>(request, await this.renewSession(token))
+      }
     } finally {
       // 没有任何订阅者的流式请求不留空连接（订阅者在请求期间提前离开的情况也在此收口）
       if (streaming && this.channelListenerCount() === 0) this.closeChannel()
@@ -183,40 +378,173 @@ export class HttpTransport implements WorkbenchTransport {
   }
 
   resolveAssetUrl(sourceFilePath: string, assetPath: string): string {
-    return `${this.baseUrl}${ASSETS_PATH}?sourceFilePath=${encodeURIComponent(
+    const remoteUrl = `${this.baseUrl}${ASSETS_PATH}?sourceFilePath=${encodeURIComponent(
       sourceFilePath
     )}&assetPath=${encodeURIComponent(assetPath)}`
+    return assetUrlOverride?.(remoteUrl) ?? remoteUrl
   }
 
-  private async post<T>(request: WorkbenchRequest, token: Token): Promise<T> {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      [CLIENT_ID_HEADER]: this.clientId
+  // ---- 会话 ----
+
+  /** 当前令牌；还没有会话时返回 null，不主动创建 */
+  private async currentToken(): Promise<Token> {
+    await this.loadStoredSession()
+    return this.token
+  }
+
+  /** 当前令牌；没有时先建立一个访客会话（免登录即用） */
+  private async ensureToken(): Promise<string> {
+    const existing = await this.currentToken()
+    if (existing) return existing
+    if (!this.guestCreation) {
+      this.guestCreation = this.createGuestSession().finally(() => {
+        this.guestCreation = null
+      })
     }
-    if (token) headers.Authorization = `Bearer ${token}`
+    return this.guestCreation
+  }
+
+  /** 第一次用到会话时从存储读取令牌与身份；读取失败按「没有会话」处理 */
+  private async loadStoredSession(): Promise<void> {
+    if (this.sessionLoaded) return this.sessionLoaded
+    this.sessionLoaded = (async () => {
+      try {
+        const [token, identity] = await Promise.all([
+          this.getToken(),
+          Promise.resolve().then(() => this.getIdentity())
+        ])
+        this.token = token ?? null
+        this.identity = identity
+      } catch {
+        this.token = null
+        this.identity = null
+      }
+    })()
+    return this.sessionLoaded
+  }
+
+  private async createGuestSession(): Promise<string> {
+    const session = (await this.requestJson(AUTH_PATH.guest, {
+      method: 'POST',
+      body: {}
+    })) as unknown as AuthSessionResponse
+    if (typeof session.token !== 'string' || !session.token)
+      throw new TransportError('服务端没有返回访客会话', 'protocol')
+    // 等待期间别的请求已经换好了会话（注册、登录或恢复码认领的响应先到）：以它为准，
+    // 晚到的访客会话不能把刚拿到的账号令牌覆盖掉
+    if (this.token) return this.token
+    this.adoptSession(session, 'guest-created')
+    return session.token
+  }
+
+  private async signIn(
+    path: string,
+    email: string,
+    password: string
+  ): Promise<AuthSessionResponse> {
+    // 带上当前会话（多半是访客）：服务端会把它的学习数据并入登录的账号
+    const token = await this.currentToken()
+    const session = (await this.requestJson(path, {
+      method: 'POST',
+      token,
+      body: { email, password }
+    })) as unknown as AuthSessionResponse
+    this.adoptSession(session, 'sign-in')
+    return session
+  }
+
+  /** 换用一个新的会话：保存令牌与身份，断开绑定在旧会话上的 SSE 连接，通知界面 */
+  private adoptSession(session: AuthSessionResponse, reason: SessionChangeReason): void {
+    this.token = session.token
+    this.setToken(session.token)
+    this.rememberIdentity(session.identity)
+    this.closeChannel()
+    this.emitSession(reason)
+  }
+
+  private rememberIdentity(identity: unknown): void {
+    this.identity = isAuthIdentity(identity) ? identity : null
+    this.setIdentity(this.identity)
+  }
+
+  /** 丢掉当前会话（退出、注销、令牌失效）：清掉本机保存的令牌与身份，断开绑定在它上面的连接。
+   *  不发事件：发什么事件由调用方决定 */
+  private forgetSession(): void {
+    this.token = null
+    this.setToken(null)
+    this.rememberIdentity(null)
+    this.closeChannel()
+  }
+
+  /** 令牌已失效：丢掉旧会话并换一个新会话。之前是登录用户时提醒界面「登录已失效，请重新登录」 */
+  private async renewSession(staleToken: string): Promise<string> {
+    // 等待期间别的请求已经换过会话了，直接用它
+    if (this.token !== staleToken) return this.ensureToken()
+    const wasSignedIn = this.identity?.kind === 'user'
+    this.forgetSession()
+    const fresh = await this.ensureToken()
+    if (wasSignedIn) this.emitSession('expired')
+    return fresh
+  }
+
+  private emitSession(reason: SessionChangeReason): void {
+    const event: SessionChangeEvent = { identity: this.identity, reason }
+    for (const listener of [...this.sessionListeners]) listener(event)
+  }
+
+  // ---- HTTP ----
+
+  /** 发 JSON 请求并取出 { ok: true, ... } 信封。失败一律抛 TransportError，带上学区分种的 kind */
+  private async requestJson(
+    path: string,
+    init: { method?: string; token?: Token; body?: unknown; headers?: Record<string, string> } = {}
+  ): Promise<Record<string, unknown>> {
+    const headers: Record<string, string> = {
+      ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...init.headers
+    }
+    if (init.token) headers.Authorization = `Bearer ${init.token}`
     let response: Response
     try {
-      response = await this.fetchImpl(`${this.baseUrl}${RPC_PATH}`, {
-        method: 'POST',
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: init.method ?? 'POST',
         headers,
-        body: JSON.stringify(request),
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
         credentials: 'include'
       })
     } catch {
-      throw new Error('无法连接服务器，请检查网络或服务地址')
+      throw new TransportError('无法连接服务器，请检查网络或服务地址', 'network')
     }
     let payload: unknown
     try {
       payload = await response.json()
     } catch {
-      throw new Error(`请求失败（HTTP ${response.status}）`)
+      throw new TransportError(`请求失败（HTTP ${response.status}）`, 'protocol', response.status)
     }
-    const generic = `请求失败（HTTP ${response.status}）`
-    if (isRecord(payload) && payload.ok === true) return payload.result as T
-    if (isRecord(payload) && payload.ok === false) {
-      throw new Error(typeof payload.error === 'string' && payload.error ? payload.error : generic)
+    return this.unwrap(payload, response.status)
+  }
+
+  private unwrap(payload: unknown, status: number): Record<string, unknown> {
+    const generic = `请求失败（HTTP ${status}）`
+    if (!isRecord(payload)) throw new TransportError(generic, 'protocol', status)
+    if (payload.ok === true) return payload
+    if (payload.ok === false) {
+      const message = typeof payload.error === 'string' && payload.error ? payload.error : generic
+      const code = typeof payload.code === 'string' ? payload.code : undefined
+      const unauthorized = status === 401 || code === 'unauthorized'
+      throw new TransportError(message, unauthorized ? 'unauthorized' : 'business', status, code)
     }
-    throw new Error(generic)
+    throw new TransportError(generic, 'protocol', status)
+  }
+
+  private async postRpc<T>(request: WorkbenchRequest, token: Token): Promise<T> {
+    const payload = await this.requestJson(RPC_PATH, {
+      method: 'POST',
+      token,
+      body: request,
+      headers: { [CLIENT_ID_HEADER]: this.clientId }
+    })
+    return payload.result as T
   }
 
   private subscribe<T>(
@@ -233,6 +561,8 @@ export class HttpTransport implements WorkbenchTransport {
     }
   }
 
+  // ---- SSE 通道 ----
+
   private channelListenerCount(): number {
     return (
       this.aiStreamListeners.length +
@@ -241,11 +571,52 @@ export class HttpTransport implements WorkbenchTransport {
     )
   }
 
-  /** 共享 SSE 连接：首个订阅者到达时懒建，最后一个订阅者离开时关闭 */
+  private hasChannelListeners(): boolean {
+    return this.channelListenerCount() > 0
+  }
+
+  /** 需要一条连接（有订阅者，或有流式请求在等 open）时调用。
+   *  浏览器的 EventSource 发不出 Authorization 头，而长期登录令牌不能放进地址栏，
+   *  所以先用令牌换一张 30 秒内有效的一次性票据，再带票据建连 */
   private ensureChannel(): void {
     if (this.source) return
+    // 已有一次建连在进行：如果它已经过期（会话换了），等它收场后按当前的需要重新发起
+    if (this.connecting) {
+      this.reopenRequested = true
+      return
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = undefined
+    }
+    this.connecting = true
+    const generation = ++this.channelGeneration
+    void this.openChannel(generation).then(
+      () => this.settledConnect(generation, false),
+      () => this.settledConnect(generation, true)
+    )
+  }
+
+  private async openChannel(generation: number): Promise<void> {
+    let token = await this.ensureToken()
+    let ticket: string
+    try {
+      ticket = await this.requestTicket(token)
+    } catch (error) {
+      // 换票据时才发现令牌失效：换新会话后再试一次
+      if (!(error instanceof TransportError) || error.kind !== 'unauthorized') throw error
+      token = await this.renewSession(token)
+      // 换会话时连接已被关闭并重新排了队：沿用新的代次继续这一次建连，不再重复发起
+      generation = this.channelGeneration
+      ticket = await this.requestTicket(token)
+    }
+    // 等待期间连接被关闭：这一次的结果已经过期，由排队的重建接手
+    if (generation !== this.channelGeneration) return
+    // 没有订阅者也要建：流式请求要等这条连接 open 之后才发出
     const source = this.eventSourceFactory(
-      `${this.baseUrl}${EVENTS_PATH}?${CLIENT_ID_QUERY}=${encodeURIComponent(this.clientId)}`,
+      `${this.baseUrl}${EVENTS_PATH}?${CLIENT_ID_QUERY}=${encodeURIComponent(
+        this.clientId
+      )}&${SSE_TICKET_QUERY}=${encodeURIComponent(ticket)}`,
       { withCredentials: true }
     )
     this.source = source
@@ -263,14 +634,67 @@ export class HttpTransport implements WorkbenchTransport {
     source.addEventListener('settings-updated', fromCurrentSource(this.handleSettingsUpdated))
   }
 
+  /** 一次建连尝试的收尾：先把「正在连接」清掉，之后才允许排队的重建或退避重连排上 */
+  private settledConnect(generation: number, failed: boolean): void {
+    this.connecting = false
+    if (generation !== this.channelGeneration) {
+      // 等待期间连接被关闭（会话换了）：有人在等着重新建连的话现在发起
+      if (this.reopenRequested && !this.source) {
+        this.reopenRequested = false
+        this.ensureChannel()
+      }
+      return
+    }
+    this.reopenRequested = false
+    if (failed) this.channelFailed(generation)
+  }
+
+  private async requestTicket(token: string): Promise<string> {
+    const payload = await this.requestJson(EVENTS_TICKET_PATH, {
+      method: 'POST',
+      token,
+      headers: { [CLIENT_ID_HEADER]: this.clientId }
+    })
+    if (typeof payload.ticket !== 'string' || !payload.ticket)
+      throw new TransportError('服务端没有返回 SSE 票据', 'protocol')
+    return payload.ticket
+  }
+
   private closeChannel(): void {
+    this.channelGeneration += 1
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = undefined
+    }
+    this.reconnectAttempt = 0
     const source = this.source
-    if (!source) return
     this.source = null
     this.channelOpen = false
-    source.close()
+    source?.close()
     // 连接已断：等待方不再耗到超时，立即放行，由请求本身给出结果或报错
     this.flushOpenWaiters()
+    // 还有订阅者（会话刚被更换）：立刻用新会话重建
+    if (this.hasChannelListeners()) this.ensureChannel()
+  }
+
+  /** 建连失败或连接被断开：只要还有订阅者就退避后换一张新票据重建 */
+  private channelFailed(generation: number): void {
+    if (generation !== this.channelGeneration) return
+    this.flushOpenWaiters()
+    if (this.hasChannelListeners()) this.scheduleReconnect()
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer || this.source || this.connecting) return
+    const delay = Math.min(
+      RECONNECT_MAX_DELAY_MS,
+      RECONNECT_BASE_DELAY_MS * 2 ** this.reconnectAttempt
+    )
+    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 6)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined
+      if (this.hasChannelListeners()) this.ensureChannel()
+    }, delay)
   }
 
   private waitForChannelOpen(): Promise<void> {
@@ -295,13 +719,19 @@ export class HttpTransport implements WorkbenchTransport {
 
   private handleOpen = (): void => {
     this.channelOpen = true
+    this.reconnectAttempt = 0
     this.flushOpenWaiters()
   }
 
   private handleError = (): void => {
+    // 票据是一次性的：浏览器自己的重连只会拿用过的票据被拒。这里直接丢弃连接，
+    // 由传输层退避后换新票据重建；订阅者都走光了就不再重连
+    const stale = this.source
+    this.source = null
     this.channelOpen = false
-    // readyState 2（CLOSED）表示浏览器已放弃重连（如鉴权失败），丢弃连接让后续订阅重建；其余错误 EventSource 会自行重连
-    if (this.source?.readyState === 2) this.closeChannel()
+    stale?.close()
+    this.flushOpenWaiters()
+    if (this.hasChannelListeners()) this.scheduleReconnect()
   }
 
   private handleAiStream = (event: { data?: string }): void => {

@@ -7,7 +7,7 @@ import {
   isWebRpcAllowed
 } from '../src/shared/rpc-policy'
 import { parseCliFlags, CliUsageError } from '../src/server/cli'
-import { EventHub, formatSseFrame } from '../src/server/events'
+import { EventHub, SseTickets, formatSseFrame } from '../src/server/events'
 import { createWebHandlerTable, parseRpcRequest, RpcError } from '../src/server/rpc'
 
 const stubContext = { pushEvent: () => {} } as unknown as BusinessContext
@@ -87,23 +87,25 @@ describe('parseRpcRequest', () => {
 })
 
 describe('EventHub', () => {
-  it('业务事件只送达指定 clientId；不在线的客户端直接丢弃，不会串给别的会话', () => {
+  const streamEvent = {
+    channel: 'workbench:ai-stream',
+    payload: { requestId: 'r', type: 'chunk', delta: 'x' }
+  } as const
+
+  it('业务事件只送达指定用户的指定 clientId；不在线的客户端直接丢弃，不会串给别的会话', () => {
     const hub = new EventHub()
     const received: string[] = []
-    const unregisterA = hub.register('client-a', {
+    const unregisterA = hub.register('user-1', 'client-a', {
       write: (chunk) => (received.push(`a:${chunk}`), true)
     })
-    const unregisterB = hub.register('client-b', {
+    const unregisterB = hub.register('user-1', 'client-b', {
       write: (chunk) => (received.push(`b:${chunk}`), true)
     })
     expect(hub.connectionCount).toBe(2)
 
-    const event = {
-      channel: 'workbench:ai-stream',
-      payload: { requestId: 'r', type: 'chunk', delta: 'x' }
-    } as const
-    expect(hub.push('client-a', event)).toBe(1)
-    expect(hub.push('nobody', event)).toBe(0)
+    expect(hub.push('user-1', 'client-a', streamEvent)).toBe(1)
+    expect(hub.push('user-1', 'nobody', streamEvent)).toBe(0)
+    expect(hub.push('nobody', 'client-a', streamEvent)).toBe(0)
     expect(received).toHaveLength(1)
     expect(received[0]).toMatch(/^a:event: ai-stream\ndata: .*"delta":"x"/)
 
@@ -111,29 +113,84 @@ describe('EventHub', () => {
       channel: 'workbench:agent-event',
       payload: { requestId: 'r', type: 'status', text: '开始' }
     } as const
-    hub.push('client-b', agentEvent)
+    hub.push('user-1', 'client-b', agentEvent)
     expect(received[1]).toMatch(/^b:event: agent-event/)
 
-    // 设置变更通知走独立通道，本阶段单用户下推给全部连接
-    expect(hub.broadcastSettings({ theme: 'light' } as never)).toBe(2)
+    // 设置变更只推给同一个用户的全部连接
+    expect(hub.broadcastSettings('user-1', { theme: 'light' } as never)).toBe(2)
     expect(received.filter((item) => item.includes('event: settings-updated'))).toHaveLength(2)
 
     unregisterA()
     expect(hub.connectionCount).toBe(1)
-    expect(hub.push('client-a', event)).toBe(0)
+    expect(hub.push('user-1', 'client-a', streamEvent)).toBe(0)
     unregisterB()
     expect(hub.connectionCount).toBe(0)
   })
 
+  it('不同用户就算用了同一个 clientId 也互不相干：业务事件与设置变更都不会跨用户', () => {
+    const hub = new EventHub()
+    const alice: string[] = []
+    const bob: string[] = []
+    // 攻击者故意冒用别人的 clientId，想窃听对方的流式内容
+    hub.register('alice', 'shared-tab', { write: (chunk) => (alice.push(chunk), true) })
+    hub.register('bob', 'shared-tab', { write: (chunk) => (bob.push(chunk), true) })
+    expect(hub.connectionCountOf('alice')).toBe(1)
+    expect(hub.connectionCountOf('bob')).toBe(1)
+
+    expect(hub.push('alice', 'shared-tab', streamEvent)).toBe(1)
+    expect(alice).toHaveLength(1)
+    expect(bob).toHaveLength(0)
+    expect(hub.push('bob', 'shared-tab', streamEvent)).toBe(1)
+    expect(alice).toHaveLength(1)
+    expect(bob).toHaveLength(1)
+
+    // 设置变更只到达发起保存的那个用户的连接
+    expect(hub.broadcastSettings('bob', { theme: 'dark' } as never)).toBe(1)
+    expect(bob.filter((item) => item.includes('settings-updated'))).toHaveLength(1)
+    expect(alice.filter((item) => item.includes('settings-updated'))).toHaveLength(0)
+  })
+
+  it('用户 ID 只是键的前缀：前缀相同的两个用户（u1 与 u10）不会互相命中', () => {
+    const hub = new EventHub()
+    const received: string[] = []
+    hub.register('user-1', 'tab', { write: (chunk) => (received.push(chunk), true) })
+    expect(hub.push('user-10', 'tab', streamEvent)).toBe(0)
+    expect(hub.broadcastSettings('user-10', {} as never)).toBe(0)
+    expect(received).toHaveLength(0)
+  })
+
+  it('closeUser 断开这个用户的全部连接且只断他的：前缀相同的另一个用户不受影响，之后的事件无处可投', () => {
+    const hub = new EventHub()
+    const closed: string[] = []
+    const stillOpen: string[] = []
+    const channelOf = (owner: string): { write: () => boolean; close: () => void } => ({
+      write: () => true,
+      close: () => closed.push(owner)
+    })
+    hub.register('alice', 'tab-1', channelOf('alice:tab-1'))
+    hub.register('alice', 'tab-2', channelOf('alice:tab-2'))
+    hub.register('alice-2', 'tab-1', {
+      write: (chunk) => (stillOpen.push(chunk), true)
+    })
+    expect(hub.connectionCount).toBe(3)
+
+    expect(hub.closeUser('alice')).toBe(2)
+    expect(closed.sort()).toEqual(['alice:tab-1', 'alice:tab-2'])
+    expect(hub.connectionCount).toBe(1)
+    // 身份已失效：之后即使有人拿着旧身份推事件也无处可投
+    expect(hub.push('alice', 'tab-1', streamEvent)).toBe(0)
+    expect(hub.broadcastSettings('alice', {} as never)).toBe(0)
+    // 前缀相同的另一个用户照常
+    expect(hub.push('alice-2', 'tab-1', streamEvent)).toBe(1)
+    expect(stillOpen).toHaveLength(1)
+    // 没有连接时关闭是无害的
+    expect(hub.closeUser('nobody')).toBe(0)
+  })
+
   it('连接已断开时写入返回 false，不计入送达数', () => {
     const hub = new EventHub()
-    hub.register('client-a', { write: () => false })
-    expect(
-      hub.push('client-a', {
-        channel: 'workbench:ai-stream',
-        payload: { requestId: 'r', type: 'chunk' }
-      } as never)
-    ).toBe(0)
+    hub.register('user-1', 'client-a', { write: () => false })
+    expect(hub.push('user-1', 'client-a', streamEvent)).toBe(0)
   })
 
   it('SSE 帧格式：event 与 data 各占一行，数据是单行 JSON', () => {
@@ -142,6 +199,44 @@ describe('EventHub', () => {
     ).toBe(
       'event: ai-stream\ndata: {"requestId":"r","type":"done","content":"第一行\\n第二行"}\n\n'
     )
+  })
+})
+
+describe('SseTickets', () => {
+  it('票据绑定用户与标签页、只能兑换一次、30 秒后过期', () => {
+    const tickets = new SseTickets()
+    const start = Date.parse('2026-12-14T12:00:00.000Z')
+    const { ticket, expiresAt } = tickets.issue('alice', 'tab-a', start)
+    expect(expiresAt).toBe(start + 30_000)
+    expect(ticket).toMatch(/^[A-Za-z0-9_-]{32}$/)
+
+    // 换了标签页兑不出；且兑换失败也会把票据作废，不能拿去再试别的 clientId
+    expect(tickets.redeem(ticket, 'tab-b', start + 1000)).toBeUndefined()
+    expect(tickets.redeem(ticket, 'tab-a', start + 2000)).toBeUndefined()
+
+    const fresh = tickets.issue('alice', 'tab-a', start).ticket
+    expect(tickets.redeem(fresh, 'tab-a', start + 29_999)).toBe('alice')
+    // 一次性：同一条连接重连时拿同一张票据会被拒绝
+    expect(tickets.redeem(fresh, 'tab-a', start + 30_000)).toBeUndefined()
+
+    const late = tickets.issue('bob', 'tab-a', start).ticket
+    expect(tickets.redeem(late, 'tab-a', start + 30_000)).toBeUndefined()
+    expect(tickets.redeem(late, 'tab-a', start + 30_001)).toBeUndefined()
+
+    // 伪造的票据与长期令牌都兑不出任何东西
+    expect(tickets.redeem('not-a-ticket', 'tab-a', start)).toBeUndefined()
+    expect(tickets.pending).toBe(0)
+  })
+
+  it('到期的票据被清理，不会无限堆积', () => {
+    const tickets = new SseTickets()
+    const start = Date.parse('2026-12-14T12:00:00.000Z')
+    for (let index = 0; index < 50; index += 1) tickets.issue('alice', `tab-${index}`, start)
+    expect(tickets.pending).toBe(50)
+    tickets.sweep(start + 29_999)
+    expect(tickets.pending).toBe(50)
+    tickets.sweep(start + 30_000)
+    expect(tickets.pending).toBe(0)
   })
 })
 

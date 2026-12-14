@@ -17,7 +17,8 @@ import {
   SparkleIcon,
   SquaresFourIcon,
   StethoscopeIcon,
-  TargetIcon
+  TargetIcon,
+  UserCircleIcon
 } from '@phosphor-icons/react'
 import type { PlatformCapabilities } from '@shared/platform'
 
@@ -31,8 +32,8 @@ export interface NavItem {
   label: string
   path: string
   icon: IconComponent
-  /** 桌面专属能力标记：网页端缺该能力时导航项随所在组一并过滤隐藏 */
-  capability?: 'knowledgeBuilder' | 'localVault'
+  /** 能力标记：缺该能力的端不显示这一项（桌面专属项网页端隐藏，账号同步项桌面端隐藏） */
+  capability?: 'knowledgeBuilder' | 'localVault' | 'accountSync'
 }
 
 export const groups: Array<{ label: string; items: NavItem[] }> = [
@@ -76,7 +77,8 @@ export const groups: Array<{ label: string; items: NavItem[] }> = [
     items: [
       { label: '学习环境', path: '/environment', icon: CompassIcon, capability: 'localVault' },
       { label: '模型设置', path: '/model-settings', icon: SlidersHorizontalIcon },
-      { label: '应用设置', path: '/settings', icon: GearIcon }
+      { label: '应用设置', path: '/settings', icon: GearIcon },
+      { label: '账号与云同步', path: '/account', icon: UserCircleIcon, capability: 'accountSync' }
     ]
   }
 ]

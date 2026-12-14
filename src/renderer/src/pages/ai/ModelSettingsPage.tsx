@@ -13,6 +13,7 @@ import { ConfirmDialog, ErrorState, PageHeader, Section, StatusDot } from '../..
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
 import { VlmSettingsSection } from './VlmSettingsSection'
+import { ManagedModelSummary } from './ManagedModelSummary'
 
 export function ModelSettingsPage(): React.JSX.Element {
   const initial = useAppStore((state) => state.data!.ai)
@@ -20,6 +21,9 @@ export function ModelSettingsPage(): React.JSX.Element {
   const showToast = useAppStore((state) => state.showToast)
   // VLM 按页精校只服务于知识库工坊，随工坊留在桌面端；网页端整块隐藏且不发起相关 RPC
   const vlmAvailable = getCapabilities().knowledgeBuilder
+  // 服务端的 AI 策略（桌面端没有）：决定这里能不能配置自己的模型与 Key
+  const policy = useAppStore((state) => state.data?.runtime?.ai)
+  const managed = policy?.mode === 'managed'
   const [config, setConfig] = useState<AiConfigView>(initial)
   const [maxTokensInput, setMaxTokensInput] = useState(() => String(initial.maxTokens))
   const [providers, setProviders] = useState<AiProviderInfo[]>([])
@@ -60,7 +64,9 @@ export function ModelSettingsPage(): React.JSX.Element {
       .catch(() => undefined)
   }, [])
 
-  const selectedProvider = providers.find((provider) => provider.id === config.provider)
+  // 本机模型服务（Ollama、LM Studio）只允许回环地址：服务器不会替用户访问自己的端口，网页端不提供
+  const selectableProviders = policy ? providers.filter((provider) => !provider.local) : providers
+  const selectedProvider = selectableProviders.find((provider) => provider.id === config.provider)
 
   function inputConfig(): AiConfigInput {
     return {
@@ -273,7 +279,13 @@ export function ModelSettingsPage(): React.JSX.Element {
       <PageHeader
         eyebrow="系统 · 模型设置"
         title="模型设置"
-        description="API Key 使用操作系统加密存储。保存状态和验证状态分开显示，避免把“写入成功”误认为“连接可用”。"
+        description={
+          managed
+            ? '模型由平台统一提供，无需配置 API Key。这里显示当前可用的模型与今日剩余次数。'
+            : policy
+              ? 'API Key 经服务端加密后保存在你自己的账号里，明文不会回传。保存状态和验证状态分开显示。'
+              : 'API Key 使用操作系统加密存储。保存状态和验证状态分开显示，避免把“写入成功”误认为“连接可用”。'
+        }
       />
       {error && <ErrorState message={error} />}
       {message && (
@@ -283,160 +295,179 @@ export function ModelSettingsPage(): React.JSX.Element {
       )}
       <div className="grid two">
         <Section
-          title="连接配置"
-          description="内置国内外主流服务与本地模型适配，端点和模型名称仍可按账户实际情况调整。"
+          title={managed ? '平台提供的模型' : '连接配置'}
+          description={
+            managed
+              ? '由平台统一配置并承担费用，按天限量。'
+              : policy
+                ? '填写你自己的 API Key 后不限制次数；留空则使用平台提供的模型并按天限量。'
+                : '内置国内外主流服务与本地模型适配，端点和模型名称仍可按账户实际情况调整。'
+          }
         >
-          <div className="form-grid">
-            <Field label="服务类型">
-              <Select
-                value={config.provider}
-                onChange={(_, data) => {
-                  const provider = providers.find((item) => item.id === data.value)
-                  if (!provider) return
-                  setModels([])
-                  setConfig({
-                    ...config,
-                    provider: provider.id,
-                    protocol: provider.protocol,
-                    baseUrl: provider.defaultBaseUrl,
-                    model: provider.defaultModel,
-                    verified: false,
-                    lastError: undefined
-                  })
-                }}
-              >
-                {providers.map((provider) => (
-                  <option key={provider.id} value={provider.id}>
-                    {provider.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="接口协议">
-              <Select
-                value={config.protocol}
-                disabled={config.provider !== 'openai-compatible'}
-                onChange={(_, data) =>
-                  setConfig({ ...config, protocol: data.value as AiConfigView['protocol'] })
-                }
-              >
-                <option value="openai-chat">OpenAI Chat Completions</option>
-                <option value="openai-responses">OpenAI Responses</option>
-                <option value="anthropic-messages">Anthropic Messages</option>
-                <option value="google-generate-content">Google generateContent</option>
-                <option value="ollama-openai">Ollama OpenAI</option>
-              </Select>
-            </Field>
-            <Field label="模型名称">
-              <Input
-                value={config.model}
-                onChange={(_, data) => setConfig({ ...config, model: data.value })}
-              />
-            </Field>
-            {models.length > 0 && (
-              <Field label="发现的模型">
-                <Select
-                  value={models.includes(config.model) ? config.model : ''}
-                  onChange={(_, data) => setConfig({ ...config, model: data.value })}
-                >
-                  <option value="">选择服务返回的模型</option>
-                  {models.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            )}
-            <Field className="full" label="服务地址">
-              <Input
-                value={config.baseUrl}
-                onChange={(_, data) => setConfig({ ...config, baseUrl: data.value })}
-              />
-            </Field>
-            <Field
-              className="full"
-              label={
-                config.hasApiKey &&
-                config.provider === initial.provider &&
-                config.baseUrl.trim() === initial.baseUrl.trim()
-                  ? 'API Key（已保存，留空保持不变）'
-                  : 'API Key（切换服务或地址后需重新填写）'
-              }
-            >
-              <Input
-                type="password"
-                value={apiKey}
-                autoComplete="off"
-                onChange={(_, data) => setApiKey(data.value)}
-                placeholder={
-                  selectedProvider && !selectedProvider.apiKeyRequired
-                    ? '本地服务通常无需填写'
-                    : '输入完整 API Key'
-                }
-              />
-            </Field>
-            <Field label={`温度 ${config.temperature.toFixed(1)}`}>
-              <Slider
-                min={0}
-                max={2}
-                step={0.1}
-                value={config.temperature}
-                onChange={(_, data) => setConfig({ ...config, temperature: data.value })}
-              />
-            </Field>
-            <Field label="最大输出 Token">
-              <Input
-                type="number"
-                min={256}
-                max={32768}
-                value={maxTokensInput}
-                onChange={(_, data) => {
-                  setMaxTokensInput(data.value)
-                  const parsed = Number(data.value.trim())
-                  if (
-                    data.value.trim() &&
-                    Number.isFinite(parsed) &&
-                    parsed >= 256 &&
-                    parsed <= 32768
-                  ) {
-                    setConfig((prev) => ({ ...prev, maxTokens: Math.round(parsed) }))
+          {managed && policy && (
+            <ManagedModelSummary
+              model={config.model}
+              providerName={selectedProvider?.name}
+              policy={policy}
+            />
+          )}
+          {!managed && (
+            <>
+              <div className="form-grid">
+                <Field label="服务类型">
+                  <Select
+                    value={config.provider}
+                    onChange={(_, data) => {
+                      const provider = selectableProviders.find((item) => item.id === data.value)
+                      if (!provider) return
+                      setModels([])
+                      setConfig({
+                        ...config,
+                        provider: provider.id,
+                        protocol: provider.protocol,
+                        baseUrl: provider.defaultBaseUrl,
+                        model: provider.defaultModel,
+                        verified: false,
+                        lastError: undefined
+                      })
+                    }}
+                  >
+                    {selectableProviders.map((provider) => (
+                      <option key={provider.id} value={provider.id}>
+                        {provider.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="接口协议">
+                  <Select
+                    value={config.protocol}
+                    disabled={config.provider !== 'openai-compatible'}
+                    onChange={(_, data) =>
+                      setConfig({ ...config, protocol: data.value as AiConfigView['protocol'] })
+                    }
+                  >
+                    <option value="openai-chat">OpenAI Chat Completions</option>
+                    <option value="openai-responses">OpenAI Responses</option>
+                    <option value="anthropic-messages">Anthropic Messages</option>
+                    <option value="google-generate-content">Google generateContent</option>
+                    <option value="ollama-openai">Ollama OpenAI</option>
+                  </Select>
+                </Field>
+                <Field label="模型名称">
+                  <Input
+                    value={config.model}
+                    onChange={(_, data) => setConfig({ ...config, model: data.value })}
+                  />
+                </Field>
+                {models.length > 0 && (
+                  <Field label="发现的模型">
+                    <Select
+                      value={models.includes(config.model) ? config.model : ''}
+                      onChange={(_, data) => setConfig({ ...config, model: data.value })}
+                    >
+                      <option value="">选择服务返回的模型</option>
+                      {models.map((model) => (
+                        <option key={model} value={model}>
+                          {model}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                )}
+                <Field className="full" label="服务地址">
+                  <Input
+                    value={config.baseUrl}
+                    onChange={(_, data) => setConfig({ ...config, baseUrl: data.value })}
+                  />
+                </Field>
+                <Field
+                  className="full"
+                  label={
+                    config.hasApiKey &&
+                    config.provider === initial.provider &&
+                    config.baseUrl.trim() === initial.baseUrl.trim()
+                      ? 'API Key（已保存，留空保持不变）'
+                      : 'API Key（切换服务或地址后需重新填写）'
                   }
-                }}
-                onBlur={() => {
-                  const parsed = Number(maxTokensInput.trim())
-                  const clamped = Number.isFinite(parsed)
-                    ? Math.min(32768, Math.max(256, Math.round(parsed)))
-                    : config.maxTokens
-                  setMaxTokensInput(String(clamped))
-                  setConfig((prev) => ({ ...prev, maxTokens: clamped }))
-                }}
-              />
-            </Field>
-          </div>
-          <div className="button-row" style={{ marginTop: 18 }}>
-            <Button appearance="primary" disabled={busy} onClick={() => void save()}>
-              保存配置
-            </Button>
-            <Button disabled={busy} onClick={() => void discoverModels()}>
-              获取模型列表
-            </Button>
-            <Button
-              disabled={busy || (selectedProvider?.apiKeyRequired !== false && !config.hasApiKey)}
-              onClick={() => void test()}
-            >
-              测试连接
-            </Button>
-            {config.hasApiKey && (
-              <Button
-                className="btn-danger"
-                disabled={busy}
-                onClick={() => setPendingClearKind('main')}
-              >
-                删除凭据
-              </Button>
-            )}
-          </div>
+                >
+                  <Input
+                    type="password"
+                    value={apiKey}
+                    autoComplete="off"
+                    onChange={(_, data) => setApiKey(data.value)}
+                    placeholder={
+                      selectedProvider && !selectedProvider.apiKeyRequired
+                        ? '本地服务通常无需填写'
+                        : '输入完整 API Key'
+                    }
+                  />
+                </Field>
+                <Field label={`温度 ${config.temperature.toFixed(1)}`}>
+                  <Slider
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    value={config.temperature}
+                    onChange={(_, data) => setConfig({ ...config, temperature: data.value })}
+                  />
+                </Field>
+                <Field label="最大输出 Token">
+                  <Input
+                    type="number"
+                    min={256}
+                    max={32768}
+                    value={maxTokensInput}
+                    onChange={(_, data) => {
+                      setMaxTokensInput(data.value)
+                      const parsed = Number(data.value.trim())
+                      if (
+                        data.value.trim() &&
+                        Number.isFinite(parsed) &&
+                        parsed >= 256 &&
+                        parsed <= 32768
+                      ) {
+                        setConfig((prev) => ({ ...prev, maxTokens: Math.round(parsed) }))
+                      }
+                    }}
+                    onBlur={() => {
+                      const parsed = Number(maxTokensInput.trim())
+                      const clamped = Number.isFinite(parsed)
+                        ? Math.min(32768, Math.max(256, Math.round(parsed)))
+                        : config.maxTokens
+                      setMaxTokensInput(String(clamped))
+                      setConfig((prev) => ({ ...prev, maxTokens: clamped }))
+                    }}
+                  />
+                </Field>
+              </div>
+              <div className="button-row" style={{ marginTop: 18 }}>
+                <Button appearance="primary" disabled={busy} onClick={() => void save()}>
+                  保存配置
+                </Button>
+                <Button disabled={busy} onClick={() => void discoverModels()}>
+                  获取模型列表
+                </Button>
+                <Button
+                  disabled={
+                    busy || (selectedProvider?.apiKeyRequired !== false && !config.hasApiKey)
+                  }
+                  onClick={() => void test()}
+                >
+                  测试连接
+                </Button>
+                {config.hasApiKey && config.keySource !== 'platform' && (
+                  <Button
+                    className="btn-danger"
+                    disabled={busy}
+                    onClick={() => setPendingClearKind('main')}
+                  >
+                    删除凭据
+                  </Button>
+                )}
+              </div>
+            </>
+          )}
         </Section>
         <Section title="当前状态">
           <ul className="data-list">
@@ -453,29 +484,43 @@ export function ModelSettingsPage(): React.JSX.Element {
                       : 'warning'
                   }
                 />{' '}
-                {config.hasApiKey
-                  ? '已保存'
-                  : selectedProvider?.apiKeyRequired === false
-                    ? '无需凭据'
-                    : '未配置'}
+                {config.keySource === 'platform'
+                  ? '平台提供'
+                  : config.hasApiKey
+                    ? '已保存'
+                    : selectedProvider?.apiKeyRequired === false
+                      ? '无需凭据'
+                      : '未配置'}
               </span>
             </li>
             <li className="data-row">
               <div>
                 <strong>连接验证</strong>
                 <span>
-                  {config.lastCheckedAt ? formatFullDate(config.lastCheckedAt) : '尚未测试'}
+                  {config.keySource === 'platform'
+                    ? '平台模型的可用性由平台维护'
+                    : config.lastCheckedAt
+                      ? formatFullDate(config.lastCheckedAt)
+                      : '尚未测试'}
                 </span>
               </div>
               <span>
-                <StatusDot status={config.verified ? 'ok' : 'warning'} />{' '}
-                {config.verified ? '已通过' : '待验证'}
+                <StatusDot
+                  status={config.keySource === 'platform' || config.verified ? 'ok' : 'warning'}
+                />{' '}
+                {config.keySource === 'platform'
+                  ? '平台维护'
+                  : config.verified
+                    ? '已通过'
+                    : '待验证'}
               </span>
             </li>
             <li className="data-row">
               <div>
                 <strong>协议端点</strong>
-                <span>主进程请求，不经过渲染端</span>
+                <span>
+                  {policy ? '由服务端发起请求，Key 不经过浏览器' : '主进程请求，不经过渲染端'}
+                </span>
               </div>
               <span>{config.protocol}</span>
             </li>

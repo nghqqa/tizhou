@@ -27,6 +27,8 @@ const DESKTOP_LABELS = [
   '模型设置',
   '应用设置'
 ]
+/** 只在提供账号同步的端（网页端 / App 端）出现的导航项 */
+const WEB_ONLY_LABELS = ['账号与云同步']
 
 describe('filterNavGroups', () => {
   it('桌面端导航项完整且顺序固定', () => {
@@ -40,7 +42,13 @@ describe('filterNavGroups', () => {
     const desktopWithoutGated = DESKTOP_LABELS.filter(
       (label) => label !== '知识库工坊' && label !== '学习环境'
     )
-    expect(webLabels).toEqual(desktopWithoutGated)
+    expect(webLabels).toEqual([...desktopWithoutGated, ...WEB_ONLY_LABELS])
+  })
+
+  it('账号与云同步只在支持账号同步的端出现：网页端与 App 端有，桌面端没有', () => {
+    expect(flattenLabels('web')).toContain('账号与云同步')
+    expect(flattenLabels('capacitor')).toContain('账号与云同步')
+    expect(flattenLabels('desktop')).not.toContain('账号与云同步')
   })
 
   it('桌面端每个分组的标题与原始定义一致且顺序不变', () => {

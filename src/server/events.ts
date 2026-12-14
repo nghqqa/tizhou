@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import type { AppSettings } from '../shared/contracts'
 import { SSE_EVENT } from '../shared/server-protocol'
 import type { WorkbenchPushEvent } from '../main/ipc/types'
@@ -12,6 +13,8 @@ const CHANNEL_TO_EVENT: Record<WorkbenchPushEvent['channel'], string> = {
 export interface SseChannel {
   /** 写入一帧文本；连接已断开时返回 false */
   write: (chunk: string) => boolean
+  /** 主动断开这条连接（身份失效时调用）；没提供时就只能在下次写入时丢弃 */
+  close?: () => void
 }
 
 /** SSE 帧：`event:` 指定事件名，`data:` 为单行 JSON（渲染层按事件名分发并 JSON.parse） */
@@ -19,9 +22,14 @@ export function formatSseFrame(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 }
 
+/** 连接表的键：用户与标签页一起标识一条通道，不同用户就算用了同一个 clientId 也互不相干 */
+function channelKey(userId: string, clientId: string): string {
+  return `${userId}\u0000${clientId}`
+}
+
 /**
- * 在线标签页的 SSE 连接表。业务事件按 clientId 精确投递给发起请求的那个标签页，
- * 这里没有任何「推给所有人」的业务事件接口，避免 AI 流式内容串到别的会话。
+ * 在线标签页的 SSE 连接表。业务事件按「用户 + clientId」精确投递给发起请求的那个标签页；
+ * 设置变更只推给同一个用户的全部连接。这里没有任何跨用户的投递接口
  */
 export class EventHub {
   private readonly channels = new Map<string, Set<SseChannel>>()
@@ -33,25 +41,33 @@ export class EventHub {
     return total
   }
 
+  /** 某个用户当前的在线连接数 */
+  connectionCountOf(userId: string): number {
+    let total = 0
+    for (const [key, set] of this.channels) if (key.startsWith(`${userId}\u0000`)) total += set.size
+    return total
+  }
+
   /** 登记一条连接，返回注销函数（连接断开时必须调用，否则会泄漏） */
-  register(clientId: string, channel: SseChannel): () => void {
-    let set = this.channels.get(clientId)
+  register(userId: string, clientId: string, channel: SseChannel): () => void {
+    const key = channelKey(userId, clientId)
+    let set = this.channels.get(key)
     if (!set) {
       set = new Set()
-      this.channels.set(clientId, set)
+      this.channels.set(key, set)
     }
     set.add(channel)
     return () => {
-      const current = this.channels.get(clientId)
+      const current = this.channels.get(key)
       if (!current) return
       current.delete(channel)
-      if (current.size === 0) this.channels.delete(clientId)
+      if (current.size === 0) this.channels.delete(key)
     }
   }
 
-  /** 把业务事件推给指定客户端的全部连接，返回送达的连接数；客户端不在线时为 0（事件直接丢弃） */
-  push(clientId: string, event: WorkbenchPushEvent): number {
-    const set = this.channels.get(clientId)
+  /** 把业务事件推给指定用户的指定客户端的全部连接，返回送达的连接数；不在线时为 0（事件直接丢弃） */
+  push(userId: string, clientId: string, event: WorkbenchPushEvent): number {
+    const set = this.channels.get(channelKey(userId, clientId))
     if (!set || set.size === 0) return 0
     const frame = formatSseFrame(CHANNEL_TO_EVENT[event.channel], event.payload)
     let delivered = 0
@@ -59,15 +75,83 @@ export class EventHub {
     return delivered
   }
 
-  /**
-   * 设置变更通知。本阶段服务端只有一个用户，推给全部在线标签页；
-   * Phase 3 引入账号后，这里要改成「同一用户的全部会话」。
-   */
-  broadcastSettings(settings: AppSettings): number {
+  /** 设置变更通知：只推给同一个用户的全部在线标签页，别的用户收不到 */
+  broadcastSettings(userId: string, settings: AppSettings): number {
     const frame = formatSseFrame(SSE_EVENT.settingsUpdated, settings)
+    const prefix = `${userId}\u0000`
     let delivered = 0
-    for (const set of this.channels.values())
+    for (const [key, set] of this.channels) {
+      if (!key.startsWith(prefix)) continue
       for (const channel of set) if (channel.write(frame)) delivered += 1
+    }
     return delivered
+  }
+
+  /** 断开某个用户的全部连接：这个身份已经失效（注销，或访客数据并入正式账号），
+   *  不再让它的连接挂到客户端自己发现为止。返回断开的连接数 */
+  closeUser(userId: string): number {
+    const prefix = `${userId}\u0000`
+    let closed = 0
+    for (const [key, set] of this.channels) {
+      if (!key.startsWith(prefix)) continue
+      this.channels.delete(key)
+      for (const channel of set) {
+        closed += 1
+        try {
+          channel.close?.()
+        } catch {
+          // 连接已经断了
+        }
+      }
+    }
+    return closed
+  }
+}
+
+const TICKET_BYTES = 24
+const TICKET_TTL_MS = 30_000
+
+interface TicketRecord {
+  userId: string
+  clientId: string
+  /** 票据只能建立一条连接：兑换或到期后删除 */
+  expiresAt: number
+}
+
+/**
+ * SSE 一次性票据。浏览器的 EventSource 发不出 Authorization 头，而长期登录令牌不能放进地址栏；
+ * 所以先用 Bearer 令牌换一张 30 秒内有效、只能用一次、且绑定用户与标签页的票据，再用它建立连接。
+ * 票据只存在进程内存里，服务重启后全部作废（客户端会重新申领）
+ */
+export class SseTickets {
+  private readonly tickets = new Map<string, TicketRecord>()
+
+  constructor(private readonly ttlMs: number = TICKET_TTL_MS) {}
+
+  issue(userId: string, clientId: string, now = Date.now()): { ticket: string; expiresAt: number } {
+    this.sweep(now)
+    const ticket = randomBytes(TICKET_BYTES).toString('base64url')
+    const expiresAt = now + this.ttlMs
+    this.tickets.set(ticket, { userId, clientId, expiresAt })
+    return { ticket, expiresAt }
+  }
+
+  /** 兑换票据：成功则立即作废并返回它所属的用户。过期、已用过或不是同一个标签页都返回 undefined */
+  redeem(ticket: string, clientId: string, now = Date.now()): string | undefined {
+    const record = this.tickets.get(ticket)
+    if (!record) return undefined
+    this.tickets.delete(ticket)
+    if (record.expiresAt <= now || record.clientId !== clientId) return undefined
+    return record.userId
+  }
+
+  /** 丢掉已到期的票据。issue() 会顺带清理；服务端另外定时调用，长期没有新票据时记录也不会滞留 */
+  sweep(now = Date.now()): void {
+    for (const [ticket, record] of this.tickets)
+      if (record.expiresAt <= now) this.tickets.delete(ticket)
+  }
+
+  get pending(): number {
+    return this.tickets.size
   }
 }

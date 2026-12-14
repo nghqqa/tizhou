@@ -1,20 +1,34 @@
 // Node 服务端集成测试：用临时目录与夹具题库走通真实 HTTP 链路
-// （白名单 RPC、SSE 事件精确路由、附件取图与路径穿越防护、题库同步、静态托管、来源校验）。
+// （访客鉴权、白名单 RPC、SSE 事件精确路由与票据、附件取图与路径穿越防护、题库重新发布、静态托管、来源校验）。
+// 账号流程、多用户隔离与 AI 策略见 server-auth.test.ts
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { AgentStreamEvent } from '../src/shared/contracts'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { AesGcmSecretCipher } from '../src/main/services/secret-cipher'
-import { StudyService } from '../src/main/services/study'
-import type { BusinessContext } from '../src/main/ipc/types'
 import { ASSET_MANIFEST_FILE } from '../src/server/bank/assets'
 import { buildBank } from '../src/server/build-bank'
-import { createWorkbenchServer, type WorkbenchServerHandle } from '../src/server/http-server'
-
+import {
+  createWorkbenchServer,
+  type WorkbenchServerHandle,
+  type WorkbenchServerOptions
+} from '../src/server/http-server'
+import { createFakeUserServices, type FakeUserServices } from './support/fake-user-services'
 import { PNG_BYTES, type FixtureVault, createFixtureVault } from './support/server-bank-fixture'
+import {
+  api,
+  connectEventsRaw,
+  connectEventsWithTicket,
+  createGuest,
+  openEvents,
+  requestTicket,
+  resultOf,
+  rpc,
+  waitFor
+} from './support/server-test-client'
 
+/** 测试用固定主密钥：与任何环境变量、数据目录无关 */
 const testCipher = new AesGcmSecretCipher(Buffer.alloc(32, 7))
 
 /** 桌面专属方法抽样：无论参数如何，服务端都必须回 403 且不执行任何副作用 */
@@ -45,109 +59,14 @@ const DESKTOP_ONLY_METHODS = [
   ['window.fullscreen.toggle', undefined]
 ] as const
 
-interface RpcResponse {
-  status: number
-  body: Record<string, unknown>
-}
-
-async function rpc(
-  origin: string,
-  method: string,
-  params?: unknown,
-  headers: Record<string, string> = {}
-): Promise<RpcResponse> {
-  const response = await fetch(`${origin}/api/rpc`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(params === undefined ? { method } : { method, params })
-  })
-  const body = (await response.json()) as Record<string, unknown>
-  return { status: response.status, body }
-}
-
-function resultOf<T = Record<string, unknown>>(response: RpcResponse): T {
-  expect(response.status, JSON.stringify(response.body)).toBe(200)
-  expect(response.body.ok).toBe(true)
-  return response.body.result as T
-}
-
-interface SseFrame {
-  event?: string
-  data?: string
-  comment?: string
-}
-
-function parseSseFrame(raw: string): SseFrame {
-  const frame: SseFrame = {}
-  for (const line of raw.split('\n')) {
-    if (line.startsWith(':')) frame.comment = line.slice(1).trim()
-    else if (line.startsWith('event:')) frame.event = line.slice(6).trim()
-    else if (line.startsWith('data:')) frame.data = line.slice(5).trim()
-  }
-  return frame
-}
-
-interface SseConnection {
-  frames: SseFrame[]
-  opened: Promise<void>
-  close: () => Promise<void>
-}
-
-/** 用 fetch 直接读 SSE 流：EventSource 的解析规则（空行分帧、冒号注释、event/data 行）在这里手工实现 */
-async function openEvents(origin: string, clientId: string): Promise<SseConnection> {
-  const controller = new AbortController()
-  const frames: SseFrame[] = []
-  let markOpened: () => void = () => {}
-  const opened = new Promise<void>((resolve) => {
-    markOpened = resolve
-  })
-  const response = await fetch(`${origin}/api/events?clientId=${encodeURIComponent(clientId)}`, {
-    signal: controller.signal,
-    headers: { Accept: 'text/event-stream' }
-  })
-  expect(response.status).toBe(200)
-  expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8')
-  const reader = response.body!.getReader()
-  const decoder = new TextDecoder()
-  const pump = (async (): Promise<void> => {
-    let buffer = ''
-    try {
-      for (;;) {
-        const { value, done } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        let index = buffer.indexOf('\n\n')
-        while (index >= 0) {
-          frames.push(parseSseFrame(buffer.slice(0, index)))
-          buffer = buffer.slice(index + 2)
-          markOpened()
-          index = buffer.indexOf('\n\n')
-        }
-      }
-    } catch {
-      // 调用方 abort 时读取中断，属正常结束
-    }
-  })()
-  return {
-    frames,
-    opened,
-    close: async () => {
-      controller.abort()
-      await pump
-    }
-  }
-}
-
-async function waitFor<T>(
-  probe: () => T | undefined | false | Promise<T | undefined | false>,
-  timeoutMs = 4000
-): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const value = await probe()
-    if (value) return value
-    if (Date.now() > deadline) throw new Error('等待条件超时')
-    await new Promise((resolve) => setTimeout(resolve, 20))
+/** 递归复制目录（不跟随符号链接）：Node 在 Windows 上对含中文路径的 cpSync 有已知问题 */
+function copyDirectory(source: string, target: string): void {
+  mkdirSync(target, { recursive: true })
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const from = join(source, entry.name)
+    const to = join(target, entry.name)
+    if (entry.isDirectory()) copyDirectory(from, to)
+    else if (entry.isFile()) copyFileSync(from, to)
   }
 }
 
@@ -185,86 +104,17 @@ function rawRequest(
   })
 }
 
-/** 递归复制目录（不跟随符号链接）：Node 在 Windows 上对含中文路径的 cpSync 有已知问题 */
-function copyDirectory(source: string, target: string): void {
-  mkdirSync(target, { recursive: true })
-  for (const entry of readdirSync(source, { withFileTypes: true })) {
-    const from = join(source, entry.name)
-    const to = join(target, entry.name)
-    if (entry.isDirectory()) copyDirectory(from, to)
-    else if (entry.isFile()) copyFileSync(from, to)
-  }
-}
-
-interface FakeServices {
-  ai: unknown
-  study: StudyService
-  agent: unknown
-  askStream: ReturnType<typeof vi.fn>
-  agentRun: ReturnType<typeof vi.fn>
-  evaluateConstructed: ReturnType<typeof vi.spyOn>
-}
-
-/** 每个服务端实例一套可观测的替身：AI 与 Agent 的流式输出在测试里同步产生，便于断言事件路由 */
-function createFakeServices(): FakeServices {
-  const askStream = vi.fn(
-    async (_params: { requestId?: string }, callbacks: { onChunk: (delta: string) => void }) => {
-      callbacks.onChunk('你好')
-      callbacks.onChunk('，世界')
-      return { content: '你好，世界', provider: 'fake', model: 'fake-model' }
-    }
-  )
-  const ai = {
-    askStream,
-    cancelStream: vi.fn(() => true),
-    getConfig: () => ({
-      provider: 'openai',
-      protocol: 'openai-chat',
-      baseUrl: '',
-      model: 'fake-model',
-      temperature: 0.3,
-      maxTokens: 1024,
-      hasApiKey: false,
-      verified: false
-    })
-  }
-  const study = new StudyService({} as never, ai as never)
-  const evaluateConstructed = vi
-    .spyOn(study, 'evaluateConstructed')
-    .mockImplementation(async (input: { promptId?: string; requestId?: string }, options) => {
-      options?.onChunk?.('批改片段')
-      return {
-        id: 'eval-1',
-        promptId: input.promptId ?? 'p',
-        score: 8,
-        dimensions: [],
-        summary: '不错',
-        suggestions: [],
-        createdAt: '2026-12-14T00:00:00.000Z',
-        provider: 'fake'
-      }
-    })
-  const agentRun = vi.fn(
-    async (input: { requestId: string }, emit: (event: AgentStreamEvent) => void) => {
-      emit({ requestId: input.requestId, type: 'status', text: '开始分析' })
-      emit({ requestId: input.requestId, type: 'chunk', delta: '结论' })
-      return {
-        content: '结论',
-        toolSteps: [],
-        proposals: [],
-        provider: 'fake',
-        model: 'fake-model'
-      }
-    }
-  )
-  const agent = { run: agentRun, cancel: vi.fn(() => true), executeAction: vi.fn() }
-  return { ai, study, agent, askStream, agentRun, evaluateConstructed }
+type Started = {
+  handle: WorkbenchServerHandle
+  dataDir: string
+  /** 最近一次装配的替身（同一个访客只会装配一次） */
+  spies: () => FakeUserServices
 }
 
 describe('Node 服务端', () => {
   let fixture: FixtureVault
   let bankDir: string
-  let dataDir: string
+  let sharedDataDir: string
   let staticDir: string
   const handles: WorkbenchServerHandle[] = []
   let dataDirCounter = 0
@@ -272,7 +122,7 @@ describe('Node 服务端', () => {
   beforeAll(() => {
     fixture = createFixtureVault()
     bankDir = join(fixture.dir, 'bank')
-    dataDir = join(fixture.dir, 'data')
+    sharedDataDir = join(fixture.dir, 'data')
     staticDir = join(fixture.dir, 'static-web')
     buildBank({ vaultPath: fixture.root, outDir: bankDir })
     mkdirSync(join(staticDir, 'assets'), { recursive: true })
@@ -297,22 +147,38 @@ describe('Node 服务端', () => {
       maxBodyBytes?: number
       bankDir?: string
     } = {}
-  ): Promise<{ handle: WorkbenchServerHandle; services: FakeServices }> {
-    const services = createFakeServices()
-    const handle = await createWorkbenchServer({
+  ): Promise<Started> {
+    let latest: FakeUserServices | undefined
+    const dataDir = options.freshDataDir
+      ? join(fixture.dir, `data-${++dataDirCounter}`)
+      : sharedDataDir
+    const serverOptions: WorkbenchServerOptions = {
       bankDir: options.bankDir ?? bankDir,
-      dataDir: options.freshDataDir ? join(fixture.dir, `data-${++dataDirCounter}`) : dataDir,
+      dataDir,
       port: 0,
       cipher: testCipher,
+      aiPolicy: { mode: 'byok', guestDailyLimit: 5, userDailyLimit: 30 },
       heartbeatMs: 40,
       maxBodyBytes: options.maxBodyBytes,
       staticDir: options.staticDir === null ? undefined : (options.staticDir ?? staticDir),
       allowedOrigins: options.allowedOrigins ?? [],
       log: () => {},
-      services: services as unknown as Pick<BusinessContext, 'ai' | 'study' | 'agent'>
-    })
+      // 每个用户首次访问时装配一套替身；测试里同一个访客只对应最近装配的那一套
+      createServices: (database) => {
+        latest = createFakeUserServices(database)
+        return latest.factory(database, '')
+      }
+    }
+    const handle = await createWorkbenchServer(serverOptions)
     handles.push(handle)
-    return { handle, services }
+    return {
+      handle,
+      dataDir,
+      spies: () => {
+        if (!latest) throw new Error('还没有用户访问过服务端')
+        return latest
+      }
+    }
   }
 
   async function health(origin: string): Promise<Record<string, any>> {
@@ -320,6 +186,11 @@ describe('Node 服务端', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('no-store')
     return (await response.json()) as Record<string, any>
+  }
+
+  /** 关掉到目前为止启动的全部服务端实例；close 可重复调用 */
+  async function closeAllServers(): Promise<void> {
+    await Promise.all(handles.map((handle) => handle.close()))
   }
 
   it('GET /api/health 返回服务状态与题库统计', async () => {
@@ -333,14 +204,38 @@ describe('Node 服务端', () => {
     })
     expect(healthData.assetCount).toBe(5)
     expect(healthData.uptimeSeconds).toBeGreaterThanOrEqual(0)
-    expect(handle.catalogSynced).toBe(true)
+  })
+
+  it('未带令牌的接口请求一律 401，不会落到任何用户的学习库上', async () => {
+    const { handle } = await startServer({ freshDataDir: true })
+    for (const [path, init] of [
+      ['/api/rpc', { method: 'POST', body: { method: 'dashboard.get' } }],
+      ['/api/events/ticket', { method: 'POST', headers: { 'X-Tizhou-Client-Id': 'tab' } }],
+      ['/api/auth/me', { method: 'GET' }],
+      ['/api/auth/logout', { method: 'POST' }],
+      ['/api/offline-packs', { method: 'GET' }]
+    ] as const) {
+      const response = await api(handle.origin, path, init)
+      expect(response.status, path).toBe(401)
+      expect(response.body.ok, path).toBe(false)
+      expect(response.body.code, path).toBe('unauthorized')
+    }
+    // 伪造或乱填的令牌同样是 401
+    const forged = await rpc(handle.origin, 'not-a-real-token', 'dashboard.get')
+    expect(forged.status).toBe(401)
+    expect(forged.body.code).toBe('unauthorized')
+    // 没有任何用户学习库被创建
+    expect(handle.openUserDatabases).toBe(0)
   })
 
   describe('POST /api/rpc', () => {
-    it('bootstrap 返回工作台数据、设置、只读题库信息与服务端运行时标记', async () => {
+    it('bootstrap 返回当前用户的工作台数据、设置、只读题库信息与服务端运行时标记', async () => {
       const { handle } = await startServer({ freshDataDir: true })
+      const guest = await createGuest(handle.origin)
       const bootstrap = resultOf<Record<string, any>>(
-        await rpc(handle.origin, 'bootstrap', undefined, { 'X-Tizhou-Client-Id': 'tab-1' })
+        await rpc(handle.origin, guest.token, 'bootstrap', undefined, {
+          'X-Tizhou-Client-Id': 'tab-1'
+        })
       )
       expect(Object.keys(bootstrap.dashboard)).toContain('todayAttempts')
       expect(bootstrap.settings.dailyTarget).toBeGreaterThan(0)
@@ -359,31 +254,39 @@ describe('Node 服务端', () => {
           id: handle.catalog.bankId,
           fingerprint: handle.catalog.fingerprint,
           builtAt: handle.catalog.builtAt
-        }
+        },
+        // byok 策略下访客还没保存自己的 Key：AI 暂不可用，也不限额
+        ai: { mode: 'byok', keySource: 'none', dailyLimit: null, usedToday: 0 }
       })
       // 响应是统一信封
-      const raw = await rpc(handle.origin, 'vault.active')
+      const raw = await rpc(handle.origin, guest.token, 'vault.active')
       expect(raw.body).toEqual({ ok: true, result: raw.body.result })
     })
 
     it('白名单外的桌面专属方法一律 403，且不产生任何副作用', async () => {
       const { handle } = await startServer({ freshDataDir: true })
+      const guest = await createGuest(handle.origin)
       for (const [method, params] of DESKTOP_ONLY_METHODS) {
-        const response = await rpc(handle.origin, method, params)
+        const response = await rpc(handle.origin, guest.token, method, params)
         expect(response.status, method).toBe(403)
         expect(response.body.ok, method).toBe(false)
         expect(String(response.body.error)).toContain('网页端不可用')
       }
       // vault.connect 没有被真正执行：活动题库仍是发布的那一个
-      const vault = resultOf<Record<string, any>>(await rpc(handle.origin, 'vault.active'))
+      const vault = resultOf<Record<string, any>>(
+        await rpc(handle.origin, guest.token, 'vault.active')
+      )
       expect(vault.id).toBe(handle.catalog.bankId)
       expect(vault.questionCount).toBe(4)
     })
 
     it('未知方法与不存在的接口路径分别回 403 与 404', async () => {
       const { handle } = await startServer({ freshDataDir: true })
-      expect((await rpc(handle.origin, 'no.suchMethod')).status).toBe(403)
-      const response = await fetch(`${handle.origin}/api/nope`)
+      const guest = await createGuest(handle.origin)
+      expect((await rpc(handle.origin, guest.token, 'no.suchMethod')).status).toBe(403)
+      const response = await fetch(`${handle.origin}/api/nope`, {
+        headers: { Authorization: `Bearer ${guest.token}` }
+      })
       expect(response.status).toBe(404)
       expect(response.headers.get('content-type')).toContain('application/json')
       expect(((await response.json()) as Record<string, unknown>).ok).toBe(false)
@@ -391,51 +294,44 @@ describe('Node 服务端', () => {
 
     it('请求体不合法时回 400 / 415 / 413，不带信封以外的内容', async () => {
       const { handle } = await startServer({ freshDataDir: true, maxBodyBytes: 256 })
-      const post = (body: string, contentType = 'application/json'): Promise<Response> =>
-        fetch(`${handle.origin}/api/rpc`, {
+      const guest = await createGuest(handle.origin)
+      const raw = async (body: string, contentType = 'application/json') => {
+        const response = await fetch(`${handle.origin}/api/rpc`, {
           method: 'POST',
-          headers: { 'Content-Type': contentType },
+          headers: {
+            'Content-Type': contentType,
+            Authorization: `Bearer ${guest.token}`
+          },
           body
         })
-      const read = async (
-        response: Promise<Response>
-      ): Promise<[number, Record<string, unknown>]> => {
-        const resolved = await response
-        return [resolved.status, (await resolved.json()) as Record<string, unknown>]
+        return [response.status, (await response.json()) as Record<string, unknown>] as const
       }
-      // 强制 JSON 内容类型：text/plain 的跨站「简单请求」不会触发预检，必须在这里挡住
-      expect(await read(post('{broken'))).toEqual([
-        400,
-        { ok: false, error: '请求体不是合法的 JSON' }
-      ])
-      expect(await read(post('[1,2]'))).toEqual([
-        400,
-        { ok: false, error: '请求体必须是 JSON 对象' }
-      ])
-      expect(await read(post('{}'))).toEqual([400, { ok: false, error: '缺少有效的 method 字段' }])
-      expect(await read(post('{"method":"dashboard.get","params":[]}'))).toEqual([
+      // 强制 JSON 内容类型：text/plain 的跨站「简单请求」不会触发预检，必须在这里挡掉
+      expect(await raw('{broken')).toEqual([400, { ok: false, error: '请求体不是合法的 JSON' }])
+      expect(await raw('[1,2]')).toEqual([400, { ok: false, error: '请求体必须是 JSON 对象' }])
+      expect(await raw('{}')).toEqual([400, { ok: false, error: '缺少有效的 method 字段' }])
+      expect(await raw('{"method":"dashboard.get","params":[]}')).toEqual([
         400,
         { ok: false, error: 'params 必须是对象' }
       ])
-      expect((await read(post('{}', 'text/plain')))[0]).toBe(415)
+      expect((await raw('{}', 'text/plain'))[0]).toBe(415)
       expect(
         (
-          await read(
-            post(JSON.stringify({ method: 'note.save', params: { content: 'x'.repeat(600) } }))
-          )
+          await raw(JSON.stringify({ method: 'note.save', params: { content: 'x'.repeat(600) } }))
         )[0]
       ).toBe(413)
     })
 
-    it('学习数据可写并进入工作台；业务处理器抛错时以 200 + ok:false 信封回给发起方', async () => {
-      const { handle } = await startServer({ freshDataDir: true })
+    it('学习数据可写并进入工作台，只落在该用户自己的学习库里；业务处理器抛错时以 200 + ok:false 信封回给发起方', async () => {
+      const { handle, dataDir } = await startServer({ freshDataDir: true })
+      const guest = await createGuest(handle.origin)
       const questions = resultOf<Array<Record<string, any>>>(
-        await rpc(handle.origin, 'vault.search')
+        await rpc(handle.origin, guest.token, 'vault.search')
       )
       expect(questions).toHaveLength(4)
       const target = questions.find((question) => question.id.endsWith(':q-plain'))!
       const submitted = resultOf<Record<string, any>>(
-        await rpc(handle.origin, 'attempt.submit', {
+        await rpc(handle.origin, guest.token, 'attempt.submit', {
           questionId: target.id,
           answer: ['故意答错'],
           durationSeconds: 9,
@@ -443,34 +339,93 @@ describe('Node 服务端', () => {
         })
       )
       expect(submitted.correct).toBe(false)
-      const dashboard = resultOf<Record<string, any>>(await rpc(handle.origin, 'dashboard.get'))
+      const dashboard = resultOf<Record<string, any>>(
+        await rpc(handle.origin, guest.token, 'dashboard.get')
+      )
       expect(dashboard.todayAttempts).toBe(1)
       expect(dashboard.wrongQuestions).toBe(1)
       expect(dashboard.totalQuestions).toBe(4)
 
+      // 学习库按用户一文件；题库表不在其中（题目来自全体用户共享的只读题库）。
+      // 连接打开期间 WAL 模式还会有 -wal / -shm 边车文件，这里只看主文件
+      expect(
+        readdirSync(join(dataDir, 'users')).filter((name) => name.endsWith('.sqlite'))
+      ).toEqual([`${guest.identity.userId}.sqlite`])
+      const user = new DatabaseSync(join(dataDir, 'users', `${guest.identity.userId}.sqlite`), {
+        readOnly: true
+      })
+      try {
+        const tables = (
+          user
+            .prepare(
+              "SELECT name FROM main.sqlite_master WHERE type='table' AND name IN ('questions','documents','vault_registry','attempts','wrong_questions')"
+            )
+            .all() as Array<{ name: string }>
+        ).map((row) => row.name)
+        expect(tables.sort()).toEqual(['attempts', 'wrong_questions'])
+        expect(user.prepare('SELECT COUNT(*) AS count FROM attempts').get()).toEqual({ count: 1 })
+      } finally {
+        user.close()
+      }
+
       // 业务处理器抛出的提示是预期内失败：HTTP 200 + ok:false 信封，浏览器控制台不会出现资源加载失败
-      const failure = await rpc(handle.origin, 'exam.createPaper', { paper: '不存在的试卷' })
+      const failure = await rpc(handle.origin, guest.token, 'exam.createPaper', {
+        paper: '不存在的试卷'
+      })
       expect(failure.status).toBe(200)
       expect(failure.body).toEqual({
         ok: false,
         error: '该试卷在当前知识库中可用题目不足（联考去重后残余过少），无法整卷组卷'
       })
       // handler 抛错不会把服务端带崩：后续请求照常
-      expect((await rpc(handle.origin, 'settings.get')).status).toBe(200)
+      expect((await rpc(handle.origin, guest.token, 'settings.get')).status).toBe(200)
+    })
+
+    it('离线补传幂等：同一 clientMutationId 重复提交（含并发）只记一次作答', async () => {
+      const { handle } = await startServer({ freshDataDir: true })
+      const guest = await createGuest(handle.origin)
+      const questions = resultOf<Array<Record<string, any>>>(
+        await rpc(handle.origin, guest.token, 'vault.search')
+      )
+      const question = questions.find((item) => item.id.endsWith(':q-plain'))!
+      const attempt = {
+        questionId: question.id,
+        answer: ['离线作答'],
+        durationSeconds: 3,
+        mode: 'practice' as const,
+        clientMutationId: 'device-A:0001'
+      }
+      const first = resultOf<Record<string, any>>(
+        await rpc(handle.origin, guest.token, 'attempt.submit', attempt)
+      )
+      const replays = await Promise.all(
+        [1, 2, 3].map(() => rpc(handle.origin, guest.token, 'attempt.submit', attempt))
+      )
+      for (const replay of replays) expect(resultOf(replay)).toEqual(first)
+      const report = resultOf<Record<string, any>>(
+        await rpc(handle.origin, guest.token, 'reports.get', { range: 'all' })
+      )
+      expect(report.totalAttempts).toBe(1)
+      expect(
+        resultOf<Record<string, any>>(await rpc(handle.origin, guest.token, 'dashboard.get'))
+          .wrongQuestions
+      ).toBe(1)
     })
   })
 
   describe('GET /api/events（SSE）', () => {
     it('ai-stream 事件只送达发起请求的标签页，其他标签页收不到', async () => {
-      const { handle, services } = await startServer({ freshDataDir: true })
-      const tabA = await openEvents(handle.origin, 'tab-a')
-      const tabB = await openEvents(handle.origin, 'tab-b')
+      const { handle, spies } = await startServer({ freshDataDir: true })
+      const guest = await createGuest(handle.origin)
+      const tabA = await openEvents(handle.origin, guest.token, 'tab-a')
+      const tabB = await openEvents(handle.origin, guest.token, 'tab-b')
       await Promise.all([tabA.opened, tabB.opened])
       expect(tabA.frames[0]).toEqual({ comment: 'connected' })
 
       const streamed = resultOf<Record<string, unknown>>(
         await rpc(
           handle.origin,
+          guest.token,
           'ai.askStream',
           { messages: [{ role: 'user', content: '你好' }], purpose: 'chat', requestId: 'req-ai' },
           { 'X-Tizhou-Client-Id': 'tab-a' }
@@ -489,18 +444,20 @@ describe('Node 服务端', () => {
       // 给 B 留出「如果被错误广播就会到达」的时间
       await new Promise((resolve) => setTimeout(resolve, 120))
       expect(tabB.frames.filter((frame) => frame.event === 'ai-stream')).toEqual([])
-      expect(services.askStream).toHaveBeenCalledTimes(1)
+      expect(spies().askStream).toHaveBeenCalledTimes(1)
       await Promise.all([tabA.close(), tabB.close()])
     })
 
     it('agent-event 与带 requestId 的 constructed.evaluate 同样只回到发起方', async () => {
-      const { handle, services } = await startServer({ freshDataDir: true })
-      const tabA = await openEvents(handle.origin, 'tab-a')
-      const tabB = await openEvents(handle.origin, 'tab-b')
+      const { handle, spies } = await startServer({ freshDataDir: true })
+      const guest = await createGuest(handle.origin)
+      const tabA = await openEvents(handle.origin, guest.token, 'tab-a')
+      const tabB = await openEvents(handle.origin, guest.token, 'tab-b')
       await Promise.all([tabA.opened, tabB.opened])
 
       await rpc(
         handle.origin,
+        guest.token,
         'agent.run',
         { requestId: 'req-agent', messages: [{ role: 'user', content: '帮我诊断' }] },
         { 'X-Tizhou-Client-Id': 'tab-b' }
@@ -508,6 +465,7 @@ describe('Node 服务端', () => {
       await waitFor(() => tabB.frames.filter((frame) => frame.event === 'agent-event').length >= 2)
       await rpc(
         handle.origin,
+        guest.token,
         'constructed.evaluate',
         { promptId: 'p-1', title: '大作文', content: '正文', requestId: 'req-eval' },
         { 'X-Tizhou-Client-Id': 'tab-b' }
@@ -522,21 +480,23 @@ describe('Node 服务端', () => {
       })
       await new Promise((resolve) => setTimeout(resolve, 120))
       expect(tabA.frames.filter((frame) => frame.event)).toEqual([])
-      expect(services.agentRun).toHaveBeenCalledTimes(1)
-      expect(services.evaluateConstructed).toHaveBeenCalledTimes(1)
+      expect(spies().agentRun).toHaveBeenCalledTimes(1)
+      expect(spies().evaluateConstructed).toHaveBeenCalledTimes(1)
       await Promise.all([tabA.close(), tabB.close()])
     })
 
-    it('settings-updated 通知所有在线标签页；心跳保活；连接断开后清理连接表', async () => {
+    it('settings-updated 通知同一用户的全部在线标签页；心跳保活；连接断开后清理连接表', async () => {
       const { handle } = await startServer({ freshDataDir: true })
-      const tabA = await openEvents(handle.origin, 'tab-a')
-      const tabB = await openEvents(handle.origin, 'tab-b')
+      const guest = await createGuest(handle.origin)
+      const tabA = await openEvents(handle.origin, guest.token, 'tab-a')
+      const tabB = await openEvents(handle.origin, guest.token, 'tab-b')
       await Promise.all([tabA.opened, tabB.opened])
       expect((await health(handle.origin)).connections).toBe(2)
 
       resultOf(
         await rpc(
           handle.origin,
+          guest.token,
           'settings.save',
           { dailyTarget: 45 },
           { 'X-Tizhou-Client-Id': 'tab-a' }
@@ -556,17 +516,65 @@ describe('Node 服务端', () => {
       await waitFor(async () => (await health(handle.origin)).connections === 0)
     })
 
-    it('缺少或非法的 clientId 回 400，不建立长连接', async () => {
+    it('票据 30 秒内有效、只能用一次、绑定用户与标签页；长期令牌放进地址栏不被接受', async () => {
       const { handle } = await startServer({ freshDataDir: true })
-      for (const query of [
-        '',
-        '?clientId=',
-        '?clientId=bad%20id',
-        '?clientId=' + 'x'.repeat(200)
-      ]) {
-        const response = await fetch(`${handle.origin}/api/events${query}`)
-        expect(response.status, query).toBe(400)
-        expect(((await response.json()) as Record<string, unknown>).ok).toBe(false)
+      const alice = await createGuest(handle.origin)
+      // 没有票据：401，不建立长连接
+      expect((await connectEventsRaw(handle.origin, '?clientId=tab-a')).status).toBe(401)
+      // 长期登录令牌不能充当票据：地址栏里出现什么都不认
+      expect(
+        (
+          await connectEventsRaw(
+            handle.origin,
+            `?clientId=tab-a&ticket=${encodeURIComponent(alice.token)}`
+          )
+        ).status
+      ).toBe(401)
+      // 非法 clientId：400
+      for (const query of ['?clientId=', '?clientId=bad%20id', '?clientId=' + 'x'.repeat(200)]) {
+        expect((await connectEventsRaw(handle.origin, query)).status, query).toBe(400)
+      }
+
+      const ticket = await requestTicket(handle.origin, alice.token, 'tab-a')
+      expect(ticket.status).toBe(200)
+      const remainingMs = ticket.body.expiresAt - Date.now()
+      expect(remainingMs).toBeGreaterThan(15_000)
+      expect(remainingMs).toBeLessThanOrEqual(30_000)
+      // 票据响应里不夹带登录令牌
+      expect(Object.keys(ticket.body).sort()).toEqual(['expiresAt', 'ok', 'ticket'])
+
+      const connected = await connectEventsWithTicket(handle.origin, 'tab-a', ticket.body.ticket)
+      expect(connected.status).toBe(200)
+      await connected.connection!.opened
+      // 同一张票据再用一次：401
+      expect(
+        (await connectEventsWithTicket(handle.origin, 'tab-a', ticket.body.ticket)).status
+      ).toBe(401)
+      // 票据在别的标签页标识下兑不出连接，且兑换失败同样把它作废
+      const other = await requestTicket(handle.origin, alice.token, 'tab-a')
+      expect(
+        (await connectEventsWithTicket(handle.origin, 'tab-b', other.body.ticket)).status
+      ).toBe(401)
+      expect(
+        (await connectEventsWithTicket(handle.origin, 'tab-a', other.body.ticket)).status
+      ).toBe(401)
+      // 已建立的连接不受影响
+      expect((await health(handle.origin)).connections).toBe(1)
+      await connected.connection!.close()
+    })
+
+    it('缺少或非法的 X-Tizhou-Client-Id 时换不到票据', async () => {
+      const { handle } = await startServer({ freshDataDir: true })
+      const guest = await createGuest(handle.origin)
+      const missing = await api(handle.origin, '/api/events/ticket', {
+        method: 'POST',
+        token: guest.token
+      })
+      expect(missing.status).toBe(400)
+      for (const clientId of ['', 'bad id']) {
+        expect((await requestTicket(handle.origin, guest.token, clientId)).status, clientId).toBe(
+          400
+        )
       }
     })
   })
@@ -630,18 +638,18 @@ describe('Node 服务端', () => {
     })
   })
 
-  describe('题库同步到用户库', () => {
-    it('首次启动同步；题库未变时重启不再同步；题库变化后重启重新同步，旧题的用户数据按外键级联、作答历史保留', async () => {
+  describe('题库重新发布', () => {
+    it('题库变化后重启：题目随新题库更新，用户学习数据保留，已下架题目的错题与收藏被清理', async () => {
       const first = await startServer()
-      expect(first.handle.catalogSynced).toBe(true)
+      const guest = await createGuest(first.handle.origin)
       const questions = resultOf<Array<Record<string, any>>>(
-        await rpc(first.handle.origin, 'vault.search')
+        await rpc(first.handle.origin, guest.token, 'vault.search')
       )
       const plain = questions.find((question) => question.id.endsWith(':q-plain'))!
       const image = questions.find((question) => question.id.endsWith(':q-image'))!
       for (const question of [plain, image]) {
         resultOf(
-          await rpc(first.handle.origin, 'attempt.submit', {
+          await rpc(first.handle.origin, guest.token, 'attempt.submit', {
             questionId: question.id,
             answer: ['答错'],
             durationSeconds: 5,
@@ -649,24 +657,28 @@ describe('Node 服务端', () => {
           })
         )
       }
-      await first.handle.close()
-
-      const unchanged = await startServer()
-      expect(unchanged.handle.catalogSynced).toBe(false)
-      expect(
-        resultOf<Record<string, any>>(await rpc(unchanged.handle.origin, 'dashboard.get'))
-          .todayAttempts
-      ).toBe(2)
-      await unchanged.handle.close()
+      resultOf(
+        await rpc(first.handle.origin, guest.token, 'favorite.set', {
+          questionId: plain.id,
+          favorite: true
+        })
+      )
+      resultOf(
+        await rpc(first.handle.origin, guest.token, 'favorite.set', {
+          questionId: image.id,
+          favorite: true
+        })
+      )
+      // 服务端运行期间全程持有题库的只读句柄：重建题库前必须把所有实例都停掉（Windows 上被占用的文件无法替换）
+      await closeAllServers()
 
       // 题库重新发布：移走 q-plain 一题
       fixture.remove('xingce/q-plain.md')
       const rebuilt = buildBank({ vaultPath: fixture.root, outDir: bankDir })
       expect(rebuilt.questions).toBe(3)
       const changed = await startServer()
-      expect(changed.handle.catalogSynced).toBe(true)
       const remaining = resultOf<Array<Record<string, any>>>(
-        await rpc(changed.handle.origin, 'vault.search')
+        await rpc(changed.handle.origin, guest.token, 'vault.search')
       )
       expect(remaining.map((question) => question.id).sort()).toEqual(
         questions
@@ -675,26 +687,21 @@ describe('Node 服务端', () => {
           .sort()
       )
       expect(
-        resultOf<Record<string, any>>(await rpc(changed.handle.origin, 'vault.active'))
+        resultOf<Record<string, any>>(await rpc(changed.handle.origin, guest.token, 'vault.active'))
           .questionCount
       ).toBe(3)
+      // 作答历史保留；已下架题目的错题与收藏被清理，仍在题库里的原样保留
+      const dashboard = resultOf<Record<string, any>>(
+        await rpc(changed.handle.origin, guest.token, 'dashboard.get')
+      )
+      expect(dashboard.todayAttempts).toBe(2)
+      expect(dashboard.wrongQuestions).toBe(1)
+      expect(
+        resultOf<Array<Record<string, any>>>(
+          await rpc(changed.handle.origin, guest.token, 'questions.library', { tab: 'favorite' })
+        ).map((item) => item.question.id)
+      ).toEqual([image.id])
       await changed.handle.close()
-
-      const user = new DatabaseSync(join(dataDir, 'workbench.sqlite'), { readOnly: true })
-      try {
-        const count = (sql: string, ...params: string[]): number =>
-          Number((user.prepare(sql).get(...params) as { count: number }).count)
-        // 被移除题目的错题记录随题目级联清理，与桌面端重新索引一致；作答历史不依赖题目，全部保留
-        expect(count('SELECT COUNT(*) AS count FROM attempts')).toBe(2)
-        expect(
-          count('SELECT COUNT(*) AS count FROM wrong_questions WHERE question_id = ?', plain.id)
-        ).toBe(0)
-        expect(
-          count('SELECT COUNT(*) AS count FROM wrong_questions WHERE question_id = ?', image.id)
-        ).toBe(1)
-      } finally {
-        user.close()
-      }
     })
   })
 
@@ -772,7 +779,8 @@ describe('Node 服务端', () => {
         headers: { 'Content-Type': 'application/json', Origin: handle.origin },
         body: JSON.stringify({ method: 'settings.get' })
       })
-      expect(sameOrigin.status).toBe(200)
+      // 来源合法但没有令牌：401（不是 403），与「来源不被允许」区分开
+      expect(sameOrigin.status).toBe(401)
 
       for (const origin of ['https://evil.example', 'null', 'http://127.0.0.1:1']) {
         const blocked = await fetch(`${handle.origin}/api/rpc`, {
@@ -786,11 +794,19 @@ describe('Node 服务端', () => {
         headers: { Origin: 'https://evil.example' }
       })
       expect(healthBlocked.status).toBe(403)
+      // 跨站的访客创建同样被来源校验挡住
+      const crossSiteGuest = await fetch(`${handle.origin}/api/auth/guest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+        body: '{}'
+      })
+      expect(crossSiteGuest.status).toBe(403)
     })
 
     it('Host 不是本机回环主机名或白名单主机时拒绝：挡住 DNS 重绑定；Vite 开发代理的主机名放行', async () => {
       const { handle } = await startServer({ freshDataDir: true })
-      const json = { 'Content-Type': 'application/json' }
+      const guest = await createGuest(handle.origin)
+      const json = { 'Content-Type': 'application/json', Authorization: `Bearer ${guest.token}` }
       const body = JSON.stringify({ method: 'dashboard.get' })
       // DNS 重绑定：攻击者的域名解析到本机，页面对自己域名下的请求既是「同源」又带着合法 Origin
       const rebound = await rawRequest(handle.origin, {
@@ -842,12 +858,13 @@ describe('Node 服务端', () => {
         expect.arrayContaining(['content-type', 'x-tizhou-client-id', 'authorization'])
       )
 
+      const guest = await createGuest(handle.origin)
       const actual = await fetch(`${handle.origin}/api/rpc`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Origin: 'https://app.example',
-          Authorization: 'Bearer not-checked-in-phase-2'
+          Authorization: `Bearer ${guest.token}`
         },
         body: JSON.stringify({ method: 'dashboard.get' })
       })
@@ -864,7 +881,7 @@ describe('Node 服务端', () => {
   })
 
   describe('启动时的题库产物校验', () => {
-    it('题库与附件清单不匹配、清单被篡改或题库缺失时拒绝启动', async () => {
+    it('题库与附件清单不匹配、清单被篡改、题库缺失或题库夹带用户表时拒绝启动', async () => {
       const mismatchDir = join(fixture.dir, 'bank-mismatch')
       copyDirectory(bankDir, mismatchDir)
       const manifestPath = join(mismatchDir, ASSET_MANIFEST_FILE)
@@ -895,6 +912,18 @@ describe('Node 服务端', () => {
       await expect(startServer({ freshDataDir: true, bankDir: missingDir })).rejects.toThrow(
         '未找到题库文件'
       )
+
+      // 题库文件里被塞进了一张用户表（可能夹带学习者数据或密钥）：全体用户共用这份文件，绝不能带着它启动
+      const taintedDir = join(fixture.dir, 'bank-tainted')
+      copyDirectory(bankDir, taintedDir)
+      const tainted = new DatabaseSync(join(taintedDir, 'catalog.sqlite'))
+      tainted.exec(
+        'CREATE TABLE ai_config (id INTEGER PRIMARY KEY, payload_json TEXT, encrypted_key TEXT)'
+      )
+      tainted.close()
+      await expect(startServer({ freshDataDir: true, bankDir: taintedDir })).rejects.toThrow(
+        '非题库表'
+      )
     })
   })
 
@@ -903,4 +932,37 @@ describe('Node 服务端', () => {
       await handle.close().catch(() => {})
     }
   })
+})
+
+describe('server:build-bank 与运行中的服务端', () => {
+  it.skipIf(process.platform !== 'win32')(
+    'Windows 上题库文件被服务端占用时，构建给出「先停止服务端」的明确提示（仅 Windows 会拒绝替换被占用的文件）',
+    async () => {
+      const fixture = createFixtureVault()
+      const bankDir = join(fixture.dir, 'bank')
+      const dataDir = join(fixture.dir, 'data')
+      try {
+        buildBank({ vaultPath: fixture.root, outDir: bankDir })
+        const handle = await createWorkbenchServer({
+          bankDir,
+          dataDir,
+          port: 0,
+          cipher: testCipher,
+          aiPolicy: { mode: 'byok', guestDailyLimit: 5, userDailyLimit: 30 },
+          log: () => {}
+        })
+        try {
+          expect(() => buildBank({ vaultPath: fixture.root, outDir: bankDir })).toThrow(
+            '请先停止服务端'
+          )
+        } finally {
+          await handle.close()
+        }
+        // 停掉服务端后可以正常重建
+        expect(buildBank({ vaultPath: fixture.root, outDir: bankDir }).questions).toBe(4)
+      } finally {
+        fixture.cleanup()
+      }
+    }
+  )
 })

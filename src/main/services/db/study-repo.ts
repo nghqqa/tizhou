@@ -22,6 +22,7 @@ import { now } from '../../utils/common'
 import {
   type Row,
   addDays,
+  applyClientMutation,
   mapExam,
   mapQuestion,
   numberValue,
@@ -280,7 +281,21 @@ export function recordAttempt(
 }
 
 export function submitAttempt(db: DatabaseSync, input: AttemptInput): AttemptResult {
-  return runInTransaction(db, () => recordAttempt(db, input))
+  return submitAttemptOnce(db, input).result
+}
+
+/**
+ * 作答提交。带 clientMutationId 时幂等：同一个键只落一次库，重复提交（离线补传重试）返回首次的结果。
+ * 单库与分库模式下错题、复习任务的写入都只针对仍存在于题库的题目
+ */
+export function submitAttemptOnce(
+  db: DatabaseSync,
+  input: AttemptInput
+): { result: AttemptResult; replayed: boolean } {
+  const mutationId = input.clientMutationId?.trim()
+  if (!mutationId)
+    return { result: runInTransaction(db, () => recordAttempt(db, input)), replayed: false }
+  return applyClientMutation(db, mutationId, 'attempt.submit', () => recordAttempt(db, input))
 }
 
 /** 复习模式提交查看解析后，按作答前基线幂等调整艾宾浩斯记忆评级与下次间隔 */
@@ -401,13 +416,21 @@ export function getActiveReviewQueueIds(db: DatabaseSync, questionIds: string[])
   return new Set(rows.map((row) => String(row.question_id)))
 }
 
+/** 收藏与笔记都挂在题目上。单库模式下题目外键会拦下不存在的题目；分库模式没有跨库外键，
+ *  这里显式校验，让两种模式得到同一个结果：不往用户库里写题库里没有的题目 */
+function assertQuestionIndexed(db: DatabaseSync, questionId: string): void {
+  if (!db.prepare('SELECT 1 FROM questions WHERE id = ?').get(questionId))
+    throw new Error('题目不存在或知识库已切换')
+}
+
 export function setFavorite(db: DatabaseSync, questionId: string, favorite: boolean): void {
-  if (favorite)
+  if (favorite) {
+    assertQuestionIndexed(db, questionId)
     db.prepare('INSERT OR IGNORE INTO favorites(question_id, created_at) VALUES (?, ?)').run(
       questionId,
       now()
     )
-  else db.prepare('DELETE FROM favorites WHERE question_id = ?').run(questionId)
+  } else db.prepare('DELETE FROM favorites WHERE question_id = ?').run(questionId)
 }
 
 export function isFavorite(db: DatabaseSync, questionId: string): boolean {
@@ -416,6 +439,7 @@ export function isFavorite(db: DatabaseSync, questionId: string): boolean {
 
 export function saveNote(db: DatabaseSync, questionId: string, content: string): void {
   if (Buffer.byteLength(content, 'utf8') > 200 * 1024) throw new Error('单题笔记不能超过 200 KB')
+  assertQuestionIndexed(db, questionId)
   db.prepare(
     `INSERT INTO user_notes(question_id, content, updated_at) VALUES (?, ?, ?)
     ON CONFLICT(question_id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`

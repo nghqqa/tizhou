@@ -401,6 +401,8 @@ export interface AttemptInput {
   sessionId?: string
   wrongCause?: string
   reviewFeedback?: 'forgot' | 'hard' | 'normal' | 'easy'
+  /** 幂等键（离线补传用）：同一个键的作答只落一次库，重复提交返回首次的结果 */
+  clientMutationId?: string
 }
 
 export interface AttemptResult {
@@ -680,6 +682,8 @@ export interface AiConfigView extends Omit<AiConfigInput, 'apiKey'> {
   verified: boolean
   lastCheckedAt?: string
   lastError?: string
+  /** Key 的来源（仅服务端返回）：platform 表示当前用的是平台配置的模型与 Key，个人配置不生效 */
+  keySource?: 'user' | 'platform'
 }
 
 /** 多模态消息图片载荷：仅 VLM 按页精校等显式开启的功能使用；纯文本调用不传即完全兼容 */
@@ -940,6 +944,8 @@ export interface ServerRuntimeInfo {
   startedAt: string
   /** 只读题库的发布信息：id 与构建时写入 catalog 的发布 ID 一致 */
   bank: { id: string; fingerprint: string; builtAt: string }
+  /** 当前身份的 AI 使用情况（用谁的 Key、每日限额与今日已用次数） */
+  ai?: import('./server-protocol').AiPolicyView
 }
 
 export interface BootstrapData {

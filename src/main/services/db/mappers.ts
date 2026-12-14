@@ -86,6 +86,39 @@ export function runInTransaction<T>(db: DatabaseSync, operation: () => T): T {
   }
 }
 
+const CLIENT_MUTATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
+
+/**
+ * 带幂等键的写入：同一个 clientMutationId 只会真正执行一次，重复提交（离线补传重试、网络抖动下的重发）
+ * 返回首次的结果而不重复落库。apply 只做同步的数据库写入，与幂等记录在同一个事务里提交
+ */
+export function applyClientMutation<T>(
+  db: DatabaseSync,
+  clientMutationId: string,
+  method: string,
+  apply: () => T
+): { result: T; replayed: boolean } {
+  if (!CLIENT_MUTATION_ID_PATTERN.test(clientMutationId))
+    throw new Error('clientMutationId 只能使用字母、数字、点、下划线、冒号与连字符，长度 1 到 128')
+  return runInTransaction(db, () => {
+    const existing = db
+      .prepare('SELECT result_json FROM sync_mutations WHERE client_mutation_id = ?')
+      .get(clientMutationId) as Row | undefined
+    if (existing) return { result: JSON.parse(String(existing.result_json)) as T, replayed: true }
+    const result = apply()
+    db.prepare(
+      'INSERT INTO sync_mutations(client_mutation_id, method, result_json, created_at) VALUES (?, ?, ?, ?)'
+    ).run(clientMutationId, method, JSON.stringify(result), new Date().toISOString())
+    return { result, replayed: false }
+  })
+}
+
+/** 幂等记录只需保留到离线补传可能重试的窗口之外，太久之前的清掉，免得随作答数无限增长 */
+export function pruneClientMutations(db: DatabaseSync, retentionDays = 30): void {
+  const cutoff = new Date(Date.now() - Math.max(1, Math.round(retentionDays)) * 86_400_000)
+  db.prepare('DELETE FROM sync_mutations WHERE created_at < ?').run(cutoff.toISOString())
+}
+
 /**
  * 题库内相对目录段（正斜杠、不含文件名），供地区回填从路径推断地区。
  * 绝对路径里的用户目录名、安装目录名与题干文件名都可能带省份字样，只有这一段是可信的结构信息；

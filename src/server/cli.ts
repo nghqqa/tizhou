@@ -12,10 +12,17 @@ export class CliUsageError extends Error {
   }
 }
 
+export interface ParseCliFlagsOptions {
+  /** 允许显式传空字符串的选项（形如 `--web ""` 或 `--web=`），用来表达「关闭」；其余选项传空值仍然报错 */
+  allowEmpty?: readonly string[]
+}
+
 export function parseCliFlags(
   argv: readonly string[],
-  spec: Readonly<Record<string, 'string' | 'boolean'>>
+  spec: Readonly<Record<string, 'string' | 'boolean'>>,
+  options: ParseCliFlagsOptions = {}
 ): CliFlags {
+  const allowEmpty = new Set(options.allowEmpty ?? [])
   const flags: CliFlags = {}
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index]!
@@ -31,7 +38,8 @@ export function parseCliFlags(
     }
     const value = equals === -1 ? argv[index + 1] : token.slice(equals + 1)
     if (equals === -1) index += 1
-    if (value === undefined || value === '') throw new CliUsageError(`--${name} 需要一个值`)
+    if (value === undefined || (value === '' && !allowEmpty.has(name)))
+      throw new CliUsageError(`--${name} 需要一个值`)
     flags[name] = value
   }
   return flags

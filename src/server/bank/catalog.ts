@@ -1,10 +1,8 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { dirname, isAbsolute, relative } from 'node:path'
+import { isAbsolute, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { runInTransaction } from '../../main/services/db/mappers'
-import { migrateDatabase, openDatabase } from '../../main/services/db/migrations'
-import { getAppMeta, setAppMeta } from '../../main/services/db/system-repo'
+import { migrateDatabase } from '../../main/services/db/migrations'
+import { getAppMeta } from '../../main/services/db/system-repo'
 
 /** 只读题库 catalog 仅保留的四张表：题库注册、题目、知识文档、内部元数据。
  *  其余（作答、错题、模型凭据等用户表）在发布时全部裁掉，保证题库产物不含任何学习者数据与密钥 */
@@ -142,125 +140,57 @@ function tableColumns(db: DatabaseSync, table: string): string[] {
   )
 }
 
-/** 用户库与题库共有的列：以（迁移后的）用户库为准。题库缺了用户库需要的列，说明产物与程序版本不匹配 */
-function sharedColumns(catalog: DatabaseSync, user: DatabaseSync, table: string): string[] {
-  const available = new Set(tableColumns(catalog, table))
-  const columns = tableColumns(user, table)
-  const missing = columns.find((column) => !available.has(column))
-  if (missing)
-    throw new Error(
-      `题库文件缺少 ${table}.${missing} 列，与当前程序版本不匹配，请重新执行 server:build-bank`
-    )
-  return columns
+function listTables(db: DatabaseSync): string[] {
+  return (
+    db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>
+  ).map((row) => row.name)
 }
 
 /**
- * 把题库的一张表按主键 upsert 进用户库并返回题库侧的主键集合。
- * 必须用 ON CONFLICT … DO UPDATE 而不是 INSERT OR REPLACE：REPLACE 在冲突时是「先删后插」，
- * 会触发外键级联，把这道题的错题、复习、收藏、笔记全部带走。
+ * 题库里每张表应当具备的列：以当前程序的建表与迁移结果为准（含早期版本用 ALTER 追加的列）。
+ * 题库由同一版本的 server:build-bank 产出，列集合理应完全一致
  */
-function upsertCatalogTable(
-  catalog: DatabaseSync,
-  user: DatabaseSync,
-  table: 'vault_registry' | 'questions' | 'documents'
-): Set<string> {
-  const columns = sharedColumns(catalog, user, table)
-  const select = catalog.prepare(`SELECT ${columns.join(', ')} FROM "${table}"`)
-  const upsert = user.prepare(
-    `INSERT INTO main."${table}" (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})
-     ON CONFLICT("id") DO UPDATE SET ${columns
-       .filter((column) => column !== 'id')
-       .map((column) => `"${column}" = excluded."${column}"`)
-       .join(', ')}`
-  )
-  const ids = new Set<string>()
-  for (const row of select.iterate()) {
-    upsert.run(...columns.map((column) => row[column] ?? null))
-    ids.add(String(row.id))
-  }
-  return ids
-}
-
-/** 删除用户库里题库中已经不存在的主键行。外键保持开启，被删题目的错题、复习、收藏、笔记随之级联清理 */
-function deleteRowsMissingFromCatalog(
-  user: DatabaseSync,
-  table: 'vault_registry' | 'questions' | 'documents',
-  catalogIds: ReadonlySet<string>
-): void {
-  const stale: string[] = []
-  for (const row of user.prepare(`SELECT id FROM main."${table}"`).iterate() as Iterable<{
-    id: string
-  }>) {
-    if (!catalogIds.has(String(row.id))) stale.push(String(row.id))
-  }
-  if (stale.length === 0) return
-  const remove = user.prepare(`DELETE FROM main."${table}" WHERE id = ?`)
-  for (const id of stale) remove.run(id)
-}
-
-export interface CatalogSyncResult {
-  fingerprint: string
-  /** 本次启动是否真的改写了题库表（首次启动或题库内容变化后为 true） */
-  synced: boolean
-  questionCount: number
-  documentCount: number
-}
-
-/**
- * 让用户库里的题库表与只读 catalog 保持一致（本阶段服务端只有一个用户库，题库表随库带入）。
- * 用户库里记录的指纹与 catalog 一致时什么都不做；否则在一个事务内按主键 upsert，
- * 并只删除题库里已经不存在的题目与文档，与桌面端重新索引后的结果完全一致：
- * 被移除题目的错题、复习、收藏、笔记随外键级联清理，其余题目的用户数据原样保留，
- * 作答记录（attempts，无外键）全部保留。随后由 DatabaseService 正常打开这个用户库。
- */
-export function syncCatalogIntoUserDatabase(params: {
-  userDatabasePath: string
-  catalogPath: string
-}): CatalogSyncResult {
-  const summary = readCatalogSummary(params.catalogPath)
-  mkdirSync(dirname(params.userDatabasePath), { recursive: true })
-  const catalog = new DatabaseSync(params.catalogPath, { readOnly: true })
-  // openDatabase 开启 WAL 与外键；迁移负责建齐全部用户表（首次启动时用户库还不存在）
-  const user = openDatabase(params.userDatabasePath)
+function expectedCatalogColumns(): Map<string, string[]> {
+  const reference = new DatabaseSync(':memory:')
   try {
-    migrateDatabase(user)
-    const count = (table: 'questions' | 'documents'): number =>
-      Number(
-        (user.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count
-      )
-    if (getAppMeta(user, BANK_META.fingerprint) === summary.fingerprint) {
-      return {
-        fingerprint: summary.fingerprint,
-        synced: false,
-        questionCount: count('questions'),
-        documentCount: count('documents')
-      }
-    }
-    runInTransaction(user, () => {
-      // 先父表后子表：questions.vault_id 外键指向 vault_registry
-      const vaultIds = upsertCatalogTable(catalog, user, 'vault_registry')
-      const questionIds = upsertCatalogTable(catalog, user, 'questions')
-      deleteRowsMissingFromCatalog(user, 'questions', questionIds)
-      const documentIds = upsertCatalogTable(catalog, user, 'documents')
-      deleteRowsMissingFromCatalog(user, 'documents', documentIds)
-      deleteRowsMissingFromCatalog(user, 'vault_registry', vaultIds)
-      const metaRows = catalog
-        .prepare(
-          "SELECT key, value FROM app_meta WHERE key LIKE 'server_bank_%' OR key LIKE 'question_parse_version:%'"
-        )
-        .all() as Array<{ key: string; value: string }>
-      for (const row of metaRows) setAppMeta(user, row.key, row.value)
-    })
-    const violations = user.prepare('PRAGMA foreign_key_check').all()
-    if (violations.length > 0) throw new Error('题库同步后外键校验未通过，用户库可能已损坏')
-    return {
-      fingerprint: summary.fingerprint,
-      synced: true,
-      questionCount: count('questions'),
-      documentCount: count('documents')
-    }
+    migrateDatabase(reference)
+    const columns = new Map<string, string[]>()
+    for (const table of CATALOG_TABLES) columns.set(table, tableColumns(reference, table))
+    return columns
   } finally {
-    catalog.close()
-    user.close()
+    reference.close()
+  }
+}
+
+/**
+ * 打开只读题库（全体用户共用的一条连接）并校验它与当前程序匹配：
+ * 1. 发布信息齐全（readCatalogSummary）；2. 只含四张题库表，不夹带任何用户表；
+ * 3. 题库表的列不少于当前程序需要的列。任何一条不满足都拒绝启动，而不是让用户库挂载后才在读题时出错
+ */
+export function openCatalog(catalogPath: string): { db: DatabaseSync; summary: CatalogSummary } {
+  const summary = readCatalogSummary(catalogPath)
+  const db = new DatabaseSync(catalogPath, { readOnly: true })
+  try {
+    db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
+    const tables = listTables(db)
+    const foreign = tables.filter((table) => !(CATALOG_TABLES as readonly string[]).includes(table))
+    if (foreign.length > 0)
+      throw new Error(
+        `题库文件包含非题库表（${foreign.join('、')}）：${catalogPath}，请重新执行 server:build-bank`
+      )
+    for (const [table, expected] of expectedCatalogColumns()) {
+      const available = new Set(tableColumns(db, table))
+      const missing = expected.find((column) => !available.has(column))
+      if (missing)
+        throw new Error(
+          `题库文件缺少 ${table}.${missing} 列，与当前程序版本不匹配，请重新执行 server:build-bank`
+        )
+    }
+    return { db, summary }
+  } catch (error) {
+    db.close()
+    throw error
   }
 }

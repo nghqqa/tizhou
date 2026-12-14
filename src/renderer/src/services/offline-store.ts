@@ -1,0 +1,538 @@
+import type { AttemptInput, WorkbenchRequest } from '@shared/contracts'
+import type { AuthIdentity, OfflinePack } from '@shared/server-protocol'
+import type { SessionChangeEvent, WorkbenchTransport } from '../transport/types'
+import { setAssetUrlOverride, TransportError } from '../transport/http-transport'
+
+/** 离线数据分四仓：题包、待同步的作答、题包里的图片、内部计数 */
+export type OfflineStoreName = 'packs' | 'queue' | 'assets' | 'meta'
+
+/** 离线存储的最小键值接口：生产环境是 IndexedDB，单测用内存实现 */
+export interface OfflineKeyValueStorage {
+  get<T = unknown>(store: OfflineStoreName, key: string): Promise<T | undefined>
+  set(store: OfflineStoreName, key: string, value: unknown): Promise<void>
+  delete(store: OfflineStoreName, key: string): Promise<void>
+  entries<T = unknown>(store: OfflineStoreName): Promise<Array<[string, T]>>
+}
+
+/** 已缓存的题包 */
+export interface SavedPack {
+  pack: OfflinePack
+  savedAt: string
+}
+
+/** 断网期间积压、等待回传的一条作答 */
+export interface PendingMutation {
+  clientMutationId: string
+  request: Extract<WorkbenchRequest, { method: 'attempt.submit' }>
+  queuedAt: string
+  /** 入队序号：同一毫秒内入队的记录也要分出先后，而 IndexedDB 只按主键字典序返回 */
+  sequence: number
+  /** 创建这条记录时的身份：回传时只认它，或认它后来并入的账号 */
+  ownerUserId: string
+}
+
+export interface FlushResult {
+  /** 已回传并被服务端接受的条数 */
+  sent: number
+  /** 服务端明确拒绝（如题目已下架）而放弃的条数 */
+  dropped: number
+  /** 仍留在队列里的条数（网络没通，或属于别的身份） */
+  remaining: number
+}
+
+export interface OfflineSnapshot {
+  online: boolean
+  syncing: boolean
+  pendingCount: number
+  /** 最近一次成功回传的时间 */
+  lastSyncedAt?: string
+  /** 最近一次回传因为网络问题没完成 */
+  lastSyncFailed: boolean
+}
+
+/** 积压记录最多保留 30 天：太久之前的作答再补传也没有复习价值 */
+const MUTATION_RETENTION_MS = 30 * 86_400_000
+/** 网络没通时的自动重试间隔：5 秒起步，逐次翻倍，最长 1 分钟 */
+const RETRY_BASE_DELAY_MS = 5000
+const RETRY_MAX_DELAY_MS = 60_000
+/** 本地图片缓存上限：超出后不再预取新图片，已缓存的照常可用 */
+const MAX_ASSET_CACHE_BYTES = 80 * 1024 * 1024
+
+// ---- IndexedDB 实现 ----
+
+const DATABASE_NAME = 'tizhou-offline'
+const DATABASE_VERSION = 1
+const STORE_NAMES: readonly OfflineStoreName[] = ['packs', 'queue', 'assets', 'meta']
+/** 入队序号计数器在 meta 仓里的键 */
+const SEQUENCE_KEY = 'mutation-sequence'
+/** 按入队先后排序；旧版本存的记录没有序号，退回按时间排 */
+function byQueueOrder(left: PendingMutation, right: PendingMutation): number {
+  return (left.sequence ?? 0) - (right.sequence ?? 0) || left.queuedAt.localeCompare(right.queuedAt)
+}
+
+/** 打开（或升级）离线数据库。浏览器不支持 IndexedDB 或存储被禁用时拒绝，调用方据此提示「离线题包不可用」 */
+export function openIndexedDbStorage(
+  indexedDB: IDBFactory = globalThis.indexedDB
+): OfflineKeyValueStorage {
+  let opening: Promise<IDBDatabase> | null = null
+  const open = (): Promise<IDBDatabase> => {
+    if (!opening) {
+      opening = new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION)
+        request.onupgradeneeded = () => {
+          for (const name of STORE_NAMES) {
+            if (!request.result.objectStoreNames.contains(name))
+              request.result.createObjectStore(name)
+          }
+        }
+        request.onsuccess = () => {
+          const database = request.result
+          // 别的标签页要升级版本时主动让路，避免互相阻塞
+          database.onversionchange = () => database.close()
+          resolve(database)
+        }
+        request.onerror = () => reject(request.error ?? new Error('无法打开离线存储'))
+        request.onblocked = () => reject(new Error('离线存储正被其他标签页占用'))
+      }).catch((error: unknown) => {
+        // 失败后不缓存：下次访问时重新尝试打开
+        opening = null
+        throw error
+      })
+    }
+    return opening
+  }
+  const run = async <T>(
+    store: OfflineStoreName,
+    mode: IDBTransactionMode,
+    operation: (objectStore: IDBObjectStore) => IDBRequest | void
+  ): Promise<T> => {
+    const database = await open()
+    return new Promise<T>((resolve, reject) => {
+      const transaction = database.transaction(store, mode)
+      const request = operation(transaction.objectStore(store))
+      transaction.oncomplete = () => resolve((request as IDBRequest<T> | undefined)?.result as T)
+      transaction.onabort = () => reject(transaction.error ?? new Error('离线存储写入被中止'))
+      transaction.onerror = () => reject(transaction.error ?? new Error('离线存储操作失败'))
+    })
+  }
+  const storage: OfflineKeyValueStorage = {
+    get: <T>(store: OfflineStoreName, key: string) =>
+      run<T>(store, 'readonly', (objectStore) => objectStore.get(key)),
+    set: (store: OfflineStoreName, key: string, value: unknown) =>
+      run<void>(store, 'readwrite', (objectStore) => {
+        objectStore.put(value, key)
+      }),
+    delete: (store: OfflineStoreName, key: string) =>
+      run<void>(store, 'readwrite', (objectStore) => {
+        objectStore.delete(key)
+      }),
+    entries: async <T>(store: OfflineStoreName): Promise<Array<[string, T]>> => {
+      const database = await open()
+      return new Promise<Array<[string, T]>>((resolve, reject) => {
+        const transaction = database.transaction(store, 'readonly')
+        const objectStore = transaction.objectStore(store)
+        const keys = objectStore.getAllKeys()
+        const values = objectStore.getAll()
+        transaction.oncomplete = () => {
+          const keyList = (keys.result as IDBValidKey[]).map(String)
+          const valueList = values.result as T[]
+          resolve(keyList.map((key, index) => [key, valueList[index]!] as [string, T]))
+        }
+        transaction.onerror = () => reject(transaction.error ?? new Error('离线存储读取失败'))
+        transaction.onabort = () => reject(transaction.error ?? new Error('离线存储读取被中止'))
+      })
+    }
+  }
+  return storage
+}
+
+/** 单测与不支持 IndexedDB 的环境使用的内存实现 */
+export function createMemoryStorage(): OfflineKeyValueStorage {
+  const data = new Map<OfflineStoreName, Map<string, unknown>>()
+  const bucket = (store: OfflineStoreName): Map<string, unknown> => {
+    let current = data.get(store)
+    if (!current) {
+      current = new Map()
+      data.set(store, current)
+    }
+    return current
+  }
+  const storage: OfflineKeyValueStorage = {
+    get: async <T>(store: OfflineStoreName, key: string) => bucket(store).get(key) as T | undefined,
+    set: async (store: OfflineStoreName, key: string, value: unknown) => {
+      bucket(store).set(key, structuredClone(value))
+    },
+    delete: async (store: OfflineStoreName, key: string) => {
+      bucket(store).delete(key)
+    },
+    entries: async <T>(store: OfflineStoreName) =>
+      [...bucket(store).entries()] as Array<[string, T]>
+  }
+  return storage
+}
+
+// ---- 离线存储服务 ----
+
+export interface OfflineStoreOptions {
+  storage: OfflineKeyValueStorage
+  /** 回传一条积压的作答；拒绝时抛出的错误决定这条记录是重试还是放弃 */
+  send: (request: PendingMutation['request']) => Promise<unknown>
+  /** 题包图片的绝对地址：把题包里的相对地址拼成可请求的地址 */
+  resolveAsset?: (relativeUrl: string) => string
+  fetchImpl?: typeof fetch
+  isOnline?: () => boolean
+  now?: () => Date
+}
+
+/** 网络没通（或响应不完整）才值得重试；服务端明确拒绝的记录重试多少次都一样 */
+function shouldRetry(error: unknown): boolean {
+  if (!(error instanceof TransportError)) return false
+  return error.kind === 'network' || error.kind === 'protocol' || error.kind === 'unauthorized'
+}
+
+/** 请求地址的「路径 + 查询串」：题包清单里记的是相对地址，与接口地址的前缀无关 */
+function assetKey(url: string): string {
+  const separator = url.indexOf('/api/')
+  return separator >= 0 ? url.slice(separator) : url
+}
+
+export class OfflineStore {
+  private readonly listeners = new Set<(snapshot: OfflineSnapshot) => void>()
+  /** 已缓存图片的对象地址，键是「路径 + 查询串」 */
+  private readonly objectUrls = new Map<string, string>()
+  private readonly storage: OfflineKeyValueStorage
+  private readonly send: (request: PendingMutation['request']) => Promise<unknown>
+  private readonly fetchAsset: typeof fetch
+  private readonly clock: () => Date
+  private readonly isOnline: () => boolean
+  private readonly resolveAsset: ((relativeUrl: string) => string) | undefined
+  private identity: AuthIdentity | null = null
+  private syncing: Promise<FlushResult> | null = null
+  /** 回传进行期间新入队的记录数：大于零时这一轮回传结束前要再跑一轮 */
+  private enqueuedDuringFlush = 0
+  /** 网络问题导致这一轮没回传完：需要安排自动重试 */
+  private retryNeeded = false
+  private retryTimer: ReturnType<typeof setTimeout> | undefined
+  private retryAttempt = 0
+  private pendingCount = 0
+  private lastSyncedAt: string | undefined
+  private lastSyncFailed = false
+  private cachedAssetBytes = 0
+
+  constructor(options: OfflineStoreOptions) {
+    this.storage = options.storage
+    this.send = options.send
+    this.fetchAsset = options.fetchImpl ?? ((input, init) => fetch(input, init))
+    this.clock = options.now ?? (() => new Date())
+    this.isOnline = options.isOnline ?? (() => true)
+    this.resolveAsset = options.resolveAsset
+  }
+
+  /** 是否在线：每次都实时查询，不缓存。浏览器的 online / offline 事件只用来触发回传与刷新界面，
+   *  真正决定「发不发」的是当下的网络状态，漏掉事件也不会误判 */
+  private get online(): boolean {
+    return this.isOnline()
+  }
+
+  get snapshot(): OfflineSnapshot {
+    return {
+      online: this.online,
+      syncing: this.syncing !== null,
+      pendingCount: this.pendingCount,
+      lastSyncedAt: this.lastSyncedAt,
+      lastSyncFailed: this.lastSyncFailed
+    }
+  }
+
+  subscribe(listener: (snapshot: OfflineSnapshot) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  /** 接上传输层与浏览器网络状态：之后联网、换身份时自动回传。返回停止函数 */
+  start(transport: WorkbenchTransport, target: EventTarget = window): () => void {
+    // 断网时题干与选项里的图片改用本地缓存；联网时不介入，仍走可被浏览器缓存的 HTTP 地址
+    setAssetUrlOverride((remoteUrl) => this.cachedAssetUrl(remoteUrl))
+    const account = transport.account
+    const offSession = account?.onSessionChanged((event) => {
+      this.handleSession(event)
+    })
+    const handleOnline = (): void => {
+      // 网络状态是实时查询的，事件只负责触发回传与刷新界面
+      this.emit()
+      void this.flush()
+    }
+    const handleOffline = (): void => this.emit()
+    target.addEventListener('online', handleOnline)
+    target.addEventListener('offline', handleOffline)
+    void this.restoreAssets()
+    void this.refreshPendingCount().then(() => this.flush())
+    // 尽力申请「持久存储」：浏览器清理空间时优先不动离线题包
+    void this.requestPersistence()
+    return () => {
+      offSession?.()
+      target.removeEventListener('online', handleOnline)
+      target.removeEventListener('offline', handleOffline)
+      this.clearRetry()
+      setAssetUrlOverride(undefined)
+    }
+  }
+
+  /** 当前身份。回传只针对「记录创建时的身份」或它并入的账号，所以必须先知道现在是谁 */
+  setIdentity(identity: AuthIdentity | null): void {
+    this.identity = identity
+    void this.flush()
+  }
+
+  // ---- 题包 ----
+
+  async savePack(pack: OfflinePack): Promise<void> {
+    await this.storage.set('packs', pack.packId, {
+      pack,
+      savedAt: this.clock().toISOString()
+    } satisfies SavedPack)
+    await this.cachePackAssets(pack)
+  }
+
+  async listPacks(): Promise<SavedPack[]> {
+    const entries = await this.storage.entries<SavedPack>('packs')
+    return entries
+      .map(([, saved]) => saved)
+      .sort((left, right) => right.savedAt.localeCompare(left.savedAt))
+  }
+
+  async getPack(packId: string): Promise<OfflinePack | undefined> {
+    return (await this.storage.get<SavedPack>('packs', packId))?.pack
+  }
+
+  async deletePack(packId: string): Promise<void> {
+    await this.storage.delete('packs', packId)
+  }
+
+  /** 预取题包引用的图片。网络失败不算错误：只是断网后这几张图显示不出来 */
+  async cachePackAssets(pack: OfflinePack): Promise<number> {
+    let cached = 0
+    for (const asset of pack.assets) {
+      if (this.cachedAssetBytes >= MAX_ASSET_CACHE_BYTES) break
+      const key = assetKey(asset.url)
+      if (this.objectUrls.has(key) || (await this.storage.get('assets', key)) !== undefined)
+        continue
+      try {
+        const response = await this.fetchAsset(this.resolveAsset?.(asset.url) ?? asset.url)
+        if (!response.ok) continue
+        const blob = await response.blob()
+        await this.storage.set('assets', key, blob)
+        this.rememberAsset(key, blob)
+        cached += 1
+      } catch {
+        // 取不到就跳过
+      }
+    }
+    return cached
+  }
+
+  /** 断网时返回本地缓存的图片地址；联网时或没有缓存时返回 undefined（继续用服务端地址） */
+  cachedAssetUrl(remoteUrl: string): string | undefined {
+    if (this.online) return undefined
+    return this.objectUrls.get(assetKey(remoteUrl))
+  }
+
+  // ---- 待同步的作答 ----
+
+  /** 记下一条断网期间的作答。clientMutationId 由调用方生成，服务端据此保证只记一次 */
+  async enqueueAttempt(input: AttemptInput & { clientMutationId: string }): Promise<void> {
+    if (!this.identity) throw new Error('还没有确定当前身份，暂时无法记录离线作答')
+    // 同一个幂等键只认第一条：重复入队（用户连点、页面重试）不覆盖也不重复计数
+    if ((await this.storage.get('queue', input.clientMutationId)) !== undefined) return
+    const sequence = Number((await this.storage.get<number>('meta', SEQUENCE_KEY)) ?? 0) + 1
+    const mutation: PendingMutation = {
+      clientMutationId: input.clientMutationId,
+      request: { method: 'attempt.submit', params: input },
+      queuedAt: this.clock().toISOString(),
+      sequence,
+      ownerUserId: this.identity.userId
+    }
+    await this.storage.set('meta', SEQUENCE_KEY, sequence)
+    await this.storage.set('queue', mutation.clientMutationId, mutation)
+    this.pendingCount += 1
+    this.emit()
+    // 在线时（在离线题包里作答，但网络其实是通的）不等联网事件，入队后立即回传
+    if (this.online) {
+      // 已经有一次回传在进行：记一笔，让它在结束前再跑一轮把这条也带上
+      if (this.syncing) this.enqueuedDuringFlush += 1
+      void this.flush()
+    }
+  }
+
+  async pending(): Promise<PendingMutation[]> {
+    const entries = await this.storage.entries<PendingMutation>('queue')
+    return entries.map(([, mutation]) => mutation).sort(byQueueOrder)
+  }
+
+  /** 把积压的作答按先后顺序回传。同一个 clientMutationId 在服务端只记一次，重复回传不会产生重复记录。
+   *  并发调用共用同一次回传 */
+  flush(): Promise<FlushResult> {
+    if (!this.syncing) {
+      // 有人主动触发回传（联网事件、换身份、新入队）：排着的自动重试不再需要
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer)
+        this.retryTimer = undefined
+      }
+      this.syncing = this.drain().finally(() => {
+        this.syncing = null
+        // 因为网络没回传完：安排一次自动重试（新的回传请求会把它提前）；回传完了就把重试状态清掉
+        if (this.retryNeeded) this.scheduleRetry()
+        else this.clearRetry()
+        this.emit()
+      })
+      this.emit()
+    }
+    return this.syncing
+  }
+
+  /**
+   * 网络没通时的自动重试，间隔从 5 秒起逐步加长到 1 分钟。
+   * 不能只指望浏览器的「恢复联网」事件：路由器连着但没有外网时 navigator.onLine 始终为 true，
+   * 那个事件永远不会来；队列里还有东西就自己按退避重试，清空即停
+   */
+  private scheduleRetry(): void {
+    if (this.retryTimer || !this.retryNeeded) return
+    const delay = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** this.retryAttempt)
+    this.retryAttempt = Math.min(this.retryAttempt + 1, 5)
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined
+      if (this.retryNeeded) void this.flush()
+    }, delay)
+    // 测试与非浏览器环境里不让这个定时器拖住进程退出
+    ;(this.retryTimer as unknown as { unref?: () => void }).unref?.()
+  }
+
+  private clearRetry(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+    this.retryAttempt = 0
+    this.retryNeeded = false
+  }
+
+  /** 一直回传到队列清空、遇到网络问题，或剩下的都不属于当前身份为止；中途新入队的记录也一并回传 */
+  private async drain(): Promise<FlushResult> {
+    const total: FlushResult = { sent: 0, dropped: 0, remaining: 0 }
+    for (;;) {
+      this.enqueuedDuringFlush = 0
+      const run = await this.runFlush()
+      total.sent += run.sent
+      total.dropped += run.dropped
+      total.remaining = run.remaining
+      // 这一轮没有进展（断网、网络问题、身份未知），或回传期间没有新记录入队：到此为止
+      if (run.sent + run.dropped === 0 || this.enqueuedDuringFlush === 0) return total
+    }
+  }
+
+  private async runFlush(): Promise<FlushResult> {
+    const result: FlushResult = { sent: 0, dropped: 0, remaining: 0 }
+    // 这一轮是否因为网络问题中途停下（哪怕前面已经成功了几条）
+    let interrupted = false
+    const entries = (await this.storage.entries<PendingMutation>('queue'))
+      .map(([, mutation]) => mutation)
+      .sort(byQueueOrder)
+    this.pendingCount = entries.length
+    this.retryNeeded = false
+    // 没网或还不知道现在是谁：一条都不发，留着下次。这不算「回传失败」
+    if (!this.online || !this.identity) {
+      result.remaining = entries.length
+      this.lastSyncFailed = false
+      // 断网时留着自己重试；身份未知时等调用方 setIdentity，不在这里重试
+      this.retryNeeded = !this.online && entries.length > 0
+      return result
+    }
+    const cutoff = this.clock().getTime() - MUTATION_RETENTION_MS
+    for (const [index, mutation] of entries.entries()) {
+      // 属于别的身份的记录不动：换了账号后不能把别人的作答记到当前账号上
+      if (mutation.ownerUserId !== this.identity.userId) {
+        result.remaining += 1
+        continue
+      }
+      const expired = Date.parse(mutation.queuedAt) < cutoff
+      try {
+        if (!expired) await this.send(mutation.request)
+        await this.storage.delete('queue', mutation.clientMutationId)
+        if (expired) result.dropped += 1
+        else result.sent += 1
+      } catch (error) {
+        if (shouldRetry(error)) {
+          // 网络没通：从这条起的都留着，按原顺序下次继续；之后按退避自动重试
+          result.remaining += entries.length - index
+          interrupted = true
+          this.retryNeeded = true
+          break
+        }
+        // 服务端明确拒绝（题目已下架、参数不合法）：重试无益，放弃这条
+        await this.storage.delete('queue', mutation.clientMutationId)
+        result.dropped += 1
+      }
+    }
+    this.pendingCount = result.remaining
+    this.lastSyncFailed = interrupted
+    if (result.sent > 0) {
+      this.lastSyncedAt = this.clock().toISOString()
+      // 网络已经恢复：下一次再遇到问题时重试间隔从头算
+      this.retryAttempt = 0
+    }
+    return result
+  }
+
+  // ---- 内部 ----
+
+  private async handleSession(event: SessionChangeEvent): Promise<void> {
+    // 访客登录或认领后，它的学习数据（含还没回传的离线作答）归入登录的账号
+    if (event.reason === 'sign-in' && this.identity?.kind === 'guest' && event.identity) {
+      const previousOwner = this.identity.userId
+      for (const [key, mutation] of await this.storage.entries<PendingMutation>('queue')) {
+        if (mutation.ownerUserId === previousOwner)
+          await this.storage.set('queue', key, { ...mutation, ownerUserId: event.identity.userId })
+      }
+    }
+    this.identity = event.identity
+    await this.flush()
+  }
+
+  private async refreshPendingCount(): Promise<void> {
+    this.pendingCount = (await this.storage.entries('queue')).length
+    this.emit()
+  }
+
+  /** 把以前缓存的图片读回内存对象地址（只在断网时使用） */
+  private async restoreAssets(): Promise<void> {
+    try {
+      for (const [key, blob] of await this.storage.entries<Blob>('assets')) {
+        if (!(blob instanceof Blob)) continue
+        this.rememberAsset(key, blob)
+      }
+    } catch {
+      // 读不回来只是断网时少了图，不影响在线使用
+    }
+  }
+
+  private rememberAsset(key: string, blob: Blob): void {
+    if (this.objectUrls.has(key)) return
+    this.cachedAssetBytes += blob.size
+    this.objectUrls.set(key, URL.createObjectURL(blob))
+  }
+
+  private async requestPersistence(): Promise<void> {
+    try {
+      const storage = (navigator as Navigator & { storage?: { persist?: () => Promise<boolean> } })
+        .storage
+      await storage?.persist?.()
+    } catch {
+      // 不支持或被拒绝：离线题包仍可用，只是可能被浏览器清理
+    }
+  }
+
+  private emit(): void {
+    const snapshot = this.snapshot
+    for (const listener of [...this.listeners]) listener(snapshot)
+  }
+}

@@ -24,6 +24,7 @@ import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'reac
 import type { AppUpdateStatus } from '@shared/contracts'
 import { darkTheme, lightTheme } from './theme'
 import { useAppStore } from './store'
+import { useAuthStore } from './services/auth-store'
 import { invoke } from './api'
 import { filterNavGroups } from './nav-items'
 import { hasOpenModal, isEditableTarget, isMacPlatform } from './services/shortcuts'
@@ -91,7 +92,9 @@ const EnvironmentPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import('./pages/settings/SettingsPage').then((module) => ({ default: module.SettingsPage }))
 )
-
+const AccountPage = lazy(() =>
+  import('./pages/account/AccountPage').then((module) => ({ default: module.AccountPage }))
+)
 function AppShell(): React.JSX.Element {
   const {
     data,
@@ -107,7 +110,8 @@ function AppShell(): React.JSX.Element {
     updateSettings,
     toggleZenMode,
     setZenMode,
-    setFullscreen
+    setFullscreen,
+    showToast
   } = useAppStore()
   const location = useLocation()
   const navigate = useNavigate()
@@ -329,6 +333,15 @@ function AppShell(): React.JSX.Element {
   useEffect(() => {
     void initialize()
   }, [initialize])
+  // 账号与云同步（仅支持该能力的端）：进入时自动建立访客会话；登录失效等会话变化用全局提示告知
+  useEffect(() => {
+    void useAuthStore.getState().initialize()
+    return useAuthStore.subscribe((state, previous) => {
+      if (!state.notice || state.notice === previous.notice) return
+      showToast(state.notice)
+      useAuthStore.getState().dismissNotice()
+    })
+  }, [showToast])
   // 外部编辑器改题/导入脚本落盘后主进程会自动增量重索引；用户切回窗口时对齐侧栏计数
   useEffect(() => {
     const onFocus = (): void => void refreshVault()
@@ -625,6 +638,10 @@ function AppShell(): React.JSX.Element {
               />
               <Route path="/model-settings" element={<ModelSettingsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
+              <Route
+                path="/account"
+                element={capabilities.accountSync ? <AccountPage /> : <Navigate to="/" replace />}
+              />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </RouteErrorBoundary>
