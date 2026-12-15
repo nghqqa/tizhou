@@ -32,6 +32,7 @@ import { invoke } from './api'
 import { filterNavGroups } from './nav-items'
 import { hasOpenModal, isEditableTarget, isMacPlatform } from './services/shortcuts'
 import { hasPreviousScreen, noteLocationVisited } from './services/navigation'
+import { useOnlineStatus } from './services/online-status'
 import { resolveActiveTab } from './services/shell-mode'
 import { applyThemeColor } from './services/theme-color'
 import { getUpdateReminderState, normalizeVersionTag } from './services/update-reminder'
@@ -51,6 +52,7 @@ import { RouteErrorBoundary } from './components/RouteErrorBoundary'
 import { ShortcutHelpDialog } from './components/ShortcutHelpDialog'
 import { SpeedCalcWarmupDialog } from './components/SpeedCalcWarmupDialog'
 import { TabBar } from './components/TabBar'
+import { formatSignedInSyncStatus, useOfflineSnapshot } from './hooks/useOfflineSnapshot'
 import { useResolvedTheme } from './hooks/useResolvedTheme'
 import { useShellMode, useSyncShellMode } from './hooks/useShellMode'
 import { OfflineBootScreen } from './pages/me/OfflineBootScreen'
@@ -166,6 +168,9 @@ function AppShell(): React.JSX.Element {
   const authAvailable = useAuthStore((state) => state.available)
   const authIdentity = useAuthStore((state) => state.identity)
   const isSignedIn = authIdentity?.kind === 'user'
+  const online = useOnlineStatus()
+  const offlineSnapshot = useOfflineSnapshot()
+  const signedInSyncStatus = formatSignedInSyncStatus(online, offlineSnapshot?.pendingCount ?? 0)
 
   useEffect(() => {
     if (!capabilities.nativeFullscreen) return () => {}
@@ -492,7 +497,7 @@ function AppShell(): React.JSX.Element {
             }
             title={
               isSignedIn
-                ? `${authIdentity?.email ?? '已登录'} · 云端同步中`
+                ? `${authIdentity?.email ?? '已登录'} · ${signedInSyncStatus.replace(/^已登录 · /, '')}`
                 : '当前为访客模式，点击登录或注册同步学习记录'
             }
           >
@@ -501,7 +506,7 @@ function AppShell(): React.JSX.Element {
             </span>
             <span className="sidebar-account-meta">
               <strong>{isSignedIn ? (authIdentity?.email ?? '已登录') : '登录 / 注册'}</strong>
-              <small>{isSignedIn ? '已登录 · 云端同步中' : '访客模式 · 绑定防丢失'}</small>
+              <small>{isSignedIn ? signedInSyncStatus : '访客模式 · 绑定防丢失'}</small>
             </span>
             <CaretRightIcon size={13} className="sidebar-account-caret" aria-hidden />
           </NavLink>

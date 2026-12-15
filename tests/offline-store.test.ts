@@ -11,6 +11,7 @@ import {
   type OfflineKeyValueStorage,
   type PendingMutation
 } from '../src/renderer/src/services/offline-store'
+import { formatSignedInSyncStatus } from '../src/renderer/src/hooks/useOfflineSnapshot'
 
 const GUEST = {
   userId: 'guest-1',
@@ -539,5 +540,12 @@ describe('OfflineStore：断网图片缓存', () => {
     ).toBe(0)
     expect(fetchImpl).toHaveBeenCalledTimes(1)
     expect(await storage.entries('assets')).toHaveLength(1)
+  })
+
+  it('侧边栏账号同步状态按在线与待同步计数区分展示，不再静态写「同步中」', () => {
+    expect(formatSignedInSyncStatus(true, 0)).toBe('已登录 · 云端已同步')
+    expect(formatSignedInSyncStatus(true, 3)).toBe('已登录 · 待同步 3 条')
+    expect(formatSignedInSyncStatus(false, 0)).toBe('已登录 · 当前离线')
+    expect(formatSignedInSyncStatus(false, 2)).toBe('已登录 · 离线待同步 2 条')
   })
 })

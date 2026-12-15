@@ -1,6 +1,5 @@
 // 「我的」页：底部 Tab 形态下桌面侧栏的聚合入口。页顶是身份卡与离线题包，
 // 下面按导航原有的分组收纳其余页面；深浅色切换放在最后
-import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   CaretRightIcon,
@@ -12,37 +11,15 @@ import {
   UserCircleIcon
 } from '@phosphor-icons/react'
 import { PageHeader, Section } from '../../components/ui'
+import { useOfflineSnapshot } from '../../hooks/useOfflineSnapshot'
 import { useResolvedTheme } from '../../hooks/useResolvedTheme'
 import { getAppVersion } from '../../platform/capacitor-bridge'
 import { useAuthStore } from '../../services/auth-store'
 import type { OfflineSnapshot } from '../../services/offline-store'
-import { getOfflineStore, startOfflineStore } from '../../services/offline-store-client'
 import { useOnlineStatus } from '../../services/online-status'
 import { buildMeGroups } from '../../services/shell-mode'
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
-
-/** 离线存储的状态：题包与待同步条数。只在支持离线题包的端上订阅 */
-function useOfflineSnapshot(): OfflineSnapshot | null {
-  const accountAvailable = useAuthStore((state) => state.available)
-  const supported = accountAvailable && getCapabilities().offlinePacks
-  const [snapshot, setSnapshot] = useState<OfflineSnapshot | null>(null)
-  useEffect(() => {
-    if (!supported) return
-    let cancelled = false
-    let unsubscribe: (() => void) | undefined
-    void startOfflineStore().then((store) => {
-      if (cancelled || !store) return
-      setSnapshot(store.snapshot)
-      unsubscribe = store.subscribe(setSnapshot)
-    })
-    return () => {
-      cancelled = true
-      unsubscribe?.()
-    }
-  }, [supported])
-  return snapshot
-}
 
 function describeOffline(snapshot: OfflineSnapshot | null, online: boolean): string {
   if (!snapshot) return '正在读取本机缓存…'
