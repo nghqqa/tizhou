@@ -13,16 +13,29 @@ import { openImageLightbox } from './ImageLightbox'
 
 // 插件与组件映射必须是稳定引用：内联字面量会让 react-markdown 在每次父组件
 // 重渲染时整树重建，图片随之重新走 IPC 加载，表现为点击后闪“正在读取图片”。
-const REMARK_PLUGINS = [remarkGfm]
+const BASE_REMARK_PLUGINS: PluggableList = [remarkGfm]
 // 结构解析还原的统计表是带合并单元格的 HTML（rowspan/colspan），GFM 管道表格表达不了；
-// rehype-raw 渲染原始 HTML，rehype-sanitize 白名单放行表格属性与填空横线并拦截导入文件中的恶意标记。
-const SANITIZE_SCHEMA: Schema = {
+// rehype-raw 渲染原始 HTML，rehype-sanitize 白名单放行表格属性、填空横线与数学节点类名并拦截恶意标记。
+export const SANITIZE_SCHEMA: Schema = {
   ...defaultSchema,
   attributes: {
     ...defaultSchema.attributes,
+    code: [
+      ...(defaultSchema.attributes?.code ?? []),
+      ['className', 'language-math', 'math-inline', 'math-display']
+    ],
+    div: [...(defaultSchema.attributes?.div ?? []), ['className', 'math', 'math-display']],
     span: [
       ...(defaultSchema.attributes?.span ?? []),
-      ['className', 'tz-blank', 'tz-blank--sm', 'tz-blank--md', 'tz-blank--lg'],
+      [
+        'className',
+        'tz-blank',
+        'tz-blank--sm',
+        'tz-blank--md',
+        'tz-blank--lg',
+        'math',
+        'math-inline'
+      ],
       'ariaLabel'
     ],
     td: [...(defaultSchema.attributes?.td ?? []), 'colspan', 'rowspan'],
@@ -31,28 +44,37 @@ const SANITIZE_SCHEMA: Schema = {
 }
 const BASE_REHYPE_PLUGINS: PluggableList = [rehypeRaw, [rehypeSanitize, SANITIZE_SCHEMA]]
 
-// KaTeX（约 272 KB JS + CSS）按需懒加载：只有检测到数学公式标记时才拉取，避免拖慢首页与无公式题目的首屏加载。
-// 加载完成后缓存稳定的插件数组引用，保证 ReactMarkdown 不会在父组件重渲染时整树重建。
-let katexRehypePlugins: PluggableList | null = null
-let katexLoadPromise: Promise<PluggableList> | null = null
-const MATH_HINT_RE = /class=["'][^"']*\bmath\b|\\\(|\\\[|\$[^$\n]+\$/
+// remark-math + KaTeX（约 272 KB JS + CSS）按需懒加载：只有检测到数学公式标记时才拉取，
+// 避免拖慢首页与无公式题目的首屏加载。加载完成后缓存稳定的插件数组引用，避免整树重建。
+interface MathPluginBundle {
+  remarkPlugins: PluggableList
+  rehypePlugins: PluggableList
+}
 
-function mightContainMath(text: string): boolean {
+let cachedMathBundle: MathPluginBundle | null = null
+let mathBundlePromise: Promise<MathPluginBundle> | null = null
+const MATH_HINT_RE = /class=["'][^"']*\bmath\b|\$\$[\s\S]+?\$\$|```math\b|\\\(|\\\[|\$[^$\n]+\$/
+
+export function mightContainMath(text: string): boolean {
   return MATH_HINT_RE.test(text)
 }
 
-function loadKatexPlugins(): Promise<PluggableList> {
-  if (katexRehypePlugins) return Promise.resolve(katexRehypePlugins)
-  if (!katexLoadPromise) {
-    katexLoadPromise = Promise.all([
+function loadMathBundle(): Promise<MathPluginBundle> {
+  if (cachedMathBundle) return Promise.resolve(cachedMathBundle)
+  if (!mathBundlePromise) {
+    mathBundlePromise = Promise.all([
+      import('remark-math'),
       import('rehype-katex'),
       import('katex/dist/katex.min.css')
-    ]).then(([mod]) => {
-      katexRehypePlugins = [...BASE_REHYPE_PLUGINS, mod.default]
-      return katexRehypePlugins
+    ]).then(([remarkMathMod, rehypeKatexMod]) => {
+      cachedMathBundle = {
+        remarkPlugins: [remarkGfm, remarkMathMod.default],
+        rehypePlugins: [...BASE_REHYPE_PLUGINS, rehypeKatexMod.default]
+      }
+      return cachedMathBundle
     })
   }
-  return katexLoadPromise
+  return mathBundlePromise
 }
 
 // 资源 data URL 缓存：题目重渲染或重访时不再重复请求主进程
@@ -202,24 +224,26 @@ export function MarkdownContent(props: {
   className?: string
 }): React.JSX.Element {
   const normalizedContent = useMemo(() => normalizeQuestionMarkdown(props.content), [props.content])
-  const needsKatex = useMemo(() => mightContainMath(normalizedContent), [normalizedContent])
-  const [rehypePlugins, setRehypePlugins] = useState<PluggableList>(() =>
-    needsKatex && katexRehypePlugins ? katexRehypePlugins : BASE_REHYPE_PLUGINS
+  const needsMath = useMemo(() => mightContainMath(normalizedContent), [normalizedContent])
+  const [mathBundle, setMathBundle] = useState<MathPluginBundle | null>(() =>
+    needsMath && cachedMathBundle ? cachedMathBundle : null
   )
   useEffect(() => {
-    if (!needsKatex) return
-    if (katexRehypePlugins) {
-      setRehypePlugins(katexRehypePlugins)
+    if (!needsMath) return
+    if (cachedMathBundle) {
+      setMathBundle(cachedMathBundle)
       return
     }
     let cancelled = false
-    void loadKatexPlugins().then((plugins) => {
-      if (!cancelled) setRehypePlugins(plugins)
+    void loadMathBundle().then((bundle) => {
+      if (!cancelled) setMathBundle(bundle)
     })
     return () => {
       cancelled = true
     }
-  }, [needsKatex])
+  }, [needsMath])
+  const remarkPlugins = needsMath && mathBundle ? mathBundle.remarkPlugins : BASE_REMARK_PLUGINS
+  const rehypePlugins = needsMath && mathBundle ? mathBundle.rehypePlugins : BASE_REHYPE_PLUGINS
   const components = useMemo(
     () => ({
       img: ({ src, alt }: { src?: string; alt?: string }) => (
@@ -231,7 +255,7 @@ export function MarkdownContent(props: {
   return (
     <div className={`markdown ${props.className ?? ''}`}>
       <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
+        remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
         components={components}
       >

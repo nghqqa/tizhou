@@ -6,7 +6,7 @@
   <a href="https://github.com/nghqqa/tizhou/releases/latest"><img src="https://img.shields.io/github/v/release/nghqqa/tizhou?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" alt="最新版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f855a.svg" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%2F11-0078D4" alt="Windows 10/11">
-  <img src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-876%20%E9%A1%B9%E5%8D%95%E5%85%83%20%2B%2033%20E2E-brightgreen" alt="876 项单元测试与 33 项 E2E">
+  <img src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-1160%2B%20%E9%A1%B9%E5%8D%95%E5%85%83%20%2B%2048%20E2E-brightgreen" alt="1160+ 项单元测试与 48 项 E2E">
 </p>
 
 **题舟** 是一个**本地优先**的开源考公学习工作台：学习数据存在你自己的电脑上，无广告、无推送、无遥测；题库由你自己导入，扫描版题本 PDF 也能一键转成结构化题库；内置可选**备考规划 Agent**与透明的**本机长期学习记忆**（五协议 Tool Calling + 人工审批门禁），不装模型也能完整离线刷题。

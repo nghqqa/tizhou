@@ -978,17 +978,22 @@ export async function createWorkbenchServer(
 }
 
 const INTERNAL_ERROR_LEAK_RE =
-  /\b(?:SQLITE_[A-Z0-9_]+|ENOENT|EACCES|EPERM|EISDIR|EBUSY|EMFILE)\b|[A-Za-z]:\\|\/(?:opt|var|etc|home|Users|tmp|root)\//
+  /\b(?:ERR_SQLITE_ERROR|SQLITE_[A-Z0-9_]+|ENOENT|EACCES|EPERM|EISDIR|EBUSY|EMFILE)\b|database disk image is malformed|(?:UNIQUE|FOREIGN KEY|NOT NULL|CHECK) constraint failed|no such (?:table|column):|[A-Za-z]:[\\/]|\/(?:opt|var|etc|home|Users|tmp|root|usr)\//i
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** 面向客户端的错误脱敏：业务提示原文返回，疑似泄露底层 SQLite/系统路径的异常仅记服务端日志 */
-function sanitizeClientError(error: unknown, log: (line: string) => void): string {
+/** 面向客户端的错误脱敏：业务提示原文返回，原生运行时异常或疑似泄露底层 SQLite/系统路径的异常仅记服务端日志 */
+export function sanitizeClientError(error: unknown, log?: (line: string) => void): string {
   const raw = errorMessage(error)
-  if (INTERNAL_ERROR_LEAK_RE.test(raw)) {
-    log(`拦截内部异常细节：${raw}`)
+  const isRuntimeError =
+    error instanceof TypeError ||
+    error instanceof RangeError ||
+    error instanceof ReferenceError ||
+    error instanceof SyntaxError
+  if (isRuntimeError || INTERNAL_ERROR_LEAK_RE.test(raw)) {
+    log?.(`拦截内部异常细节：${raw}`)
     return '服务暂时异常，请稍后重试'
   }
   return raw

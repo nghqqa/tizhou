@@ -831,7 +831,7 @@ export function App(): React.JSX.Element {
                     <span className="step-no">1</span>
                     <h3>下载安装包</h3>
                     <p>
-                      {release.asset.sizeHint}，点击「国内高速下载」直接开始；GitHub Releases
+                      {release.asset.sizeHint}，点击「下载 Windows 桌面版」直接开始；GitHub Releases
                       内容一致。下载后可用发布页 SHA256SUMS.txt 校验完整性。
                     </p>
                   </div>

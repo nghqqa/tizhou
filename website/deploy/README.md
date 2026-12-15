@@ -83,13 +83,14 @@ npm run website:stats -- --days 30    # 查看近 30 天
 
 > 如站长需要实时页面统计，可在运维层通过 Nginx `sub_filter` 注入自建隐私友好脚本（例如 `pulse.js` / Umami），与官网仓库源码保持解耦，发版覆盖目录不会相互干扰。
 
-## 4. （可选）启用安装包直链镜像
+## 4. 自托管直链目录 `/downloads/`（Android 预览版 APK 与可选桌面镜像）
 
-默认下载按钮跳转 CNB / GitHub Releases，安装包流量不经过这台服务器。
-日后带宽充足时：
+当前服务器 `/var/www/tizhou-downloads/`（对外路径 `/downloads/`）已用于托管 **Android 预览版 APK**（与官网目录独立，原子发版不被清空）。
+
+Windows 桌面安装包默认走 CNB / GitHub Releases 分流，不占用这台服务器带宽。日后带宽充足时，也可以同样方式启用桌面端自托管直链：
 
 1. 把 `tizhou-setup-X.X.X.exe` 上传到服务器 `/var/www/tizhou-downloads/`；
-2. 打开 Nginx/Caddy 配置中预留的 `/downloads/` 段并 reload；
+2. 确认 Nginx/Caddy 配置中的 `/downloads/` 段已生效；
 3. 把 `website/src/release.ts` 里 `selfHosted.enabled` 改为 `true`，重新 `npm run build` 并发布。
 
 ## 5. 安全底线（务必遵守）

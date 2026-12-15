@@ -49,29 +49,45 @@ export function SettingsPage(): React.JSX.Element {
     | { kind: 'resetLearningData' }
     | null
   >(null)
-  const settingsDirty = useMemo(
-    () => JSON.stringify(settings) !== JSON.stringify(data!.settings),
-    [settings, data]
-  )
+  const settingsDirty = useMemo(() => {
+    const saved = data!.settings
+    return (
+      settings.theme !== saved.theme ||
+      (settings.uiScale ?? 100) !== (saved.uiScale ?? 100) ||
+      settings.dailyTarget !== saved.dailyTarget ||
+      settings.defaultPracticeCount !== saved.defaultPracticeCount ||
+      settings.defaultExamMinutes !== saved.defaultExamMinutes ||
+      (settings.defaultRegion ?? '') !== (saved.defaultRegion ?? '') ||
+      (settings.examGoalName ?? '') !== (saved.examGoalName ?? '') ||
+      (settings.examGoalDate ?? '') !== (saved.examGoalDate ?? '') ||
+      settings.reduceMotion !== saved.reduceMotion ||
+      (settings.hapticsEnabled ?? true) !== (saved.hapticsEnabled ?? true) ||
+      settings.autoBackup !== saved.autoBackup ||
+      settings.backupRetention !== saved.backupRetention ||
+      settings.autoCheckUpdates !== saved.autoCheckUpdates ||
+      (settings.skippedUpdateVersion ?? '') !== (saved.skippedUpdateVersion ?? '')
+    )
+  }, [settings, data])
 
   // 侧栏切换主题、快捷键修改缩放或更新条跳过版本时同步表单显示
   useEffect(() => {
     if (!data?.settings) return
+    const saved = data.settings
     setSettings((prev) => {
-      const nextSkipped = data.settings.skippedUpdateVersion ?? ''
+      const nextSkipped = saved.skippedUpdateVersion ?? ''
       const prevSkipped = prev.skippedUpdateVersion ?? ''
       if (
-        prev.uiScale === data.settings.uiScale &&
-        prev.theme === data.settings.theme &&
+        prev.uiScale === saved.uiScale &&
+        prev.theme === saved.theme &&
         prevSkipped === nextSkipped
       ) {
         return prev
       }
       return {
         ...prev,
-        uiScale: data.settings.uiScale,
-        theme: data.settings.theme,
-        skippedUpdateVersion: data.settings.skippedUpdateVersion
+        uiScale: saved.uiScale,
+        theme: saved.theme,
+        skippedUpdateVersion: saved.skippedUpdateVersion
       }
     })
   }, [data?.settings.uiScale, data?.settings.theme, data?.settings.skippedUpdateVersion])
@@ -417,9 +433,13 @@ export function SettingsPage(): React.JSX.Element {
               <Select
                 value={settings.theme}
                 onChange={(_, value) => {
+                  const prevTheme = settings.theme
                   const nextTheme = value.value as AppSettings['theme']
                   setSettings((prev) => ({ ...prev, theme: nextTheme }))
-                  void updateSettings({ theme: nextTheme })
+                  void updateSettings({ theme: nextTheme }).catch((cause) => {
+                    setSettings((prev) => ({ ...prev, theme: prevTheme }))
+                    setError(cause instanceof Error ? cause.message : '主题切换保存失败')
+                  })
                 }}
               >
                 <option value="dark">深色</option>

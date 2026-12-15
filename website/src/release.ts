@@ -14,10 +14,10 @@ export const release = {
     badge: '预览版',
     version: '1.0.61-preview',
     fileName: 'tizhou-v1.0.61-android-preview.apk',
-    sizeHint: '4.94 MB',
-    minAndroid: 'Android 7.0+',
+    sizeHint: '4.95 MB',
+    minAndroid: 'Android 8.0+',
     url: '/downloads/tizhou-v1.0.61-android-preview.apk',
-    sha256: '07228166503EAACE25E491E7A6C34202A5BBF252E139699F5E8874F4DFE53DF6'
+    sha256: '7635EADC5D2A4F3274E09ED08ED5391262DD892E5AD9143F1335FEDE4E600852'
   },
   asset: {
     name: 'tizhou-setup-1.0.61.exe',

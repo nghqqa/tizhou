@@ -13,7 +13,7 @@ server {
     # listen [::]:443 ssl http2;
     # ssl_certificate /etc/letsencrypt/live/tizhou.nghqqa.cn/fullchain.pem;
     # ssl_certificate_key /etc/letsencrypt/live/tizhou.nghqqa.cn/privkey.pem;
-    # ssl_protocols TLSv1.2 TLSv1.3; # 若宿主机 OpenSSL 仅支持 1.2，则设为 TLSv1.2
+    # ssl_protocols TLSv1.2 TLSv1.3; # 多站点共用 443 时，必须在 http 块或 default_server 同步收紧以彻底禁用 TLS 1.0/1.1
     # ssl_ciphers HIGH:!aNULL:!MD5;
     server_name _; # 绑定域名后改为 tizhou.nghqqa.cn
 
@@ -80,8 +80,12 @@ server {
             application/vnd.android.package-archive apk;
         }
         default_type application/octet-stream;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
         add_header Content-Disposition "attachment" always;
         add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
         add_header Cache-Control "public, max-age=3600" always;
         autoindex off;
     }
@@ -96,6 +100,7 @@ server {
     location ^~ /app/ {
         proxy_pass http://127.0.0.1:8787/;
         proxy_http_version 1.1;
+        proxy_hide_header X-Content-Type-Options;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -107,6 +112,7 @@ server {
     location ^~ /api/assets {
         proxy_pass http://127.0.0.1:8787/api/assets;
         proxy_http_version 1.1;
+        proxy_hide_header X-Content-Type-Options;
         proxy_buffering on;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -119,6 +125,7 @@ server {
     location ^~ /api/ {
         proxy_pass http://127.0.0.1:8787/api/;
         proxy_http_version 1.1;
+        proxy_hide_header X-Content-Type-Options;
         proxy_buffering off;
         proxy_cache off;
         proxy_set_header Connection "";

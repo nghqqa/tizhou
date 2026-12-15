@@ -12,6 +12,7 @@ import { buildBank } from '../src/server/build-bank'
 import { EventHub } from '../src/server/events'
 import {
   createWorkbenchServer,
+  sanitizeClientError,
   type WorkbenchServerHandle,
   type WorkbenchServerOptions
 } from '../src/server/http-server'
@@ -1060,5 +1061,75 @@ describe('EventHub 单用户 SSE 连接上限', () => {
     expect(closed).toEqual(['a1'])
     expect(hub.connectionCountOf('user-a')).toBe(2)
     expect(hub.connectionCountOf('user-b')).toBe(1)
+  })
+})
+
+describe('sanitizeClientError 内部异常脱敏', () => {
+  it('拦截运行时异常与 SQLite/路径细节，保留面向用户的业务提示', () => {
+    const logged: string[] = []
+    const log = (line: string) => logged.push(line)
+
+    expect(sanitizeClientError(new TypeError('Cannot read properties of undefined'), log)).toBe(
+      '服务暂时异常，请稍后重试'
+    )
+    expect(
+      sanitizeClientError(new Error('ERR_SQLITE_ERROR: UNIQUE constraint failed: users.id'), log)
+    ).toBe('服务暂时异常，请稍后重试')
+    expect(sanitizeClientError(new Error('database disk image is malformed'), log)).toBe(
+      '服务暂时异常，请稍后重试'
+    )
+    expect(
+      sanitizeClientError(new Error('failed to open E:/tizhou/server-data/auth.sqlite'), log)
+    ).toBe('服务暂时异常，请稍后重试')
+    expect(sanitizeClientError(new Error('ENOENT: /usr/local/lib/missing'), log)).toBe(
+      '服务暂时异常，请稍后重试'
+    )
+    expect(logged.length).toBe(5)
+
+    expect(sanitizeClientError(new Error('当前筛选条件下没有可用题目'), log)).toBe(
+      '当前筛选条件下没有可用题目'
+    )
+    expect(sanitizeClientError(new Error('确认文字不匹配'), log)).toBe('确认文字不匹配')
+  })
+})
+
+describe('Markdown 数学公式检测与 remark-math + rehype-katex 渲染链路', () => {
+  it('检测单行、多行块级公式与 math 代码块，并能通过 sanitize + katex 渲染出公式 HTML', async () => {
+    const { mightContainMath, SANITIZE_SCHEMA } =
+      await import('../src/renderer/src/components/MarkdownContent')
+    expect(mightContainMath('行内公式 $x^2 + 1$')).toBe(true)
+    expect(mightContainMath('$$\n\\frac{1}{2}\n$$')).toBe(true)
+    expect(mightContainMath('```math\nE = mc^2\n```')).toBe(true)
+    expect(mightContainMath('普通语文题目，价格 100 元')).toBe(false)
+
+    const [
+      { createElement },
+      { renderToStaticMarkup },
+      { default: ReactMarkdown },
+      { default: remarkMath },
+      { default: rehypeRaw },
+      { default: rehypeSanitize },
+      { default: rehypeKatex }
+    ] = await Promise.all([
+      import('react'),
+      import('react-dom/server'),
+      import('react-markdown'),
+      import('remark-math'),
+      import('rehype-raw'),
+      import('rehype-sanitize'),
+      import('rehype-katex')
+    ])
+    const html = renderToStaticMarkup(
+      createElement(
+        ReactMarkdown,
+        {
+          remarkPlugins: [remarkMath],
+          rehypePlugins: [rehypeRaw, [rehypeSanitize, SANITIZE_SCHEMA], rehypeKatex]
+        },
+        '行内 $x^2$ 与块级：\n\n$$\n\\frac{1}{2}\n$$'
+      )
+    )
+    expect(html).toContain('class="katex"')
+    expect(html).toContain('class="katex-display"')
   })
 })
