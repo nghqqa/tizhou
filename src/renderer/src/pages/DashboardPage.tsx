@@ -23,6 +23,7 @@ import {
   type DashboardTodayPlan
 } from '../services/dashboard-helpers'
 import { computeExamCountdown } from '../services/study-helpers'
+import { useAuthStore } from '../services/auth-store'
 import { useAppStore } from '../store'
 import {
   planItemActionLabel,
@@ -322,6 +323,18 @@ export function DashboardPage(): React.JSX.Element {
   const [warmupOpen, setWarmupOpen] = useState(false)
   const [goalNameDraft, setGoalNameDraft] = useState(data.settings.examGoalName ?? '')
   const [goalDateDraft, setGoalDateDraft] = useState(data.settings.examGoalDate ?? '')
+  const authAvailable = useAuthStore((state) => state.available)
+  const authIdentity = useAuthStore((state) => state.identity)
+  const hasRecoveryCode = useAuthStore((state) => state.hasRecoveryCode)
+  const cumulativeAttempts = dashboard.subjectMastery.reduce((sum, item) => sum + item.attempts, 0)
+  const todayKey = new Date().toISOString().slice(0, 10)
+  const [guestTipDismissed, setGuestTipDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem('tizhou.guestReminderDismissedDate') === todayKey
+    } catch {
+      return false
+    }
+  })
   // E2E 专用（窗口 query 携带 e2e=1 时出现）：触发一次渲染期异常，验证错误边界
   const e2eMode = new URLSearchParams(window.location.search).get('e2e') === '1'
   const [e2eCrash, setE2eCrash] = useState(false)
@@ -415,6 +428,42 @@ export function DashboardPage(): React.JSX.Element {
           </div>
         </div>
       </div>
+
+      {/* 访客防丢轻提醒：网页端/App 端匿名刷满 10 题且尚未绑定账号或生成恢复码时温和提醒 */}
+      {authAvailable &&
+        authIdentity?.kind === 'guest' &&
+        !hasRecoveryCode &&
+        !guestTipDismissed &&
+        (cumulativeAttempts >= 10 || dashboard.wrongQuestions > 0 || dashboard.dueReviews > 0) && (
+          <div className="guest-sync-banner" role="status">
+            <div className="guest-sync-banner-copy">
+              <strong>
+                当前为访客模式
+                {cumulativeAttempts > 0 ? `（已记录 ${cumulativeAttempts} 次作答）` : ''}
+              </strong>
+              <span>绑定邮箱或保存恢复码可跨设备同步，避免清理浏览器缓存后丢失刷题记录。</span>
+            </div>
+            <div className="guest-sync-banner-actions">
+              <Button appearance="primary" size="small" onClick={() => navigate('/account')}>
+                去绑定 / 备份
+              </Button>
+              <Button
+                appearance="subtle"
+                size="small"
+                onClick={() => {
+                  setGuestTipDismissed(true)
+                  try {
+                    window.localStorage.setItem('tizhou.guestReminderDismissedDate', todayKey)
+                  } catch {
+                    // 忽略受限存储
+                  }
+                }}
+              >
+                今天不再提醒
+              </Button>
+            </div>
+          </div>
+        )}
 
       {/* 今日任务主区（唯一主训练入口 + 唯一到期复习入口 + 速算热身次要操作） */}
       <div className="today-task">

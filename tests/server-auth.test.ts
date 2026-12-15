@@ -1215,4 +1215,145 @@ describe('服务端多用户与账号体系', () => {
       target.close()
     }
   })
+
+  it('修改密码：拒绝访客与错误原密码；修改成功后旧会话失效、新密码可正常登录', async () => {
+    const started = await start()
+    const guest = await createGuest(started.origin)
+    const guestResp = await fetch(`${started.origin}/api/auth/change-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${guest.token}`
+      },
+      body: JSON.stringify({ currentPassword: PASSWORD, newPassword: 'NewPassword-2026!' })
+    })
+    expect(guestResp.status).toBe(403)
+
+    const reg = await register(started.origin, 'changepwd@example.com', PASSWORD)
+    const oldToken = reg.body.token as string
+    const wrongResp = await fetch(`${started.origin}/api/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${oldToken}` },
+      body: JSON.stringify({
+        currentPassword: 'WrongPassword-999',
+        newPassword: 'NewPassword-2026!'
+      })
+    })
+    expect(wrongResp.status).toBe(401)
+
+    const okResp = await fetch(`${started.origin}/api/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${oldToken}` },
+      body: JSON.stringify({ currentPassword: PASSWORD, newPassword: 'NewPassword-2026!' })
+    })
+    expect(okResp.status).toBe(200)
+    const okBody = (await okResp.json()) as { ok: boolean; token: string }
+    expect(okBody.ok).toBe(true)
+    expect(okBody.token).not.toBe(oldToken)
+    // 旧令牌已失效，新令牌有效
+    expect((await me(started.origin, oldToken)).status).toBe(401)
+    expect((await me(started.origin, okBody.token)).status).toBe(200)
+    // 旧密码无法登录，新密码可以登录
+    expect((await login(started.origin, 'changepwd@example.com', PASSWORD)).status).toBe(401)
+    expect((await login(started.origin, 'changepwd@example.com', 'NewPassword-2026!')).status).toBe(
+      200
+    )
+  })
+
+  it('恢复码重设密码：校验邮箱与恢复码归属一致，成功后消耗恢复码、撤销旧会话并可用新密码登录', async () => {
+    const started = await start()
+    const reg = await register(started.origin, 'resetpwd@example.com', PASSWORD)
+    const oldToken = reg.body.token as string
+    const recResp = await fetch(`${started.origin}/api/auth/recovery-code/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${oldToken}` },
+      body: '{}'
+    })
+    const recBody = (await recResp.json()) as { ok: boolean; code: string }
+    expect(recBody.ok).toBe(true)
+
+    // 邮箱不匹配时拒绝且不消耗恢复码
+    const mismatchResp = await fetch(`${started.origin}/api/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'other@example.com',
+        code: recBody.code,
+        newPassword: 'ResetPassword-2026!'
+      })
+    })
+    expect(mismatchResp.status).toBe(400)
+
+    // 正确邮箱 + 恢复码重设成功
+    const okResp = await fetch(`${started.origin}/api/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'resetpwd@example.com',
+        code: recBody.code,
+        newPassword: 'ResetPassword-2026!'
+      })
+    })
+    expect(okResp.status).toBe(200)
+    const okBody = (await okResp.json()) as { ok: boolean; token: string }
+    expect(okBody.ok).toBe(true)
+    expect((await me(started.origin, oldToken)).status).toBe(401)
+    expect((await me(started.origin, okBody.token)).status).toBe(200)
+    expect(
+      (await login(started.origin, 'resetpwd@example.com', 'ResetPassword-2026!')).status
+    ).toBe(200)
+
+    // 同一恢复码不能二次使用
+    const reuseResp = await fetch(`${started.origin}/api/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'resetpwd@example.com',
+        code: recBody.code,
+        newPassword: 'AnotherPassword-2026!'
+      })
+    })
+    expect(reuseResp.status).toBe(400)
+  })
+
+  it('题目纠错反馈：需登录或访客令牌，校验反馈类型并持久化到 auth.sqlite', async () => {
+    const started = await start()
+    const unauth = await fetch(`${started.origin}/api/feedback/question`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ questionId: 'q-1', reason: 'wrong_answer' })
+    })
+    expect(unauth.status).toBe(401)
+
+    const guest = await createGuest(started.origin)
+    const badReason = await fetch(`${started.origin}/api/feedback/question`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${guest.token}` },
+      body: JSON.stringify({ questionId: 'q-1', reason: 'invalid_reason' })
+    })
+    expect(badReason.status).toBe(400)
+
+    const ok = await fetch(`${started.origin}/api/feedback/question`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${guest.token}` },
+      body: JSON.stringify({
+        questionId: 'auth-bank:q-1',
+        reason: 'typo_or_blank',
+        detail: '第 2 空缺少横线'
+      })
+    })
+    expect(ok.status).toBe(200)
+    const rows = authRows(
+      started,
+      'SELECT user_id, question_id, reason, detail FROM question_reports'
+    )
+    expect(rows).toEqual([
+      {
+        user_id: guest.identity.userId,
+        question_id: 'auth-bank:q-1',
+        reason: 'typo_or_blank',
+        detail: '第 2 空缺少横线'
+      }
+    ])
+  })
 })

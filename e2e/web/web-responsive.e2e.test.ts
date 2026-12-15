@@ -223,7 +223,10 @@ describe('手机全流程（390×844，触屏）', () => {
     await page.getByTestId('trainer-primary').click()
     await topbar.getByText('2 / 3').waitFor()
     await page.getByTestId('q-back').click()
-    await page.getByText('训练配置').waitFor()
+    await page
+      .getByText(/训练配置|发现未完成训练/)
+      .first()
+      .waitFor()
     expectShell(await expectNoHorizontalOverflow(page, '返回训练配置后'))
 
     // 6. 错题 Tab：错题本里有刚答错的题，A4 打印入口够手指点

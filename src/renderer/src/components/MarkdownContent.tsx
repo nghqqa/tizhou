@@ -10,6 +10,7 @@ import { invoke } from '../api'
 import { isFormulaAssetPath, normalizeQuestionMarkdown } from '@shared/question-markdown'
 import { getOfflineStore } from '../services/offline-store-client'
 import { getCapabilities, getTransport } from '../transport'
+import { openImageLightbox } from './ImageLightbox'
 
 // 插件与组件映射必须是稳定引用：内联字面量会让 react-markdown 在每次父组件
 // 重渲染时整树重建，图片随之重新走 IPC 加载，表现为点击后闪“正在读取图片”。
@@ -65,7 +66,15 @@ function HttpAssetImage(props: {
   // 远程取不到时改用的本地缓存地址（离线题包存在 IndexedDB 里的图）
   const [fallback, setFallback] = useState<{ src: string; url: string } | null>(null)
   const { src, alt, sourceFilePath } = props
-  const formulaClass = isFormulaAssetPath(src) ? 'tz-formula-img' : undefined
+  const isFormula = isFormulaAssetPath(src)
+  const formulaClass = isFormula ? 'tz-formula-img' : undefined
+  const handleZoom = (url: string) => (event: React.MouseEvent<HTMLImageElement>) => {
+    if (isFormula) return
+    // 图形推理选项按钮内的图片点击应优先选中选项，不抢占弹出灯箱
+    if (event.currentTarget.closest('.option-button')) return
+    event.stopPropagation()
+    openImageLightbox(url, alt ?? '')
+  }
   if (!src) return <span className="muted">正在读取图片：{alt || '未命名图片'}</span>
   if (failure?.src === src) return <span className="muted">图片不可用：{alt || src}</span>
   if (src.startsWith('data:image/')) {
@@ -74,7 +83,9 @@ function HttpAssetImage(props: {
         className={formulaClass}
         src={src}
         alt={alt ?? ''}
+        title={isFormula ? undefined : '点击放大查看'}
         loading="lazy"
+        onClick={handleZoom(src)}
         onError={() => setFailure({ src })}
       />
     )
@@ -89,7 +100,9 @@ function HttpAssetImage(props: {
       className={formulaClass}
       src={imageUrl}
       alt={alt ?? ''}
+      title={isFormula ? undefined : '点击放大查看'}
       loading="lazy"
+      onClick={handleZoom(imageUrl)}
       onError={() => {
         // 断网时传输层已经直接给了本地地址；这里兜住「浏览器报告在线但远程其实取不到」的情况
         const cached = getOfflineStore()?.cachedAssetUrl(remoteUrl, true)
@@ -143,12 +156,19 @@ function VaultDataUrlImage(props: {
   }, [props.src, props.sourceFilePath, cacheKey])
   if (failed) return <span className="muted">图片不可用：{props.alt || props.src}</span>
   if (!resolved) return <span className="muted">正在读取图片：{props.alt || '未命名图片'}</span>
+  const isFormula = isFormulaAssetPath(props.src)
   return (
     <img
-      className={isFormulaAssetPath(props.src) ? 'tz-formula-img' : undefined}
+      className={isFormula ? 'tz-formula-img' : undefined}
       src={resolved}
       alt={props.alt ?? ''}
+      title={isFormula ? undefined : '点击放大查看'}
       loading="lazy"
+      onClick={(event) => {
+        if (isFormula || event.currentTarget.closest('.option-button')) return
+        event.stopPropagation()
+        openImageLightbox(resolved, props.alt ?? '')
+      }}
     />
   )
 }

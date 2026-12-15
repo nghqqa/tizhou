@@ -9,6 +9,7 @@ import { getDefaultCapabilities, type PlatformCapabilities } from '@shared/platf
 import type {
   AccountClient,
   OfflinePackClient,
+  QuestionFeedbackClient,
   SessionChangeEvent,
   SessionChangeReason,
   WorkbenchTransport
@@ -18,6 +19,7 @@ import type {
   AuthMeResponse,
   AuthSessionResponse,
   OfflinePack,
+  QuestionFeedbackResponse,
   RecoveryCodeResponse
 } from '@shared/server-protocol'
 import {
@@ -30,6 +32,7 @@ import {
   EVENTS_PATH,
   EVENTS_TICKET_PATH,
   OFFLINE_PACKS_PATH,
+  QUESTION_FEEDBACK_PATH,
   RPC_PATH,
   SSE_TICKET_QUERY
 } from '@shared/server-protocol'
@@ -217,6 +220,7 @@ export class HttpTransport implements WorkbenchTransport {
   readonly capabilities: PlatformCapabilities
   readonly account: AccountClient
   readonly offlinePacks: OfflinePackClient
+  readonly feedback: QuestionFeedbackClient
 
   private readonly baseUrl: string
   private readonly clientId: string
@@ -311,6 +315,25 @@ export class HttpTransport implements WorkbenchTransport {
         })
         return created as unknown as RecoveryCodeResponse
       },
+      changePassword: async (currentPassword, newPassword) => {
+        const updated = (await this.requestJson(AUTH_PATH.changePassword, {
+          method: 'POST',
+          token: await this.ensureToken(),
+          body: { currentPassword, newPassword }
+        })) as unknown as AuthSessionResponse
+        this.adoptSession(updated, 'sign-in')
+        return updated
+      },
+      resetPassword: async (email, code, newPassword) => {
+        const token = await this.currentToken()
+        const reset = (await this.requestJson(AUTH_PATH.resetPassword, {
+          method: 'POST',
+          token,
+          body: { email, code, newPassword }
+        })) as unknown as AuthSessionResponse
+        this.adoptSession(reset, 'sign-in')
+        return reset
+      },
       claimRecoveryCode: async (code) => {
         // 带上当前会话（多半是访客）：服务端会把它的学习数据并入恢复码所属的账号
         const token = await this.currentToken()
@@ -337,6 +360,21 @@ export class HttpTransport implements WorkbenchTransport {
           token
         })
         return response.pack as OfflinePack
+      }
+    }
+
+    this.feedback = {
+      submitQuestionFeedback: async (input) => {
+        const token = await this.ensureToken()
+        const response = await this.requestJson(QUESTION_FEEDBACK_PATH, {
+          method: 'POST',
+          token,
+          body: input
+        })
+        return {
+          id: String(response.id ?? ''),
+          createdAt: String(response.createdAt ?? '')
+        } as QuestionFeedbackResponse
       }
     }
   }

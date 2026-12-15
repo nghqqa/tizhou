@@ -11,6 +11,8 @@ import type {
   AuthMeResponse,
   AuthSessionResponse,
   OfflinePack,
+  QuestionFeedbackRequest,
+  QuestionFeedbackResponse,
   RecoveryCodeResponse
 } from '@shared/server-protocol'
 
@@ -32,11 +34,20 @@ export interface AccountClient {
   logout(): Promise<void>
   /** 注销：注册账号需要密码确认；访客凭令牌即可 */
   deleteAccount(password?: string): Promise<void>
+  /** 已登录正式账号修改密码 */
+  changePassword(currentPassword: string, newPassword: string): Promise<AuthSessionResponse>
+  /** 忘记密码时用邮箱与恢复码重设密码并直接登录 */
+  resetPassword(email: string, code: string, newPassword: string): Promise<AuthSessionResponse>
   /** 生成新的恢复码（同时作废旧的）；明文只返回这一次 */
   createRecoveryCode(): Promise<RecoveryCodeResponse>
   /** 在新设备上认领恢复码，之后本设备就是恢复码所属的那个人 */
   claimRecoveryCode(code: string): Promise<AuthSessionResponse>
   onSessionChanged(listener: (event: SessionChangeEvent) => void): () => void
+}
+
+/** 网页端/App 端只读题库的错题反馈通道 */
+export interface QuestionFeedbackClient {
+  submitQuestionFeedback(input: QuestionFeedbackRequest): Promise<QuestionFeedbackResponse>
 }
 
 /** 离线题包下载：只在 offlinePacks 能力为真的端提供 */
@@ -65,4 +76,5 @@ export interface WorkbenchTransport {
   resolveAssetUrl(sourceFilePath: string, assetPath: string): string
   readonly account?: AccountClient
   readonly offlinePacks?: OfflinePackClient
+  readonly feedback?: QuestionFeedbackClient
 }

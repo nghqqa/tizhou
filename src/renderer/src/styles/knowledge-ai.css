@@ -216,6 +216,130 @@
 .markdown .tz-blank.tz-blank--lg {
   min-width: 7.5em;
 }
+.markdown img:not(.tz-formula-img) {
+  cursor: zoom-in;
+}
+.option-button .markdown img:not(.tz-formula-img) {
+  cursor: inherit;
+}
+/* 访客防丢轻提醒条（工作台顶部） */
+.guest-sync-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  border-radius: var(--tz-radius);
+  border: 1px solid var(--tz-border);
+  background: var(--tz-surface-2);
+}
+.guest-sync-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.guest-sync-banner-copy strong {
+  font-size: var(--tz-text-sm);
+  color: var(--tz-ink);
+}
+.guest-sync-banner-copy span {
+  font-size: var(--tz-text-xs);
+  color: var(--tz-ink-3);
+}
+.guest-sync-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+/* 全屏大图灯箱预览 */
+dialog.tz-image-lightbox {
+  max-width: none;
+  max-height: none;
+  width: 100vw;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+dialog.tz-image-lightbox::backdrop {
+  background: rgba(18, 16, 14, 0.82);
+  backdrop-filter: blur(4px);
+}
+.tz-image-lightbox-inner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 48px 16px 24px;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.tz-image-lightbox-img {
+  max-width: min(94vw, 1200px);
+  max-height: 82dvh;
+  object-fit: contain;
+  border-radius: var(--tz-radius);
+  background: #ffffff;
+  padding: 8px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+}
+.tz-image-lightbox-close {
+  position: fixed;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  background: rgba(27, 25, 23, 0.72);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.tz-image-lightbox-hint {
+  margin: 0;
+  font-size: var(--tz-text-xs);
+  color: rgba(255, 255, 255, 0.78);
+}
+/* 题目反馈单选标签组 */
+.feedback-reason-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.feedback-reason-chip {
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: var(--tz-radius);
+  border: 1px solid var(--tz-border);
+  background: var(--tz-surface);
+  color: var(--tz-ink-2);
+  font-size: var(--tz-text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    color 0.15s ease;
+}
+.feedback-reason-chip.is-selected {
+  border-color: var(--tz-vermillion);
+  background: var(--tz-vermillion-bg, rgba(180, 56, 36, 0.08));
+  color: var(--tz-vermillion);
+  font-weight: 600;
+}
 .markdown blockquote {
   margin: 12px 0;
   padding: 8px 16px;

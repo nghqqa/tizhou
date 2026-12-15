@@ -130,6 +130,38 @@ export async function handleAuthRequest(
         sendJson(res, 200, { ok: true }, cors)
       }
     },
+    [AUTH_PATH.changePassword]: {
+      method: 'POST',
+      allow: 'POST',
+      handle: async () => {
+        requireSession()
+        limit(deps.attemptLimiter, 'attempt')
+        const body = await json()
+        sendJson(
+          res,
+          200,
+          { ok: true, ...(await deps.auth.changePassword(requireSession(), body)) },
+          cors
+        )
+      }
+    },
+    [AUTH_PATH.resetPassword]: {
+      method: 'POST',
+      allow: 'POST',
+      handle: async () => {
+        const body = await json()
+        limit(deps.attemptLimiter, 'attempt')
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            ...(await deps.auth.resetPasswordWithRecoveryCode(body, optionalSession()))
+          },
+          cors
+        )
+      }
+    },
     [AUTH_PATH.recoveryCreate]: {
       method: 'POST',
       allow: 'POST',

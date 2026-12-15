@@ -12,8 +12,9 @@ export const EVENTS_PATH = '/api/events'
 export const EVENTS_TICKET_PATH = '/api/events/ticket'
 export const ASSETS_PATH = '/api/assets'
 export const OFFLINE_PACKS_PATH = '/api/offline-packs'
+export const QUESTION_FEEDBACK_PATH = '/api/feedback/question'
 
-/** 账号与同步接口。guest / register / login / recovery-code/claim 无需登录，其余需要 Bearer 令牌 */
+/** 账号与同步接口。guest / register / login / recovery-code/claim / reset-password 无需登录，其余需要 Bearer 令牌 */
 export const AUTH_PATH = {
   guest: '/api/auth/guest',
   register: '/api/auth/register',
@@ -21,6 +22,8 @@ export const AUTH_PATH = {
   logout: '/api/auth/logout',
   me: '/api/auth/me',
   account: '/api/auth/account',
+  changePassword: '/api/auth/change-password',
+  resetPassword: '/api/auth/reset-password',
   recoveryCreate: '/api/auth/recovery-code/create',
   recoveryClaim: '/api/auth/recovery-code/claim'
 } as const
@@ -117,4 +120,17 @@ export interface OfflinePack {
   generatedAt: string
   questions: Question[]
   assets: OfflinePackAsset[]
+}
+
+export type QuestionFeedbackReason = 'wrong_answer' | 'typo_or_blank' | 'image_issue' | 'other'
+
+export interface QuestionFeedbackRequest {
+  questionId: string
+  reason: QuestionFeedbackReason
+  detail?: string
+}
+
+export interface QuestionFeedbackResponse {
+  id: string
+  createdAt: string
 }

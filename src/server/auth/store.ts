@@ -45,6 +45,15 @@ const AUTH_SCHEMA = `
       used INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(user_id, day)
     );
+    CREATE TABLE IF NOT EXISTS question_reports (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      question_id TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_question_reports_question ON question_reports(question_id);
 `
 
 export interface UserRecord {
@@ -122,6 +131,56 @@ export class AuthStore {
     this.db
       .prepare('INSERT INTO users(id, email, password_hash, created_at) VALUES (?, ?, ?, ?)')
       .run(user.id, user.email, user.passwordHash, user.createdAt)
+  }
+
+  updateUserPassword(userId: string, passwordHash: string): void {
+    this.db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, userId)
+  }
+
+  createQuestionReport(report: {
+    id: string
+    userId: string
+    questionId: string
+    reason: string
+    detail: string
+    createdAt: string
+  }): void {
+    this.db
+      .prepare(
+        'INSERT INTO question_reports(id, user_id, question_id, reason, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      .run(
+        report.id,
+        report.userId,
+        report.questionId,
+        report.reason,
+        report.detail,
+        report.createdAt
+      )
+  }
+
+  listQuestionReports(limit = 50): Array<{
+    id: string
+    userId: string
+    questionId: string
+    reason: string
+    detail: string
+    createdAt: string
+  }> {
+    return (
+      this.db
+        .prepare(
+          'SELECT id, user_id, question_id, reason, detail, created_at FROM question_reports ORDER BY created_at DESC LIMIT ?'
+        )
+        .all(limit) as Row[]
+    ).map((row) => ({
+      id: String(row.id),
+      userId: String(row.user_id),
+      questionId: String(row.question_id),
+      reason: String(row.reason),
+      detail: String(row.detail),
+      createdAt: String(row.created_at)
+    }))
   }
 
   createGuest(guest: GuestRecord): void {

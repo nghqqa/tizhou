@@ -34,6 +34,8 @@ interface AuthState {
   register: (email: string, password: string) => Promise<AuthSessionResponse>
   logout: () => Promise<void>
   deleteAccount: (password?: string) => Promise<void>
+  changePassword: (currentPassword: string, newPassword: string) => Promise<AuthSessionResponse>
+  resetPassword: (email: string, code: string, newPassword: string) => Promise<AuthSessionResponse>
   createRecoveryCode: () => Promise<RecoveryCodeResponse>
   claimRecoveryCode: (code: string) => Promise<AuthSessionResponse>
   dismissNotice: () => void
@@ -154,6 +156,24 @@ export const useAuthStore = create<AuthApi>()((set, get) => ({
       if (!account) return
       await account.deleteAccount(password)
       await get().refresh()
+    }),
+
+  changePassword: (currentPassword, newPassword) =>
+    get().run(async () => {
+      const account = getTransport().account
+      if (!account) throw new Error('当前环境不支持修改密码')
+      const session = await account.changePassword(currentPassword, newPassword)
+      await get().refresh()
+      return session
+    }),
+
+  resetPassword: (email, code, newPassword) =>
+    get().run(async () => {
+      const account = getTransport().account
+      if (!account) throw new Error('当前环境不支持重设密码')
+      const session = await account.resetPassword(email, code, newPassword)
+      await get().refresh()
+      return session
     }),
 
   createRecoveryCode: () =>

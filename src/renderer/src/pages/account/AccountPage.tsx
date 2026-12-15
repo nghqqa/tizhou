@@ -29,7 +29,13 @@ import { formatFullDate } from '../../api'
 import { ConfirmDialog, ErrorState, PageHeader, Section, StatusDot } from '../../components/ui'
 import { useAuthStore } from '../../services/auth-store'
 import { OfflinePacksSection } from './OfflinePacksSection'
-import { RecoveryClaimForm, RegisterForm, SignInForm } from './AccountForms'
+import {
+  ChangePasswordForm,
+  RecoveryClaimForm,
+  RegisterForm,
+  ResetPasswordForm,
+  SignInForm
+} from './AccountForms'
 
 /** AI 策略在界面上的说法：谁在出 Key、每天能用多少 */
 export function describeAiPolicy(ai: AiPolicyView): string {
@@ -65,11 +71,15 @@ export function AccountPage(): React.JSX.Element {
   const register = useAuthStore((state) => state.register)
   const logout = useAuthStore((state) => state.logout)
   const deleteAccount = useAuthStore((state) => state.deleteAccount)
+  const changePassword = useAuthStore((state) => state.changePassword)
+  const resetPassword = useAuthStore((state) => state.resetPassword)
   const createRecoveryCode = useAuthStore((state) => state.createRecoveryCode)
   const claimRecoveryCode = useAuthStore((state) => state.claimRecoveryCode)
 
-  const [mode, setMode] = useState<'sign-in' | 'register'>('sign-in')
+  const [mode, setMode] = useState<'sign-in' | 'register' | 'reset'>('sign-in')
   const [message, setMessage] = useState('')
+  const [justRegistered, setJustRegistered] = useState(false)
+  const [editingPassword, setEditingPassword] = useState(false)
   const [recoveryCode, setRecoveryCode] = useState<RecoveryCodeResponse | null>(null)
   const [pendingDelete, setPendingDelete] = useState(false)
   const [searchParams] = useSearchParams()
@@ -86,11 +96,28 @@ export function AccountPage(): React.JSX.Element {
   }, [searchParams, available])
 
   // 登录、注册、认领成功后：工作台数据会随会话事件自动重新加载，这里只负责提示
-  async function signedIn(session: AuthSessionResponse): Promise<AuthSessionResponse> {
+  async function signedIn(
+    session: AuthSessionResponse,
+    kind: 'login' | 'register' | 'reset' = 'login'
+  ): Promise<AuthSessionResponse> {
     setRecoveryCode(null)
-    setMessage(
-      session.merged ? '访客期间的学习记录已并入账号。' : '已登录。这个账号的学习记录已同步到本机。'
-    )
+    setJustRegistered(kind === 'register')
+    setEditingPassword(false)
+    if (kind === 'reset') {
+      setMessage('密码已重设并已自动登录，建议重新生成一枚新的备用恢复码。')
+    } else if (kind === 'register') {
+      setMessage(
+        session.merged
+          ? '注册成功，访客期间的学习记录已并入新账号。建议顺手生成一枚备用恢复码以防忘记密码。'
+          : '注册成功！建议顺手生成一枚备用恢复码，忘记密码或换设备时可直接找回。'
+      )
+    } else {
+      setMessage(
+        session.merged
+          ? '访客期间的学习记录已并入账号。'
+          : '已登录。这个账号的学习记录已同步到本机。'
+      )
+    }
     return session
   }
 
@@ -114,6 +141,27 @@ export function AccountPage(): React.JSX.Element {
       {message && (
         <div className="answer-panel" role="status">
           <p className="positive">{message}</p>
+          {justRegistered && !recoveryCode && !hasRecoveryCode && (
+            <div className="button-row" style={{ marginTop: 8 }}>
+              <Button
+                type="button"
+                size="small"
+                appearance="primary"
+                icon={<KeyIcon />}
+                disabled={busy}
+                onClick={() => {
+                  void createRecoveryCode()
+                    .then((created) => {
+                      setRecoveryCode(created)
+                      setJustRegistered(false)
+                    })
+                    .catch(() => undefined)
+                }}
+              >
+                立即生成备用恢复码
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
@@ -187,49 +235,88 @@ export function AccountPage(): React.JSX.Element {
               {mode === 'sign-in' ? (
                 <SignInForm
                   busy={busy}
-                  onSignIn={async (email, password) => signedIn(await login(email, password))}
+                  onSignIn={async (email, password) =>
+                    signedIn(await login(email, password), 'login')
+                  }
                   onSwitchToRegister={() => setMode('register')}
+                  onSwitchToReset={() => setMode('reset')}
                 />
-              ) : (
+              ) : mode === 'register' ? (
                 <RegisterForm
                   busy={busy}
-                  onRegister={async (email, password) => signedIn(await register(email, password))}
+                  onRegister={async (email, password) =>
+                    signedIn(await register(email, password), 'register')
+                  }
                   onSwitchToSignIn={() => setMode('sign-in')}
+                />
+              ) : (
+                <ResetPasswordForm
+                  busy={busy}
+                  onReset={async (email, code, newPassword) =>
+                    signedIn(await resetPassword(email, code, newPassword), 'reset')
+                  }
+                  onBackToSignIn={() => setMode('sign-in')}
                 />
               )}
             </>
           ) : (
-            <div className="button-row">
-              <Button
-                type="button"
-                icon={<SignOutIcon />}
-                disabled={busy}
-                onClick={() => {
-                  setMessage('')
-                  void logout().then(
-                    () => {
-                      setMessage('已退出登录，本机回到访客身份。')
-                      setRecoveryCode(null)
-                    },
-                    () => undefined
-                  )
-                }}
-              >
-                退出登录
-              </Button>
-              <Button
-                type="button"
-                className="btn-danger"
-                icon={<TrashIcon />}
-                disabled={busy}
-                onClick={() => {
-                  setMessage('')
-                  setPendingDelete(true)
-                }}
-              >
-                注销账号
-              </Button>
-            </div>
+            <>
+              <div className="button-row">
+                <Button
+                  type="button"
+                  icon={<KeyIcon />}
+                  disabled={busy}
+                  onClick={() => {
+                    setMessage('')
+                    setEditingPassword((current) => !current)
+                  }}
+                >
+                  {editingPassword ? '收起改密码' : '修改密码'}
+                </Button>
+                <Button
+                  type="button"
+                  icon={<SignOutIcon />}
+                  disabled={busy}
+                  onClick={() => {
+                    setMessage('')
+                    setJustRegistered(false)
+                    setEditingPassword(false)
+                    void logout().then(
+                      () => {
+                        setMessage('已退出登录，本机回到访客身份。')
+                        setRecoveryCode(null)
+                      },
+                      () => undefined
+                    )
+                  }}
+                >
+                  退出登录
+                </Button>
+                <Button
+                  type="button"
+                  className="btn-danger"
+                  icon={<TrashIcon />}
+                  disabled={busy}
+                  onClick={() => {
+                    setMessage('')
+                    setPendingDelete(true)
+                  }}
+                >
+                  注销账号
+                </Button>
+              </div>
+              {editingPassword && (
+                <ChangePasswordForm
+                  busy={busy}
+                  onChangePassword={async (currentPassword, newPassword) => {
+                    await changePassword(currentPassword, newPassword)
+                    setEditingPassword(false)
+                    setMessage('密码已更新，其他设备上的旧登录会话已自动失效。')
+                  }}
+                  onCancel={() => setEditingPassword(false)}
+                />
+              )}
+            </>
           )}
         </Section>
       </div>

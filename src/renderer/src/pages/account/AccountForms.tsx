@@ -12,6 +12,8 @@ const PASSWORD_MAX = 200
 
 function PasswordField(props: {
   id: string
+  label?: string
+  name?: string
   autoComplete: 'current-password' | 'new-password'
   value: string
   errorId: string
@@ -20,11 +22,14 @@ function PasswordField(props: {
   const [visible, setVisible] = useState(false)
   return (
     <div className="account-field">
-      <Field label="密码" hint={`${PASSWORD_MIN} 到 ${PASSWORD_MAX} 位，可以直接粘贴`}>
+      <Field
+        label={props.label ?? '密码'}
+        hint={`${PASSWORD_MIN} 到 ${PASSWORD_MAX} 位，可以直接粘贴`}
+      >
         {/* 显示密码的按钮收在输入框内部（contentAfter）：外框与上方邮箱框等宽 */}
         <Input
           id={props.id}
-          name="password"
+          name={props.name ?? 'password'}
           type={visible ? 'text' : 'password'}
           autoComplete={props.autoComplete}
           required
@@ -59,6 +64,7 @@ export function SignInForm(props: {
   busy: boolean
   onSignIn: (email: string, password: string) => Promise<AuthSessionResponse>
   onSwitchToRegister: () => void
+  onSwitchToReset: () => void
 }): React.JSX.Element {
   const formRef = useRef<HTMLFormElement>(null)
   useSyncValidationAria(formRef)
@@ -122,6 +128,170 @@ export function SignInForm(props: {
           onClick={props.onSwitchToRegister}
         >
           没有账号？注册
+        </Button>
+        <Button
+          type="button"
+          appearance="transparent"
+          disabled={props.busy}
+          onClick={props.onSwitchToReset}
+        >
+          忘记密码？
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+export function ResetPasswordForm(props: {
+  busy: boolean
+  onReset: (email: string, code: string, newPassword: string) => Promise<AuthSessionResponse>
+  onBackToSignIn: () => void
+}): React.JSX.Element {
+  const formRef = useRef<HTMLFormElement>(null)
+  useSyncValidationAria(formRef)
+  const [email, setEmail] = useState('')
+  const [code, setCode] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+
+  return (
+    <form
+      ref={formRef}
+      aria-labelledby="account-reset-title"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void props.onReset(email, code, newPassword)
+      }}
+    >
+      <h3 id="account-reset-title" className="account-form-title">
+        使用恢复码重设密码
+      </h3>
+      <div className="form-grid">
+        <div className="account-field" style={{ gridColumn: '1 / -1' }}>
+          <Field label="注册邮箱">
+            <Input
+              id="account-reset-email"
+              name="email"
+              type="email"
+              autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              required
+              maxLength={254}
+              value={email}
+              data-error="account-reset-email-error"
+              onChange={(_, data) => setEmail(data.value)}
+            />
+          </Field>
+          <p className="field-error" id="account-reset-email-error">
+            请输入注册时使用的有效邮箱。
+          </p>
+        </div>
+        <div className="account-field" style={{ gridColumn: '1 / -1' }}>
+          <Field label="12 位恢复码" hint="重设成功后该恢复码会自动失效，并为您直接登录">
+            <Input
+              id="account-reset-code"
+              name="recovery-code"
+              type="text"
+              autoComplete="off"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
+              placeholder="XXXX-XXXX-XXXX"
+              required
+              minLength={12}
+              maxLength={14}
+              value={code}
+              data-error="account-reset-code-error"
+              onChange={(_, data) => setCode(data.value)}
+            />
+          </Field>
+          <p className="field-error" id="account-reset-code-error">
+            请输入完整的 12 位恢复码。
+          </p>
+        </div>
+        <div style={{ gridColumn: '1 / -1' }}>
+          <PasswordField
+            id="account-reset-password"
+            label="新密码"
+            name="new-password"
+            autoComplete="new-password"
+            value={newPassword}
+            errorId="account-reset-password-error"
+            onChange={setNewPassword}
+          />
+        </div>
+      </div>
+      <div className="button-row" style={{ marginTop: 16 }}>
+        <Button type="submit" appearance="primary" disabled={props.busy}>
+          {props.busy ? '重设中…' : '重设密码并登录'}
+        </Button>
+        <Button
+          type="button"
+          appearance="transparent"
+          disabled={props.busy}
+          onClick={props.onBackToSignIn}
+        >
+          返回登录
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+export function ChangePasswordForm(props: {
+  busy: boolean
+  onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>
+  onCancel: () => void
+}): React.JSX.Element {
+  const formRef = useRef<HTMLFormElement>(null)
+  useSyncValidationAria(formRef)
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+
+  return (
+    <form
+      ref={formRef}
+      style={{ marginTop: 14 }}
+      aria-labelledby="account-change-pwd-title"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void props.onChangePassword(currentPassword, newPassword)
+      }}
+    >
+      <h3 id="account-change-pwd-title" className="account-form-title">
+        修改登录密码
+      </h3>
+      <div className="form-grid">
+        <div style={{ gridColumn: '1 / -1' }}>
+          <PasswordField
+            id="account-current-password"
+            label="当前密码"
+            name="current-password"
+            autoComplete="current-password"
+            value={currentPassword}
+            errorId="account-current-password-error"
+            onChange={setCurrentPassword}
+          />
+        </div>
+        <div style={{ gridColumn: '1 / -1' }}>
+          <PasswordField
+            id="account-new-password"
+            label="新密码"
+            name="new-password"
+            autoComplete="new-password"
+            value={newPassword}
+            errorId="account-new-password-error"
+            onChange={setNewPassword}
+          />
+        </div>
+      </div>
+      <div className="button-row" style={{ marginTop: 14 }}>
+        <Button type="submit" appearance="primary" disabled={props.busy}>
+          {props.busy ? '保存中…' : '确认修改'}
+        </Button>
+        <Button type="button" appearance="subtle" disabled={props.busy} onClick={props.onCancel}>
+          取消
         </Button>
       </div>
     </form>

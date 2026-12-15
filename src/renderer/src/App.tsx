@@ -23,6 +23,7 @@ import {
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import type { AppUpdateStatus } from '@shared/contracts'
 import { darkTheme, lightTheme } from './theme'
+import { onPwaUpdateAvailable } from './services/pwa'
 import { useAppStore } from './store'
 import { useAuthStore } from './services/auth-store'
 import { invoke } from './api'
@@ -41,6 +42,7 @@ import {
 import { getCapabilities, getTransport } from './transport'
 import { LoadingState } from './components/ui'
 import { CommandPalette } from './components/CommandPalette'
+import { ImageLightboxHost } from './components/ImageLightbox'
 import { MarkdownContent } from './components/MarkdownContent'
 import { OfflineBanner } from './components/OfflineBanner'
 import { RouteErrorBoundary } from './components/RouteErrorBoundary'
@@ -345,6 +347,13 @@ function AppShell(): React.JSX.Element {
     }
   }
 
+  const [pwaUpdateReady, setPwaUpdateReady] = useState(false)
+  const [pwaUpdateDismissed, setPwaUpdateDismissed] = useState(false)
+
+  useEffect(() => {
+    return onPwaUpdateAvailable(() => setPwaUpdateReady(true))
+  }, [])
+
   const pathnameRef = useRef(location.pathname)
   pathnameRef.current = location.pathname
   const shellModalsRef = useRef({
@@ -591,6 +600,25 @@ function AppShell(): React.JSX.Element {
       )}
       <main className="workspace" id="main-content">
         <OfflineBanner />
+        {pwaUpdateReady && !pwaUpdateDismissed && (
+          <div className="update-banner" role="status" aria-live="polite">
+            <div className="update-banner-main">
+              <SparkleIcon size={16} aria-hidden className="update-banner-icon" />
+              <div className="update-banner-copy">
+                <strong>发现题舟新版本</strong>
+                <span>刷新页面即可加载最新题库渲染与功能改进，当前学习记录不受影响</span>
+              </div>
+            </div>
+            <div className="update-banner-actions">
+              <Button appearance="primary" size="small" onClick={() => window.location.reload()}>
+                立即刷新
+              </Button>
+              <Button appearance="subtle" size="small" onClick={() => setPwaUpdateDismissed(true)}>
+                稍后
+              </Button>
+            </div>
+          </div>
+        )}
         {error && (
           <div className="global-message">
             <MessageBar intent="error">
@@ -911,6 +939,7 @@ export function App(): React.JSX.Element {
   return (
     <FluentProvider theme={theme} className="app-provider">
       <AppShell />
+      <ImageLightboxHost />
     </FluentProvider>
   )
 }

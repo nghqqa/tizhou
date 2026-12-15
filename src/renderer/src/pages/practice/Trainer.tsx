@@ -15,7 +15,8 @@ import {
   PaintBrushIcon,
   PencilSimpleIcon,
   SkipForwardIcon,
-  SquaresFourIcon
+  SquaresFourIcon,
+  WarningCircleIcon
 } from '@phosphor-icons/react'
 import type {
   AttemptResult,
@@ -37,6 +38,7 @@ import {
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { MobileMaterialSheet } from '../../components/MobileMaterialSheet'
 import { QuestionEditDialog } from '../../components/QuestionEditDialog'
+import { QuestionFeedbackDialog } from '../../components/QuestionFeedbackDialog'
 import { QuestionNavigatorGrid } from '../../components/QuestionNavigatorGrid'
 import { QuestionOptionList } from '../../components/QuestionOptionList'
 import { QuestionTopBar } from '../../components/QuestionTopBar'
@@ -56,7 +58,7 @@ import { triggerHaptic } from '../../platform/capacitor-bridge'
 import { streamAiAsk } from '../../services/ai-stream'
 import { hasPreviousScreen } from '../../services/navigation'
 import { hasOpenModal } from '../../services/shortcuts'
-import { getCapabilities } from '../../transport'
+import { getCapabilities, getTransport } from '../../transport'
 import {
   formatMaterialSource,
   isDataAnalysisCategory,
@@ -179,6 +181,7 @@ export function Trainer({
   const [enqueuedIds, setEnqueuedIds] = useState<string[]>([])
   const [rapidAdvancePending, setRapidAdvancePending] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
   // 移动端专用：长材料阅读面板开合、题卡抽屉开合（桌面端不渲染对应结构）
   const [materialOpen, setMaterialOpen] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -1444,8 +1447,8 @@ export function Trainer({
                   草稿纸
                 </Button>
                 <span className="toolbar-sep" aria-hidden="true" />
-                {/* 就地勘误要写回本地 Markdown：网页端的只读题库整颗按钮都不出现（桌面端保持原样，含不可编辑时的禁用态） */}
-                {getCapabilities().localVault && (
+                {/* 就地勘误要写回本地 Markdown：桌面端展示勘误，网页端/App 端提供轻量「反馈本题」 */}
+                {getCapabilities().localVault ? (
                   <Button
                     size="small"
                     appearance="subtle"
@@ -1463,6 +1466,21 @@ export function Trainer({
                   >
                     勘误
                   </Button>
+                ) : (
+                  Boolean(getTransport().feedback) && (
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      icon={<WarningCircleIcon />}
+                      title="反馈本题答案、题干或图片问题"
+                      onClick={() => {
+                        cancelRapidAdvance()
+                        setFeedbackOpen(true)
+                      }}
+                    >
+                      反馈
+                    </Button>
+                  )
                 )}
                 <Button
                   size="small"
@@ -1667,6 +1685,18 @@ export function Trainer({
             >
               {uncertain ? '取消待查' : '不确定'}
             </Button>
+            {mobile && !getCapabilities().localVault && Boolean(getTransport().feedback) && (
+              <Button
+                appearance="subtle"
+                icon={<WarningCircleIcon />}
+                onClick={() => {
+                  cancelRapidAdvance()
+                  setFeedbackOpen(true)
+                }}
+              >
+                反馈
+              </Button>
+            )}
           </div>
           {/* 移动端提交 / 下一题挪进贴底操作栏（trainer-primary），避免页脚双份主按钮 */}
           {!mobile &&
@@ -1841,6 +1871,12 @@ export function Trainer({
         allowCalculator
         contextKey={sharedMaterialKey}
         onClose={() => setShowScratchpad(false)}
+      />
+      <QuestionFeedbackDialog
+        questionId={current?.id}
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        onSubmitted={() => showToast('已收到反馈，感谢帮助完善题库')}
       />
       <QuestionEditDialog
         question={current}

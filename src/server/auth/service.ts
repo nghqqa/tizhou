@@ -1,8 +1,16 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { localDateKeyOf } from '../../shared/datetime'
 import { sha256Hex } from '../../main/utils/common'
+import type { QuestionFeedbackReason } from '../../shared/server-protocol'
 import { burnPasswordCheck, hashPassword, verifyPassword } from './password'
 import type { AuthStore } from './store'
+
+const VALID_FEEDBACK_REASONS = new Set<QuestionFeedbackReason>([
+  'wrong_answer',
+  'typo_or_blank',
+  'image_issue',
+  'other'
+])
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const PASSWORD_MIN_LENGTH = 8
@@ -185,6 +193,98 @@ export class AuthService {
       createdAt: user.createdAt
     })
     return { ...session, merged: this.adoptGuest(current, user.id) }
+  }
+
+  /** 已登录正式账号修改密码：校验原密码后更新哈希、撤销旧会话并签发新会话 */
+  async changePassword(
+    session: AuthSession,
+    input: { currentPassword?: unknown; newPassword?: unknown }
+  ): Promise<AuthSessionResponse> {
+    if (session.identity.kind !== 'user')
+      throw new AuthError(403, '请先注册或登录正式账号后再修改密码')
+    if (typeof input.currentPassword !== 'string' || !input.currentPassword)
+      throw new AuthError(400, '请输入当前密码')
+    const newPassword = validatePassword(input.newPassword)
+    const user = this.store.findUserById(session.identity.userId)
+    let valid = false
+    if (user) valid = await verifyPassword(input.currentPassword, user.passwordHash)
+    else await burnPasswordCheck(input.currentPassword)
+    if (!user || !valid) throw new AuthError(401, '当前密码不正确', 'invalid-credentials')
+    const nextHash = await hashPassword(newPassword)
+    const now = this.now()
+    this.store.updateUserPassword(user.id, nextHash)
+    this.store.revokeAllForUser(user.id, now)
+    return this.issueSession(user.id, {
+      kind: 'user',
+      email: user.email,
+      createdAt: user.createdAt
+    })
+  }
+
+  /** 忘记密码时用「邮箱 + 未使用的恢复码」重设密码并直接登录 */
+  async resetPasswordWithRecoveryCode(
+    input: { email?: unknown; code?: unknown; newPassword?: unknown },
+    current?: AuthSession
+  ): Promise<AuthSessionResponse> {
+    const email = normalizeEmail(input.email)
+    const newPassword = validatePassword(input.newPassword)
+    const normalized = normalizeRecoveryCode(input.code)
+    const invalid = new AuthError(400, '邮箱或恢复码无效、已使用，请核对后重试', 'recovery-code')
+    const user = this.store.findUserByEmail(email)
+    const record =
+      normalized.length === RECOVERY_LENGTH
+        ? this.store.findRecoveryCode(hashRecoveryCode(normalized))
+        : undefined
+    // 解析恢复码真正归属的正式账号（兼容访客期生成后注册并入的情况）
+    let codeOwnerUserId: string | undefined
+    if (record && !record.used && record.expiresAt > this.now()) {
+      if (this.store.findUserById(record.userId)) {
+        codeOwnerUserId = record.userId
+      } else {
+        const guest = this.store.getGuest(record.userId)
+        if (guest?.mergedInto) codeOwnerUserId = guest.mergedInto
+      }
+    }
+    if (!user || !record || codeOwnerUserId !== user.id) {
+      await burnPasswordCheck(newPassword)
+      throw invalid
+    }
+    const nextHash = await hashPassword(newPassword)
+    const now = this.now()
+    this.store.updateUserPassword(user.id, nextHash)
+    this.store.revokeAllForUser(user.id, now)
+    this.store.markRecoveryCodeUsed(record.codeHash, now)
+    const session = this.issueSession(user.id, {
+      kind: 'user',
+      email: user.email,
+      createdAt: user.createdAt
+    })
+    return { ...session, merged: this.adoptGuest(current, user.id) }
+  }
+
+  /** 提交题目勘误反馈（网页端/App 端只读题库专用）：写入 auth.sqlite 的 question_reports 表便于运营排查 */
+  submitQuestionFeedback(
+    session: AuthSession,
+    input: { questionId?: unknown; reason?: unknown; detail?: unknown }
+  ): { id: string; createdAt: string } {
+    const questionId = typeof input.questionId === 'string' ? input.questionId.trim() : ''
+    if (!questionId || questionId.length > 200) throw new AuthError(400, '题目编号无效')
+    const reason =
+      typeof input.reason === 'string' ? (input.reason.trim() as QuestionFeedbackReason) : ''
+    if (!VALID_FEEDBACK_REASONS.has(reason as QuestionFeedbackReason))
+      throw new AuthError(400, '请选择有效的反馈类型')
+    const detail = typeof input.detail === 'string' ? input.detail.trim().slice(0, 500) : ''
+    const id = randomUUID()
+    const createdAt = this.now()
+    this.store.createQuestionReport({
+      id,
+      userId: session.identity.userId,
+      questionId,
+      reason,
+      detail,
+      createdAt
+    })
+    return { id, createdAt }
   }
 
   /** 用登录令牌换出身份。令牌无效、已撤销、已过期，或它属于一个已并入别的账号的访客时返回 undefined */

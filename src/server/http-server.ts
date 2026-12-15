@@ -20,6 +20,7 @@ import {
   EVENTS_TICKET_PATH,
   HEALTH_PATH,
   OFFLINE_PACKS_PATH,
+  QUESTION_FEEDBACK_PATH,
   RPC_PATH,
   SSE_TICKET_QUERY,
   type AiPolicyView,
@@ -48,7 +49,7 @@ import {
 import { type CatalogSummary, openCatalog } from './bank/catalog'
 import { AiPolicy, type AiPolicyConfig, resolveAiPolicy } from './ai-policy'
 import { EventHub, SseTickets, type SseChannel } from './events'
-import { readBearerToken, readJsonBody, sendJson } from './http-utils'
+import { clientAddressOf, readBearerToken, readJsonBody, sendJson } from './http-utils'
 import { buildOfflinePack } from './offline-packs'
 import { RpcError, createWebHandlerTable, parseRpcRequest } from './rpc'
 import { resolveSecretCipher, warnInsecureSecret } from './secret-key'
@@ -56,7 +57,7 @@ import { StaticSite } from './static-files'
 import { RateLimiter } from './auth/rate-limit'
 import { handleAuthRequest } from './auth/routes'
 import { AuthStore } from './auth/store'
-import { type AuthSession, AuthService } from './auth/service'
+import { AuthError, type AuthSession, AuthService } from './auth/service'
 import { mergeLearningData } from './users/merge'
 import { UserStore, type UserServicesFactory } from './users/user-store'
 
@@ -843,6 +844,31 @@ export async function createWorkbenchServer(
       if (pathname === OFFLINE_PACKS_PATH) {
         if (method !== 'GET') return methodNotAllowed(res, cors, 'GET')
         return handleOfflinePack(req, res, url, cors)
+      }
+      if (pathname === QUESTION_FEEDBACK_PATH) {
+        if (method !== 'POST') return methodNotAllowed(res, cors, 'POST')
+        const session = requireSession(req)
+        if (!attemptLimiter.allow(`feedback:${clientAddressOf(req, trustProxy)}`))
+          throw new RpcError(429, '反馈过于频繁，请稍后再试', 'rate-limited')
+        const parsed = await readJsonBody(req, maxBodyBytes)
+        if (!parsed.ok) throw parsed.error
+        const body =
+          parsed.body !== null && typeof parsed.body === 'object' && !Array.isArray(parsed.body)
+            ? (parsed.body as Record<string, unknown>)
+            : {}
+        try {
+          const created = auth.submitQuestionFeedback(session, body)
+          return sendJson(res, 200, { ok: true, ...created }, cors)
+        } catch (error) {
+          if (error instanceof AuthError)
+            return sendJson(
+              res,
+              error.status,
+              { ok: false, error: error.message, code: error.code },
+              cors
+            )
+          throw error
+        }
       }
       if (pathname === ASSETS_PATH) {
         // 题库图片是全体用户相同的公共内容，且 <img> 发不出 Authorization 头：不要求登录，只受来源校验约束
