@@ -6,7 +6,7 @@
   <a href="https://github.com/nghqqa/tizhou/releases/latest"><img src="https://img.shields.io/github/v/release/nghqqa/tizhou?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" alt="最新版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f855a.svg" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%2F11-0078D4" alt="Windows 10/11">
-  <img src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-1160%2B%20%E9%A1%B9%E5%8D%95%E5%85%83%20%2B%2048%20E2E-brightgreen" alt="1160+ 项单元测试与 48 项 E2E">
+  <img src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-1170%2B%20%E9%A1%B9%E5%8D%95%E5%85%83%20%2B%2048%20E2E-brightgreen" alt="1170+ 项单元测试与 48 项 E2E">
 </p>
 
 **题舟** 是一个**本地优先**的开源考公学习工作台：学习数据存在你自己的电脑上，无广告、无推送、无遥测；题库由你自己导入，扫描版题本 PDF 也能一键转成结构化题库；内置可选**备考规划 Agent**与透明的**本机长期学习记忆**（五协议 Tool Calling + 人工审批门禁），不装模型也能完整离线刷题。
@@ -100,7 +100,9 @@
 题舟内置示例题库供体验。以下第三方题库由上游项目提供，题舟不随应用分发。请按各项目的使用条款获取资料，再参照上方指南导入本地。
 
 - **行测真题**：`ERRRC/xingcezhenti` 整理了行测题目、配图与解析，供个人学习使用。整库转载或镜像须事先取得书面授权。[项目主页](https://github.com/ERRRC/xingcezhenti) · [使用条款](https://github.com/ERRRC/xingcezhenti/blob/main/LICENSE)
+- **行测/申论拓展真题与补全**：`ProfessorZhi/gwy-zhenti` 收录历年行测与申论完整真题材料及参考答案，可供个人学习与题库补全校对。[项目主页](https://github.com/ProfessorZhi/gwy-zhenti)
 - **申论真题与材料**：`ERRRC/kaogong-shuati` 收录了申论题目及配套材料。上游注明题库数据仅供个人学习备考，请勿商用或二次分发。[项目主页及版权说明](https://github.com/ERRRC/kaogong-shuati#readme)
+- **逻辑推理与片段阅读扩展**：`csitfun/LogiQA2.0_Chinese` 提供高质量中文逻辑与阅读理解评测集（CC BY-NC-SA 4.0，仅供非商业学习研究）。[项目主页](https://github.com/csitfun/LogiQA2.0_Chinese)
 
 ## 隐私承诺
 
@@ -134,8 +136,8 @@ src/
 ├── shared/            类型契约、Prompt 协议、OCR 解析器
 ├── server/            Node 服务端与题库发布脚本（供网页端使用）
 └── preload/           IPC 桥
-tools/                 OCR worker（Python）、直导脚本、打包烟雾测试
-tests/                 Vitest 单元测试（1160+ 项通过，含真实 OCR、服务端隔离与 Agent 运行时集成测试）
+tools/                 OCR worker（Python）、直导与题库扩容脚本、打包烟雾测试
+tests/                 Vitest 单元测试（1170+ 项通过，含真实 OCR、服务端隔离与 Agent 运行时集成测试）
 docs/                  用户手册、导入指南、UAT 清单、架构文档
 ```
 
@@ -156,7 +158,7 @@ npm run release        # 一键发版流水线（门禁→打包→双端推送�
 
 **网页端、移动端与服务端**
 
-在线网页端已上线于 [tizhou.nghqqa.cn/app/](https://tizhou.nghqqa.cn/app/)，支持桌面浏览器、手机 / iPad 响应式 PWA 与 Android 预览版 APK。本地也可把 Markdown 题库发布成服务端只读题库后自托管运行：
+在线网页端已上线于 [tizhou.nghqqa.cn/app/](https://tizhou.nghqqa.cn/app/)（当前挂载超 7 万道真题、770+ 套完整行测模考卷与 228 篇方法/知识文档），支持桌面浏览器、手机 / iPad 响应式 PWA 与 Android 预览版 APK。本地也可把 Markdown 题库发布成服务端只读题库后自托管运行：
 
 ```bash
 npm run server:build-bank -- --vault "E:\path\to\your-vault"   # 发布题库：catalog.sqlite + assets/ + asset-manifest.json

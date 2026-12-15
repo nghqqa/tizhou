@@ -184,7 +184,7 @@ const FAQ = [
   },
   {
     q: '题库从哪里来？软件自带题目吗？',
-    a: 'Windows 桌面端开源安装包内置示例库用于体验功能，正式备考支持导入你自己的题本 PDF（扫描件走本地 OCR）或直连 Markdown 题库目录。本站部署的在线网页端（/app/）已挂载只读题库供直接刷题与体验，打开浏览器即可使用。'
+    a: 'Windows 桌面端开源安装包内置示例库用于体验功能，正式备考支持导入你自己的题本 PDF（扫描件走本地 OCR）或直连 Markdown 题库目录。本站部署的在线网页端（/app/）与 Android 预览版已预置超 7 万道真题、770+ 套完整行测真题模考卷、3,300+ 篇材料完整的申论真题与参考答案，以及 228 篇行测/申论知识与方法文档，打开浏览器即可直接开刷。'
   },
   {
     q: '必须配置 AI 模型吗？',
@@ -664,9 +664,7 @@ export function App(): React.JSX.Element {
                   <div className="dl-buttons">
                     <a className="btn btn-primary" href={release.webApp.url}>
                       立即在线刷题
-                      <span className="btn-sub">
-                        手机 / iPad / 电脑浏览器免安装直用 · 支持离线题包
-                      </span>
+                      <span className="btn-sub">7 万+ 真题与方法库免安装直用 · 支持离线题包</span>
                     </a>
                     <a className="btn btn-ghost" href={downloadCnbHref}>
                       下载 Windows 桌面版 v{release.version}
