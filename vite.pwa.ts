@@ -31,16 +31,12 @@ export function resolveApiOrigin(apiBaseUrl?: string): string | undefined {
  *  1. 放宽 img-src（blob: 离线题图）与 frame-src（blob: 打印预览）；
  *  2. 若配置了外部 VITE_API_BASE_URL，自动把该后端 origin 加入 img-src 与 connect-src，
  *     避免 App 或分域名部署时 API / SSE / 题图被 CSP 拦截 */
-export function buildWebCsp(apiBaseUrl?: string): string {
+export function buildWebCsp(apiBaseUrl?: string, options?: { allowLocalDev?: boolean }): string {
   const apiOrigin = resolveApiOrigin(apiBaseUrl)
   const imgSources = ["'self'", 'data:', 'blob:']
-  const connectSources = [
-    "'self'",
-    'http://localhost:*',
-    'http://127.0.0.1:*',
-    'ws://localhost:*',
-    'ws://127.0.0.1:*'
-  ]
+  const connectSources = options?.allowLocalDev
+    ? ["'self'", 'http://localhost:*', 'http://127.0.0.1:*', 'ws://localhost:*', 'ws://127.0.0.1:*']
+    : ["'self'"]
   if (apiOrigin) {
     if (!imgSources.includes(apiOrigin)) imgSources.push(apiOrigin)
     if (!connectSources.includes(apiOrigin)) connectSources.push(apiOrigin)
@@ -93,22 +89,24 @@ export function computeWebSourceHash(): string {
 
 /** 注入 PWA 元数据并放宽 CSP：manifest / apple 触屏图标 / favicon / iOS 站点行为 /
  *  一深一浅两条 theme-color（运行时由 services/theme-color.ts 再按当前主题改写） */
-function transformWebIndexHtml(html: string, apiBaseUrl?: string): string {
+function transformWebIndexHtml(html: string, apiBaseUrl?: string, allowLocalDev = false): string {
   if (!html.includes(CSP_ORIGINAL)) {
     throw new Error(
       'index.html 里的 CSP 与 vite.pwa.ts 期望的原文不一致：请同步更新 CSP_ORIGINAL/buildWebCsp，避免 CSP 放宽静默失效'
     )
   }
-  return html.replace(CSP_ORIGINAL, buildWebCsp(apiBaseUrl))
+  return html.replace(CSP_ORIGINAL, buildWebCsp(apiBaseUrl, { allowLocalDev }))
 }
 
 export default function webPwa(): Plugin {
   let apiBaseUrl: string | undefined = process.env.VITE_API_BASE_URL
+  let allowLocalDev = false
   return {
     name: 'tizhou-web-pwa',
     configResolved(config) {
       const fromViteEnv = (config.env as Record<string, string | undefined>).VITE_API_BASE_URL
       apiBaseUrl = fromViteEnv ?? process.env.VITE_API_BASE_URL
+      allowLocalDev = config.command === 'serve'
     },
     transformIndexHtml(html) {
       const tags = [
@@ -162,7 +160,7 @@ export default function webPwa(): Plugin {
           injectTo: 'head' as const
         }
       ]
-      return { html: transformWebIndexHtml(html, apiBaseUrl), tags }
+      return { html: transformWebIndexHtml(html, apiBaseUrl, allowLocalDev), tags }
     },
     generateBundle(_options, bundle) {
       // 预缓存清单：入口页、manifest、本次产物的全部 js/css 与图标（publicDir 的文件不进 bundle，从磁盘列）

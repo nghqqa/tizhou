@@ -116,14 +116,14 @@
 
 **技术栈**
 
-| 层       | 技术                                                                                              |
-| -------- | ------------------------------------------------------------------------------------------------- |
-| 桌面框架 | Electron 43（electron-vite 构建）                                                                 |
-| 界面     | React 19 + Fluent UI 9，宣纸白 / 墨黑双主题                                                       |
-| 数据     | SQLite（学习记录）+ Markdown（题库与知识文档）                                                    |
-| OCR      | RapidOCR（PP-OCR 同源 ONNX 模型，本地离线）+ pypdfium2                                            |
-| 更新     | electron-updater + GitHub Releases                                                                |
-| 网页端   | 复用同一套 React 界面（Vite 独立构建到 `dist-web/`）+ Node 内置 http 服务端（多端改造，开发预览） |
+| 层           | 技术                                                                                                  |
+| ------------ | ----------------------------------------------------------------------------------------------------- |
+| 桌面框架     | Electron 43（electron-vite 构建）                                                                     |
+| 界面         | React 19 + Fluent UI 9，宣纸白 / 墨黑双主题                                                           |
+| 数据         | SQLite（学习记录）+ Markdown（题库与知识文档）                                                        |
+| OCR          | RapidOCR（PP-OCR 同源 ONNX 模型，本地离线）+ pypdfium2                                                |
+| 更新         | electron-updater + GitHub Releases                                                                    |
+| 网页端 / App | 复用同一套 React 界面（Vite 独立构建到 `dist-web/`，PWA + Capacitor 原生封装）+ Node 内置 http 服务端 |
 
 **项目结构**
 
@@ -135,7 +135,7 @@ src/
 ├── server/            Node 服务端与题库发布脚本（供网页端使用）
 └── preload/           IPC 桥
 tools/                 OCR worker（Python）、直导脚本、打包烟雾测试
-tests/                 Vitest 单元测试（1013 项通过，含真实 OCR 与 Agent 运行时集成测试）
+tests/                 Vitest 单元测试（1160+ 项通过，含真实 OCR、服务端隔离与 Agent 运行时集成测试）
 docs/                  用户手册、导入指南、UAT 清单、架构文档
 ```
 
@@ -154,9 +154,9 @@ npm run smoke:packaged # 打包后烟雾测试（输出到 dist-smoke/，不影�
 npm run release        # 一键发版流水线（门禁→打包→双端推送与 CI→双源上架→匿名校验→官网同步）
 ```
 
-**网页端与服务端（多端改造，开发预览）**
+**网页端、移动端与服务端**
 
-把现有的本地 Markdown 题库发布成服务端只读题库，再用浏览器访问同一套界面：
+在线网页端已上线于 [tizhou.nghqqa.cn/app/](https://tizhou.nghqqa.cn/app/)，支持桌面浏览器、手机 / iPad 响应式 PWA 与 Android 预览版 APK。本地也可把 Markdown 题库发布成服务端只读题库后自托管运行：
 
 ```bash
 npm run server:build-bank -- --vault "E:\path\to\your-vault"   # 发布题库：catalog.sqlite + assets/ + asset-manifest.json

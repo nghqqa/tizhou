@@ -59,11 +59,11 @@ bash website/deploy/deploy.sh --no-build # 仅发布（dist 已构建好时）
 同时会根据 `website/src/release.ts` 自动同步 `/etc/nginx/snippets/tizhou-redirects.conf`（`/go/download-cnb` 等 302 跳转），经 `nginx -t` 校验后再重载。
 回滚时把 `.old` 目录（如尚在）或任一历史 `dist` 重新上传即可。
 
-## 3.5 查看官网访问量与下载转化率（零 Cookie / 零前端埋点）
+## 3.5 查看官网访问量与下载转化率（仓库零第三方埋点）
 
-提供三种查看方式（均共用同一套日志解析口径）：
+仓库内官网静态代码本身**零 Cookie、零第三方统计脚本**；提供三种日志统计方式（均共用同一套 Nginx 访问日志解析口径）：
 
-1. **线上私有看板（推荐手机/电脑随时打开）**：访问 `https://tizhou.nghqqa.cn/stats?key=<你的密钥>`（密钥仅保存在服务器 `/etc/tizhou-stats.env`，切勿提交进仓库；未携带正确密钥一律返回 404，Nginx `location ^~ /stats` 已设 `access_log off` 防止密钥落盘或污染访问计数）。
+1. **线上私有看板（可选独立服务）**：若已在服务器启用 `tizhou-stats.service`，可访问 `https://tizhou.nghqqa.cn/stats?key=<你的密钥>`（密钥仅保存在服务器 `/etc/tizhou-stats.env`，切勿提交进仓库；未启用该服务或未携带正确密钥一律返回 404，Nginx `location ^~ /stats` 已设 `access_log off` 防止密钥落盘或污染访问计数）。
 2. **本地一键可视化看板**：
 
 ```bash
@@ -80,6 +80,8 @@ npm run website:stats -- --days 30    # 查看近 30 天
 
 推广投放时在官网链接后附带 `?from=渠道名`（如 `https://tizhou.nghqqa.cn/?from=xhs`），
 点击下载按钮会自动携带至 `/go/download-cnb?from=xhs`，统计报表即可按渠道核算访问 UV 与下载转化率。
+
+> 如站长需要实时页面统计，可在运维层通过 Nginx `sub_filter` 注入自建隐私友好脚本（例如 `pulse.js` / Umami），与官网仓库源码保持解耦，发版覆盖目录不会相互干扰。
 
 ## 4. （可选）启用安装包直链镜像
 

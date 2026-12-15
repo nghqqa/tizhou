@@ -279,7 +279,7 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
                   onCompositionStart={search.handleCompositionStart}
                   onCompositionEnd={search.handleCompositionEnd}
                   onKeyDown={search.handleKeyDown}
-                  placeholder="标题、摘要、标签或正文关键词（空格分隔多词）"
+                  placeholder="搜索标题、摘要、标签或正文"
                 />
               </Field>
               {categoryBuckets.length > 1 && (

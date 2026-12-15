@@ -182,7 +182,9 @@ function TrainingRhythm({ dashboard }: { dashboard: DashboardData }): React.JSX.
           <span>
             {dashboard.totalQuestions > 0
               ? '完成第一组训练后开始记录'
-              : '导入题库并完成训练后开始记录'}
+              : getCapabilities().knowledgeBuilder
+                ? '导入题库并完成训练后开始记录'
+                : '题库就绪并完成训练后开始记录'}
           </span>
         </div>
       )}
@@ -217,7 +219,9 @@ function SubjectMastery({
             <strong>
               {dashboard.totalQuestions > 0
                 ? '完成第一组训练，开始建立能力画像'
-                : '导入题库后开始建立能力画像'}
+                : getCapabilities().knowledgeBuilder
+                  ? '导入题库后开始建立能力画像'
+                  : '题库就绪后开始建立能力画像'}
             </strong>
             <p>系统根据正确率和错题自动生成各科目掌握度。</p>
           </div>
@@ -342,7 +346,9 @@ export function DashboardPage(): React.JSX.Element {
   const [e2eCrash, setE2eCrash] = useState(false)
   if (e2eMode && e2eCrash) throw new Error('E2E：模拟页面渲染崩溃')
 
-  const plan = buildDashboardTodayPlan(dashboard)
+  const plan = buildDashboardTodayPlan(dashboard, {
+    canBuildKnowledge: getCapabilities().knowledgeBuilder
+  })
   const isEmptyBank = plan.state === 'empty-bank'
 
   return (
@@ -387,7 +393,9 @@ export function DashboardPage(): React.JSX.Element {
           <p className="dash-subtitle">
             {dashboard.totalQuestions > 0
               ? `知识库 ${dashboard.totalQuestions} 道题`
-              : '先导入题库，再开始训练'}
+              : getCapabilities().knowledgeBuilder
+                ? '先导入题库，再开始训练'
+                : '在线题库准备中'}
           </p>
           <div className="dash-countdown-row">
             {editingGoal ? (

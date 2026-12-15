@@ -1020,6 +1020,10 @@ code {
 }
 
 .footer-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 2px;
   color: #d9e2dc;
   text-decoration: none;
   font-size: 14px;

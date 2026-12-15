@@ -167,8 +167,30 @@
 }
 :root[data-shell='mobile'] .reading-scale-btn,
 :root[data-shell='mobile'] .reading-scale-value {
+  position: relative;
   min-block-size: 36px;
   min-inline-size: 36px;
+}
+:root[data-shell='mobile'] .reading-scale-btn::after,
+:root[data-shell='mobile'] .reading-scale-value::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+/* 文档翻页（上一篇/下一篇）与密码显隐图标按钮：保证移动端触控热区不小于 44×44px */
+:root[data-shell='mobile'] .doc-pager-actions .fui-Button {
+  min-inline-size: 40px;
+  min-block-size: 44px;
+}
+:root[data-shell='mobile'] .account-password-input .fui-Input__contentAfter .fui-Button {
+  position: relative;
+  min-inline-size: 36px;
+  min-block-size: 36px;
+}
+:root[data-shell='mobile'] .account-password-input .fui-Input__contentAfter .fui-Button::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
 }
 :root[data-shell='mobile']
   :where(input, textarea, select):not([type='checkbox'], [type='radio'], [type='range']) {

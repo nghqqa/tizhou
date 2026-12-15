@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
-import rehypeKatex from 'rehype-katex'
 import rehypeRaw from 'rehype-raw'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import type { Schema } from 'hast-util-sanitize'
@@ -30,7 +29,31 @@ const SANITIZE_SCHEMA: Schema = {
     th: [...(defaultSchema.attributes?.th ?? []), 'colspan', 'rowspan']
   }
 }
-const REHYPE_PLUGINS: PluggableList = [rehypeRaw, [rehypeSanitize, SANITIZE_SCHEMA], rehypeKatex]
+const BASE_REHYPE_PLUGINS: PluggableList = [rehypeRaw, [rehypeSanitize, SANITIZE_SCHEMA]]
+
+// KaTeX（约 272 KB JS + CSS）按需懒加载：只有检测到数学公式标记时才拉取，避免拖慢首页与无公式题目的首屏加载。
+// 加载完成后缓存稳定的插件数组引用，保证 ReactMarkdown 不会在父组件重渲染时整树重建。
+let katexRehypePlugins: PluggableList | null = null
+let katexLoadPromise: Promise<PluggableList> | null = null
+const MATH_HINT_RE = /class=["'][^"']*\bmath\b|\\\(|\\\[|\$[^$\n]+\$/
+
+function mightContainMath(text: string): boolean {
+  return MATH_HINT_RE.test(text)
+}
+
+function loadKatexPlugins(): Promise<PluggableList> {
+  if (katexRehypePlugins) return Promise.resolve(katexRehypePlugins)
+  if (!katexLoadPromise) {
+    katexLoadPromise = Promise.all([
+      import('rehype-katex'),
+      import('katex/dist/katex.min.css')
+    ]).then(([mod]) => {
+      katexRehypePlugins = [...BASE_REHYPE_PLUGINS, mod.default]
+      return katexRehypePlugins
+    })
+  }
+  return katexLoadPromise
+}
 
 // 资源 data URL 缓存：题目重渲染或重访时不再重复请求主进程
 const assetUrlCache = new Map<string, string>()
@@ -179,6 +202,24 @@ export function MarkdownContent(props: {
   className?: string
 }): React.JSX.Element {
   const normalizedContent = useMemo(() => normalizeQuestionMarkdown(props.content), [props.content])
+  const needsKatex = useMemo(() => mightContainMath(normalizedContent), [normalizedContent])
+  const [rehypePlugins, setRehypePlugins] = useState<PluggableList>(() =>
+    needsKatex && katexRehypePlugins ? katexRehypePlugins : BASE_REHYPE_PLUGINS
+  )
+  useEffect(() => {
+    if (!needsKatex) return
+    if (katexRehypePlugins) {
+      setRehypePlugins(katexRehypePlugins)
+      return
+    }
+    let cancelled = false
+    void loadKatexPlugins().then((plugins) => {
+      if (!cancelled) setRehypePlugins(plugins)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [needsKatex])
   const components = useMemo(
     () => ({
       img: ({ src, alt }: { src?: string; alt?: string }) => (
@@ -191,7 +232,7 @@ export function MarkdownContent(props: {
     <div className={`markdown ${props.className ?? ''}`}>
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
+        rehypePlugins={rehypePlugins}
         components={components}
       >
         {normalizedContent}

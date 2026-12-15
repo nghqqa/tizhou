@@ -635,7 +635,7 @@ export async function createWorkbenchServer(
         // 这类预期内的失败走 HTTP 200 + ok:false 信封：浏览器不会把它当成资源加载失败写进控制台，
         // 与桌面端 IPC 拒绝的表现一致；协议层错误（JSON 不合法、越权、超限、超配额）才使用 4xx 状态码
         if (error instanceof RpcError) sendFailed(res, error, cors)
-        else sendJson(res, 200, { ok: false, error: errorMessage(error) }, cors)
+        else sendJson(res, 200, { ok: false, error: sanitizeClientError(error, log) }, cors)
       } finally {
         store.release(userId)
       }
@@ -977,8 +977,21 @@ export async function createWorkbenchServer(
   }
 }
 
+const INTERNAL_ERROR_LEAK_RE =
+  /\b(?:SQLITE_[A-Z0-9_]+|ENOENT|EACCES|EPERM|EISDIR|EBUSY|EMFILE)\b|[A-Za-z]:\\|\/(?:opt|var|etc|home|Users|tmp|root)\//
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** 面向客户端的错误脱敏：业务提示原文返回，疑似泄露底层 SQLite/系统路径的异常仅记服务端日志 */
+function sanitizeClientError(error: unknown, log: (line: string) => void): string {
+  const raw = errorMessage(error)
+  if (INTERNAL_ERROR_LEAK_RE.test(raw)) {
+    log(`拦截内部异常细节：${raw}`)
+    return '服务暂时异常，请稍后重试'
+  }
+  return raw
 }
 
 function sendFailed(res: ServerResponse, error: RpcError, cors: Record<string, string>): void {

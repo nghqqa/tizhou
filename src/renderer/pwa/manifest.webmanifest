@@ -1,6 +1,8 @@
 {
+  "id": "./",
   "name": "题舟 · 题海行舟",
   "short_name": "题舟",
+  "description": "面向公务员考试行测与申论的刷题、错题复习与模拟考试工作台",
   "lang": "zh-CN",
   "start_url": "./",
   "scope": "./",
@@ -9,6 +11,29 @@
   "background_color": "#f5f1e8",
   "theme_color": "#f5f1e8",
   "orientation": "any",
+  "shortcuts": [
+    {
+      "name": "专项刷题",
+      "short_name": "刷题",
+      "description": "按科目与模块开始专项训练",
+      "url": "./#/practice",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "错题复习",
+      "short_name": "错题",
+      "description": "复习到期错题与导出错题本",
+      "url": "./#/review",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "模拟考试",
+      "short_name": "模考",
+      "description": "按真题卷或自动组卷限时模考",
+      "url": "./#/exam",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ],
   "icons": [
     {
       "src": "./icons/icon-192.png",

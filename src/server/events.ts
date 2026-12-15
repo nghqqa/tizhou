@@ -27,12 +27,18 @@ function channelKey(userId: string, clientId: string): string {
   return `${userId}\u0000${clientId}`
 }
 
+/** 单用户允许同时保持的最大 SSE 连接数（多标签页 + 重连窗口富余），超出时淘汰最早连接 */
+export const DEFAULT_MAX_SSE_PER_USER = 8
+
 /**
  * 在线标签页的 SSE 连接表。业务事件按「用户 + clientId」精确投递给发起请求的那个标签页；
  * 设置变更只推给同一个用户的全部连接。这里没有任何跨用户的投递接口
  */
 export class EventHub {
   private readonly channels = new Map<string, Set<SseChannel>>()
+  private readonly userOrder = new Map<string, Array<{ key: string; channel: SseChannel }>>()
+
+  constructor(private readonly maxConnectionsPerUser: number = DEFAULT_MAX_SSE_PER_USER) {}
 
   /** 在线连接数（同一个标签页重连期间可能短暂出现两条） */
   get connectionCount(): number {
@@ -43,25 +49,50 @@ export class EventHub {
 
   /** 某个用户当前的在线连接数 */
   connectionCountOf(userId: string): number {
-    let total = 0
-    for (const [key, set] of this.channels) if (key.startsWith(`${userId}\u0000`)) total += set.size
-    return total
+    return this.userOrder.get(userId)?.length ?? 0
   }
 
   /** 登记一条连接，返回注销函数（连接断开时必须调用，否则会泄漏） */
   register(userId: string, clientId: string, channel: SseChannel): () => void {
     const key = channelKey(userId, clientId)
+    let order = this.userOrder.get(userId)
+    if (!order) {
+      order = []
+      this.userOrder.set(userId, order)
+    }
+    while (order.length >= this.maxConnectionsPerUser) {
+      const oldest = order.shift()!
+      const oldestSet = this.channels.get(oldest.key)
+      if (oldestSet) {
+        oldestSet.delete(oldest.channel)
+        if (oldestSet.size === 0) this.channels.delete(oldest.key)
+      }
+      try {
+        oldest.channel.close?.()
+      } catch {
+        // 旧连接已经断开
+      }
+    }
     let set = this.channels.get(key)
     if (!set) {
       set = new Set()
       this.channels.set(key, set)
     }
     set.add(channel)
+    const entry = { key, channel }
+    order.push(entry)
     return () => {
       const current = this.channels.get(key)
-      if (!current) return
-      current.delete(channel)
-      if (current.size === 0) this.channels.delete(key)
+      if (current) {
+        current.delete(channel)
+        if (current.size === 0) this.channels.delete(key)
+      }
+      const userList = this.userOrder.get(userId)
+      if (userList) {
+        const idx = userList.indexOf(entry)
+        if (idx >= 0) userList.splice(idx, 1)
+        if (userList.length === 0) this.userOrder.delete(userId)
+      }
     }
   }
 
@@ -91,6 +122,7 @@ export class EventHub {
    *  不再让它的连接挂到客户端自己发现为止。返回断开的连接数 */
   closeUser(userId: string): number {
     const prefix = `${userId}\u0000`
+    this.userOrder.delete(userId)
     let closed = 0
     for (const [key, set] of this.channels) {
       if (!key.startsWith(prefix)) continue

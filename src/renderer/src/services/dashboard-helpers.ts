@@ -86,7 +86,11 @@ export function buildPracticeRoute(options: {
   return `/practice?${params.toString()}`
 }
 
-export function buildDashboardTodayPlan(dashboard: DashboardData): DashboardTodayPlan {
+export function buildDashboardTodayPlan(
+  dashboard: DashboardData,
+  options?: { canBuildKnowledge?: boolean }
+): DashboardTodayPlan {
+  const canBuildKnowledge = options?.canBuildKnowledge ?? true
   const target = Math.max(1, Math.round(dashboard.dailyTarget || 30))
   const completed = Math.max(0, Math.round(dashboard.todayAttempts))
   const remaining = Math.max(0, target - completed)
@@ -107,21 +111,30 @@ export function buildDashboardTodayPlan(dashboard: DashboardData): DashboardToda
         ? '今日作答不足 1 分钟'
         : '今日尚未作答'
 
-  // 1. 题库为空：优先引导导入题库或连接本地知识库
+  // 1. 题库为空：桌面端引导导入题库或连接本地知识库，网页端避免指向不可用的 /knowledge-builder
   if (dashboard.totalQuestions <= 0) {
     return {
       state: 'empty-bank',
       eyebrow: '准备题库',
       headline: '当前题库暂无题目',
-      detail: '先导入 PDF、Word 或 Markdown 资料，或在应用设置中连接本地知识库目录',
-      primaryAction: {
-        label: '导入题库',
-        to: '/knowledge-builder'
-      },
-      secondaryImportAction: {
-        label: '连接本地题库',
-        to: '/settings'
-      },
+      detail: canBuildKnowledge
+        ? '先导入 PDF、Word 或 Markdown 资料，或在应用设置中连接本地知识库目录'
+        : '当前在线题库暂无可用题目，请稍后刷新或查看应用设置中的题库状态',
+      primaryAction: canBuildKnowledge
+        ? {
+            label: '导入题库',
+            to: '/knowledge-builder'
+          }
+        : {
+            label: '查看题库状态',
+            to: '/settings'
+          },
+      secondaryImportAction: canBuildKnowledge
+        ? {
+            label: '连接本地题库',
+            to: '/settings'
+          }
+        : undefined,
       recommendCount: 0,
       estimatedMinutes: 0,
       dailyGoal: {
@@ -130,7 +143,7 @@ export function buildDashboardTodayPlan(dashboard: DashboardData): DashboardToda
         remaining,
         completedRatio,
         achieved,
-        detail: '导入题库后开始记录'
+        detail: canBuildKnowledge ? '导入题库后开始记录' : '题库就绪后开始记录'
       },
       accuracyDetail,
       minutesDetail

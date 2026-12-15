@@ -128,9 +128,10 @@
 }
 .document-item small {
   margin-top: 4px;
+  padding-bottom: 1px;
   color: var(--tz-ink-3);
   font-size: var(--tz-text-xs);
-  line-height: 1.45;
+  line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;

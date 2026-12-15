@@ -465,16 +465,19 @@ describe('Web / Capacitor 跨源 CSP 生成（vite.pwa.ts）', () => {
 
     const csp = buildWebCsp('https://api.tizhou.example.com/prefix')
     expect(csp).toContain("img-src 'self' data: blob: https://api.tizhou.example.com")
-    expect(csp).toContain(
-      "connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* https://api.tizhou.example.com"
-    )
+    expect(csp).toContain("connect-src 'self' https://api.tizhou.example.com")
+    expect(csp).not.toContain('localhost:*')
     expect(csp).toContain("frame-src 'self' blob:")
   })
 
-  it('未配置外部 API 地址时保持默认 CSP，不注入非法来源', () => {
+  it('未配置外部 API 地址时生产 CSP 收紧为同源，开发模式才放行 localhost', () => {
     const csp = buildWebCsp('')
     expect(csp).toContain("img-src 'self' data: blob:;")
-    expect(csp).toContain(
+    expect(csp).toContain("connect-src 'self'")
+    expect(csp).not.toContain('localhost:*')
+
+    const devCsp = buildWebCsp('', { allowLocalDev: true })
+    expect(devCsp).toContain(
       "connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
     )
   })

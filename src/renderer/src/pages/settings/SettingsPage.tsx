@@ -416,9 +416,11 @@ export function SettingsPage(): React.JSX.Element {
             <Field label="主题">
               <Select
                 value={settings.theme}
-                onChange={(_, value) =>
-                  setSettings({ ...settings, theme: value.value as AppSettings['theme'] })
-                }
+                onChange={(_, value) => {
+                  const nextTheme = value.value as AppSettings['theme']
+                  setSettings((prev) => ({ ...prev, theme: nextTheme }))
+                  void updateSettings({ theme: nextTheme })
+                }}
               >
                 <option value="dark">深色</option>
                 <option value="light">浅色</option>

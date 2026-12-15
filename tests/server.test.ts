@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { AesGcmSecretCipher } from '../src/main/services/secret-cipher'
 import { ASSET_MANIFEST_FILE } from '../src/server/bank/assets'
 import { buildBank } from '../src/server/build-bank'
+import { EventHub } from '../src/server/events'
 import {
   createWorkbenchServer,
   type WorkbenchServerHandle,
@@ -1036,4 +1037,28 @@ describe('server:build-bank 与运行中的服务端', () => {
       }
     }
   )
+})
+
+describe('EventHub 单用户 SSE 连接上限', () => {
+  it('超过单用户连接上限时自动淘汰并关闭最早连接，不影响其他用户', () => {
+    const hub = new EventHub(2)
+    const closed: string[] = []
+    const makeChannel = (id: string) => ({
+      write: () => true,
+      close: () => {
+        closed.push(id)
+      }
+    })
+    hub.register('user-a', 'tab-1', makeChannel('a1'))
+    hub.register('user-a', 'tab-2', makeChannel('a2'))
+    hub.register('user-b', 'tab-1', makeChannel('b1'))
+    expect(hub.connectionCountOf('user-a')).toBe(2)
+    expect(hub.connectionCountOf('user-b')).toBe(1)
+
+    // 第 3 条连接挤掉最早的 a1
+    hub.register('user-a', 'tab-3', makeChannel('a3'))
+    expect(closed).toEqual(['a1'])
+    expect(hub.connectionCountOf('user-a')).toBe(2)
+    expect(hub.connectionCountOf('user-b')).toBe(1)
+  })
 })

@@ -1388,6 +1388,14 @@ export function Trainer({
                   <ClockIcon size={12} />
                   {showTimer ? timerText : '计时已隐藏'}
                 </button>
+                <button
+                  type="button"
+                  className="practice-timer"
+                  title={review ? '返回错题列表' : '退出当前训练回到选题面板（进度已自动保存）'}
+                  onClick={exitTraining}
+                >
+                  {review ? '退出复习' : '退出训练'}
+                </button>
               </span>
             </div>
             <ProgressBar value={(index + 1) / questions.length} />
