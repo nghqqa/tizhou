@@ -98,7 +98,16 @@ export const useAuthStore = create<AuthApi>()((set, get) => ({
         void useAppStore.getState().initialize()
       void get().refresh()
     })
-    await Promise.all([get().refresh(), startOfflineStore()])
+    const [, store] = await Promise.all([get().refresh(), startOfflineStore()])
+    const resolvedIdentity = get().identity
+    if (store && resolvedIdentity) {
+      store.setIdentity(resolvedIdentity)
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', () => {
+        if (!get().ai) void get().refresh()
+      })
+    }
   },
 
   async refresh(): Promise<void> {
@@ -117,8 +126,25 @@ export const useAuthStore = create<AuthApi>()((set, get) => ({
         error: ''
       })
     } catch (cause) {
-      // 核对失败（断网、服务端重启）不清空本地状态：下一次会话事件或页面操作会再核对
-      set({ loaded: true, error: cause instanceof Error ? cause.message : '账号信息加载失败' })
+      // 核对失败（断网、服务端重启）不清空本地状态：下一次会话事件或页面操作会再核对；
+      // 断网冷启动时从本机记住的会话身份兜底，保证已缓存离线题包作答不因身份缺失而静默丢失
+      let fallbackIdentity = get().identity
+      if (!fallbackIdentity) {
+        try {
+          fallbackIdentity = (await account.peekCachedIdentity?.()) ?? null
+          if (fallbackIdentity) {
+            lastSeenUserId = fallbackIdentity.userId
+            getOfflineStore()?.setIdentity(fallbackIdentity)
+          }
+        } catch {
+          fallbackIdentity = null
+        }
+      }
+      set({
+        ...(fallbackIdentity ? { identity: fallbackIdentity } : {}),
+        loaded: true,
+        error: cause instanceof Error ? cause.message : '账号信息加载失败'
+      })
     }
   },
 

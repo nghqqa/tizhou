@@ -29,6 +29,8 @@ export interface SessionChangeEvent {
 export interface AccountClient {
   /** 当前会话信息；还没有会话时先建立访客会话 */
   me(): Promise<AuthMeResponse>
+  /** 仅读取本地已缓存的身份（用于断网冷启动时保留离线队列归属，不发网络请求） */
+  peekCachedIdentity?(): Promise<AuthIdentity | null>
   login(email: string, password: string): Promise<AuthSessionResponse>
   register(email: string, password: string): Promise<AuthSessionResponse>
   logout(): Promise<void>

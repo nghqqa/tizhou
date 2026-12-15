@@ -926,10 +926,20 @@ export async function createWorkbenchServer(
         })
     )
     const maintenance = setInterval(() => {
-      tickets.sweep()
-      guestLimiter.sweep()
-      attemptLimiter.sweep()
-      sweep()
+      for (const [name, task] of [
+        ['tickets', () => tickets.sweep()],
+        ['guestLimiter', () => guestLimiter.sweep()],
+        ['attemptLimiter', () => attemptLimiter.sweep()],
+        ['runtime', () => sweep()]
+      ] as const) {
+        try {
+          task()
+        } catch (error) {
+          log(
+            `定时维护(${name})异常：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`
+          )
+        }
+      }
     }, MAINTENANCE_INTERVAL_MS)
     maintenance.unref?.()
     disposers.push(() => clearInterval(maintenance))

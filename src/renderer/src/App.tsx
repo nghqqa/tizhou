@@ -52,7 +52,7 @@ import { RouteErrorBoundary } from './components/RouteErrorBoundary'
 import { ShortcutHelpDialog } from './components/ShortcutHelpDialog'
 import { SpeedCalcWarmupDialog } from './components/SpeedCalcWarmupDialog'
 import { TabBar } from './components/TabBar'
-import { formatSignedInSyncStatus, useOfflineSnapshot } from './hooks/useOfflineSnapshot'
+import { formatSignedInSyncStatus, useOfflineSnapshotState } from './hooks/useOfflineSnapshot'
 import { useResolvedTheme } from './hooks/useResolvedTheme'
 import { useShellMode, useSyncShellMode } from './hooks/useShellMode'
 import { OfflineBootScreen } from './pages/me/OfflineBootScreen'
@@ -169,8 +169,11 @@ function AppShell(): React.JSX.Element {
   const authIdentity = useAuthStore((state) => state.identity)
   const isSignedIn = authIdentity?.kind === 'user'
   const online = useOnlineStatus()
-  const offlineSnapshot = useOfflineSnapshot()
-  const signedInSyncStatus = formatSignedInSyncStatus(online, offlineSnapshot?.pendingCount ?? 0)
+  const offlineState = useOfflineSnapshotState()
+  const signedInSyncStatus = formatSignedInSyncStatus(
+    online,
+    offlineState.status === 'loading' ? null : (offlineState.snapshot?.pendingCount ?? 0)
+  )
 
   useEffect(() => {
     if (!capabilities.nativeFullscreen) return () => {}
@@ -456,11 +459,22 @@ function AppShell(): React.JSX.Element {
     )
   }
   if (!data) {
-    // 网页端断网冷启动：工作台拿不到，但离线题包在本机，直接摆出来让人能继续练
+    // 网页端断网冷启动：工作台拿不到，但离线题包在本机，直接摆出来让人能继续练；
+    // 同步渲染全局 toast，避免离线冷启动下报错提示被吞掉
     if (offline && capabilities.offlinePacks) {
       return (
         <div className="app-shell is-offline">
-          <OfflineBootScreen onRetry={() => void initialize()} />
+          <OfflineBootScreen
+            onRetry={() => {
+              if (!useAuthStore.getState().ai) void useAuthStore.getState().refresh()
+              void initialize()
+            }}
+          />
+          {toast && (
+            <div className="global-toast" role="status" aria-live="polite" onClick={clearToast}>
+              {toast}
+            </div>
+          )}
         </div>
       )
     }

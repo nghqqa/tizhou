@@ -17,7 +17,7 @@ export const release = {
     sizeHint: '4.95 MB',
     minAndroid: 'Android 8.0+',
     url: '/downloads/tizhou-v1.0.61-android-preview.apk',
-    sha256: '54E609EA96BBAA056DF04DA958D9B3C26C99BBA9B11248D019F44684C239D5B2'
+    sha256: 'A7C90370A2E76DB782A5A6D4ACBC802854BCE4BE4DEF1D1D4F3AA12A4C37B6DF'
   },
   asset: {
     name: 'tizhou-setup-1.0.61.exe',

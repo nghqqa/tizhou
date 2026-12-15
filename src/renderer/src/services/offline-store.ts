@@ -65,6 +65,20 @@ const DATABASE_VERSION = 1
 const STORE_NAMES: readonly OfflineStoreName[] = ['packs', 'queue', 'assets', 'meta']
 /** 入队序号计数器在 meta 仓里的键 */
 const SEQUENCE_KEY = 'mutation-sequence'
+/** 上次确认过的会话身份在 meta 仓里的键：用于断网冷启动时恢复归属，不作为登录凭据 */
+const LAST_IDENTITY_KEY = 'last-identity'
+/** 同源多标签页同步待传计数的广播频道 */
+const SYNC_CHANNEL_NAME = 'tizhou-offline-sync'
+
+function isAuthIdentity(value: unknown): value is AuthIdentity {
+  if (typeof value !== 'object' || value === null) return false
+  const candidate = value as Record<string, unknown>
+  return (
+    typeof candidate.userId === 'string' &&
+    (candidate.kind === 'guest' || candidate.kind === 'user')
+  )
+}
+
 /** 按入队先后排序；旧版本存的记录没有序号，退回按时间排 */
 function byQueueOrder(left: PendingMutation, right: PendingMutation): number {
   return (left.sequence ?? 0) - (right.sequence ?? 0) || left.queuedAt.localeCompare(right.queuedAt)
@@ -237,6 +251,11 @@ export class OfflineStore {
   private readonly isOnline: () => boolean
   private readonly resolveAsset: ((relativeUrl: string) => string) | undefined
   private identity: AuthIdentity | null = null
+  private identityAssigned = false
+  private identityEpoch = 0
+  private restoringIdentity: Promise<void> = Promise.resolve()
+  private syncChannel: BroadcastChannel | null = null
+  private readonly instanceId = Math.random().toString(36).slice(2)
   private syncing: Promise<FlushResult> | null = null
   /** 回传进行期间新入队的记录数：大于零时这一轮回传结束前要再跑一轮 */
   private enqueuedDuringFlush = 0
@@ -304,12 +323,15 @@ export class OfflineStore {
     const handleOffline = (): void => this.emit()
     target.addEventListener('online', handleOnline)
     target.addEventListener('offline', handleOffline)
+    this.restoringIdentity = this.restoreLastIdentity()
     this.restoringAssets = this.restoreAssets()
-    void this.refreshPendingCount().then(() => this.flush())
+    this.openSyncChannel()
+    void this.restoringIdentity.then(() => this.refreshPendingCount()).then(() => this.flush())
     // 尽力申请「持久存储」：浏览器清理空间时优先不动离线题包
     void this.requestPersistence()
     return () => {
       offSession?.()
+      this.closeSyncChannel()
       target.removeEventListener('online', handleOnline)
       target.removeEventListener('offline', handleOffline)
       this.clearRetry()
@@ -319,7 +341,10 @@ export class OfflineStore {
 
   /** 当前身份。回传只针对「记录创建时的身份」或它并入的账号，所以必须先知道现在是谁 */
   setIdentity(identity: AuthIdentity | null): void {
+    this.identityAssigned = true
+    this.identityEpoch += 1
     this.identity = identity
+    void this.persistLastIdentity(identity, this.identityEpoch)
     void this.flush()
   }
 
@@ -382,6 +407,7 @@ export class OfflineStore {
 
   /** 记下一条断网期间的作答。clientMutationId 由调用方生成，服务端据此保证只记一次 */
   async enqueueAttempt(input: AttemptInput & { clientMutationId: string }): Promise<void> {
+    await this.restoringIdentity
     if (!this.identity) throw new Error('还没有确定当前身份，暂时无法记录离线作答')
     // 同一个幂等键只认第一条：重复入队（用户连点、页面重试）不覆盖也不重复计数
     if ((await this.storage.get('queue', input.clientMutationId)) !== undefined) return
@@ -395,8 +421,8 @@ export class OfflineStore {
     }
     await this.storage.set('meta', SEQUENCE_KEY, sequence)
     await this.storage.set('queue', mutation.clientMutationId, mutation)
-    this.pendingCount += 1
-    this.emit()
+    await this.refreshPendingCount()
+    this.broadcastQueueChange()
     // 在线时（在离线题包里作答，但网络其实是通的）不等联网事件，入队后立即回传
     if (this.online) {
       // 已经有一次回传在进行：记一笔，让它在结束前再跑一轮把这条也带上
@@ -470,13 +496,14 @@ export class OfflineStore {
   }
 
   private async runFlush(): Promise<FlushResult> {
+    await this.restoringIdentity
     const result: FlushResult = { sent: 0, dropped: 0, remaining: 0 }
     // 这一轮是否因为网络问题中途停下（哪怕前面已经成功了几条）
     let interrupted = false
     const entries = (await this.storage.entries<PendingMutation>('queue'))
       .map(([, mutation]) => mutation)
       .sort(byQueueOrder)
-    this.pendingCount = entries.length
+    this.pendingCount = this.countOwnedPending(entries)
     this.retryNeeded = false
     // 没网或还不知道现在是谁：一条都不发，留着下次。这不算「回传失败」
     if (!this.online || !this.identity) {
@@ -512,7 +539,11 @@ export class OfflineStore {
         result.dropped += 1
       }
     }
-    this.pendingCount = result.remaining
+    const remainingEntries = (await this.storage.entries<PendingMutation>('queue')).map(
+      ([, mutation]) => mutation
+    )
+    this.pendingCount = this.countOwnedPending(remainingEntries)
+    if (result.sent + result.dropped > 0) this.broadcastQueueChange()
     this.lastSyncFailed = interrupted
     if (result.sent > 0) {
       this.lastSyncedAt = this.clock().toISOString()
@@ -525,6 +556,8 @@ export class OfflineStore {
   // ---- 内部 ----
 
   private async handleSession(event: SessionChangeEvent): Promise<void> {
+    this.identityAssigned = true
+    const epoch = (this.identityEpoch += 1)
     // 访客登录或认领后，它的学习数据（含还没回传的离线作答）归入登录的账号
     if (event.reason === 'sign-in' && this.identity?.kind === 'guest' && event.identity) {
       const previousOwner = this.identity.userId
@@ -534,11 +567,71 @@ export class OfflineStore {
       }
     }
     this.identity = event.identity
+    if (event.reason === 'sign-out' || event.reason === 'account-deleted') {
+      await this.persistLastIdentity(null, epoch)
+    } else if (event.identity) {
+      await this.persistLastIdentity(event.identity, epoch)
+    }
     await this.flush()
   }
 
+  private countOwnedPending(entries: PendingMutation[]): number {
+    const userId = this.identity?.userId
+    if (!userId) return 0
+    return entries.filter((item) => item.ownerUserId === userId).length
+  }
+
+  private async persistLastIdentity(identity: AuthIdentity | null, epoch: number): Promise<void> {
+    try {
+      if (epoch !== this.identityEpoch) return
+      if (identity) await this.storage.set('meta', LAST_IDENTITY_KEY, identity)
+      else await this.storage.delete('meta', LAST_IDENTITY_KEY)
+    } catch {
+      // 存储不可写时降级为仅内存态
+    }
+  }
+
+  private async restoreLastIdentity(): Promise<void> {
+    try {
+      const stored = await this.storage.get<unknown>('meta', LAST_IDENTITY_KEY)
+      if (!this.identityAssigned && !this.identity && isAuthIdentity(stored)) {
+        this.identity = stored
+      }
+    } catch {
+      // 读取失败不阻塞启动，待线上恢复后再重新核对身份
+    }
+  }
+
+  private openSyncChannel(): void {
+    if (typeof BroadcastChannel !== 'function' || this.syncChannel) return
+    try {
+      const channel = new BroadcastChannel(SYNC_CHANNEL_NAME)
+      channel.onmessage = (event: MessageEvent<{ sender?: string }>) => {
+        if (event.data?.sender === this.instanceId) return
+        void this.refreshPendingCount()
+      }
+      this.syncChannel = channel
+    } catch {
+      this.syncChannel = null
+    }
+  }
+
+  private closeSyncChannel(): void {
+    this.syncChannel?.close()
+    this.syncChannel = null
+  }
+
+  private broadcastQueueChange(): void {
+    try {
+      this.syncChannel?.postMessage({ sender: this.instanceId })
+    } catch {
+      // 频道已关闭或不可用时忽略
+    }
+  }
+
   private async refreshPendingCount(): Promise<void> {
-    this.pendingCount = (await this.storage.entries('queue')).length
+    const entries = (await this.storage.entries<PendingMutation>('queue')).map(([, item]) => item)
+    this.pendingCount = this.countOwnedPending(entries)
     this.emit()
   }
 

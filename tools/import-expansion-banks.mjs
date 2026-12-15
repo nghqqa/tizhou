@@ -10,29 +10,45 @@
 //   3. LogiQA 2.0 中文版逻辑/阅读题净增入库（源自 Stepuuu/gongkao-lianxi/data/open-bank.js，CC BY-NC-SA 4.0）：
 //      - 清洗首字误植标点与「下面？项」OCR 错字，跨库去重后写入 <vault>/logiqa2-zh/。
 
-import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, dirname, extname, join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { argv, exit } from 'node:process'
-import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import matter from 'gray-matter'
 import {
+  loadExportedJsData,
   looseSignature,
   questionMarkdown,
   questionSignature,
-  stripPunct
+  stripPunct,
+  unescapeImportedMarkdown
 } from './lib/import-core.mjs'
+import {
+  buildMergedPapersList,
+  canUseLooseNoMatMatch,
+  cleanLogiqaStem,
+  cleanShenlunStemWrapper,
+  computeSafeShenlunRepair,
+  createAssetCopier,
+  diceBigrams,
+  extractDetails,
+  isUnanswerableZiliaoStem,
+  mergePapersIntoFile,
+  normReg,
+  normalizeOptionWithAssets,
+  parseAnswerAndExp,
+  parseExplicitQuestionNumbers,
+  parseGwyXingceOptions,
+  resolveXingceCategory,
+  sha1
+} from './lib/expansion-helpers.mjs'
 import { classifyXzShenlunType, normalizeXzRegion } from './direct-import.mjs'
 import { inspectShenlunMaterialQuality, normalizeShenlunText } from '../src/shared/shenlun.ts'
-import { normalizeXingceModule } from '../src/shared/study-constants.ts'
 
 // 北京 2025 行测中来源明确标注“答案与题面尚未逐题锚定”的 18 道待核题号，按安全策略跳过
 const BEIJING_2025_UNVERIFIED_NUMS = new Set([
   1, 6, 7, 8, 9, 15, 23, 25, 26, 27, 28, 31, 67, 68, 69, 70, 71, 78
 ])
-
-const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.jfif', '.gif', '.webp'])
 
 function parseArgs(args) {
   const opts = {
@@ -41,7 +57,8 @@ function parseArgs(args) {
     vault: '',
     catalog: '',
     dryRun: false,
-    report: ''
+    report: '',
+    backupDir: ''
   }
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]
@@ -51,155 +68,9 @@ function parseArgs(args) {
     else if (arg === '--vault') opts.vault = args[++i] ?? ''
     else if (arg === '--catalog') opts.catalog = args[++i] ?? ''
     else if (arg === '--report') opts.report = args[++i] ?? ''
+    else if (arg === '--backup-dir') opts.backupDir = args[++i] ?? ''
   }
   return opts
-}
-
-function sha1(text) {
-  return createHash('sha1').update(text).digest('hex')
-}
-
-function normReg(raw) {
-  const t = String(raw ?? '').trim()
-  if (!t) return ''
-  if (/国考|国家公务员|中央机关/.test(t)) return '国考'
-  return t.replace(/(?:省|市|自治区|回族|维吾尔|壮族)$/g, '')
-}
-
-function diceBigrams(a, b) {
-  if (a.length < 4 || b.length < 4) return 0
-  const setA = new Set()
-  for (let i = 0; i < a.length - 1; i += 1) setA.add(a.slice(i, i + 2))
-  const setB = new Set()
-  for (let i = 0; i < b.length - 1; i += 1) setB.add(b.slice(i, i + 2))
-  let hit = 0
-  for (const bg of setA) if (setB.has(bg)) hit += 1
-  return (2 * hit) / (setA.size + setB.size)
-}
-
-/** 构造可拷贝并重写的本地图片句柄；若未落盘仅在 dryRun 时返回确定性虚拟路径 */
-function createAssetCopier({ dryRun }) {
-  const hashBySrc = new Map()
-  let copiedCount = 0
-  let missingCount = 0
-  const missingSamples = []
-
-  function rewriteMarkdownImages(text, paperDir, assetsOutDir) {
-    if (!text) return ''
-    const convertOne = (rawSrc, alt = '') => {
-      const cleanSrc = String(rawSrc ?? '')
-        .split(/[?#]/, 1)[0]
-        .trim()
-      if (!cleanSrc || /^https?:\/\/|^data:/i.test(cleanSrc)) return null
-      let decodedSrc = cleanSrc
-      try {
-        decodedSrc = decodeURIComponent(cleanSrc)
-      } catch {
-        // 保持原始相对路径尝试定位
-      }
-      const absSrc = resolve(paperDir, decodedSrc)
-      if (!existsSync(absSrc)) {
-        missingCount += 1
-        if (missingSamples.length < 15) missingSamples.push(`${paperDir} -> ${cleanSrc}`)
-        return ''
-      }
-      let ext = extname(absSrc).toLowerCase()
-      if (!ALLOWED_IMAGE_EXTS.has(ext)) {
-        return ''
-      }
-      let hashedName = hashBySrc.get(absSrc)
-      if (!hashedName) {
-        const buf = readFileSync(absSrc)
-        const hex = createHash('sha1').update(buf).digest('hex')
-        hashedName = `${hex}${ext}`
-        hashBySrc.set(absSrc, hashedName)
-      }
-      if (!dryRun) {
-        const dest = join(assetsOutDir, hashedName)
-        if (!existsSync(dest)) {
-          mkdirSync(assetsOutDir, { recursive: true })
-          copyFileSync(absSrc, dest)
-          copiedCount += 1
-        }
-      }
-      return `![${alt}](assets/${hashedName})`
-    }
-
-    let out = String(text)
-    out = out.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, src) => {
-      const replaced = convertOne(src, alt)
-      return replaced === null ? full : replaced
-    })
-    out = out.replace(/<img\b[^>]*src=["']([^"']+)["'][^>]*>/gi, (full, src) => {
-      const altMatch = full.match(/alt=["']([^"']*)["']/i)
-      const replaced = convertOne(src, altMatch?.[1] ?? '')
-      return replaced === null ? '' : `\n${replaced}\n`
-    })
-    return out
-      .replace(/[ \t]+\n/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim()
-  }
-
-  return {
-    rewriteMarkdownImages,
-    stats: () => ({ copiedCount, uniqueAssets: hashBySrc.size, missingCount, missingSamples })
-  }
-}
-
-function extractDetails(blockText) {
-  const m = blockText.match(/<details>\s*<summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/i)
-  if (!m) return { beforeDetails: blockText.trim(), detailsBody: '' }
-  return {
-    beforeDetails: (blockText.slice(0, m.index) + blockText.slice(m.index + m[0].length)).trim(),
-    detailsBody: m[2].trim()
-  }
-}
-
-function parseAnswerAndExp(detailsBody) {
-  if (!detailsBody || /\*\*答案状态\*\*[：:]\s*unknown/i.test(detailsBody)) {
-    return { answerText: '', explanationText: '', unknown: true, kaodian: '' }
-  }
-  const lines = detailsBody.split(/\r?\n/)
-  let mode = ''
-  const ansLines = []
-  const expLines = []
-  let kaodian = ''
-
-  for (const line of lines) {
-    const t = line.trim()
-    if (/^\*\*(?:参考)?答案(?:（[^）]*）)?\*\*(?:[：:]\s*(.*))?$/.test(t)) {
-      mode = 'ans'
-      const inline = t.replace(/^\*\*(?:参考)?答案(?:（[^）]*）)?\*\*[：:]?\s*/, '').trim()
-      if (inline) ansLines.push(inline)
-      continue
-    }
-    if (/^\*\*(?:官方)?解析(?:（[^）]*）)?\*\*(?:[：:]\s*(.*))?$/.test(t)) {
-      mode = 'exp'
-      const inline = t.replace(/^\*\*(?:官方)?解析(?:（[^）]*）)?\*\*[：:]?\s*/, '').trim()
-      if (inline) expLines.push(inline)
-      continue
-    }
-    if (/^\*\*考点\*\*[：:]/.test(t)) {
-      kaodian = t.replace(/^\*\*考点\*\*[：:]\s*/, '').trim()
-      continue
-    }
-    if (/^\*\*来源\*\*[：:]/.test(t)) {
-      continue
-    }
-    if (t.includes('粉笔对本题只提供解析视频入口') || t.includes('会员推广位')) {
-      continue
-    }
-    if (mode === 'ans') ansLines.push(line)
-    else if (mode === 'exp') expLines.push(line)
-  }
-
-  return {
-    answerText: ansLines.join('\n').trim(),
-    explanationText: expLines.join('\n').trim(),
-    unknown: false,
-    kaodian
-  }
 }
 
 function parseGwyHeadTitle(content, fm, entry) {
@@ -210,234 +81,6 @@ function parseGwyHeadTitle(content, fm, entry) {
   const subj = fm['科目'] || entry.subject || ''
   const variant = fm['卷型'] || entry.paper_type || ''
   return `${year}年${area === '国考' ? '国家' : area}公务员录用考试《${subj}》题${variant ? `（${variant}）` : ''}`
-}
-
-function parseGwyXingceOptions(beforeDetails) {
-  const lines = beforeDetails.split('\n')
-  const opts = []
-  const stemLines = []
-  let curOpt = null
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const rawLine = lines[i]
-    // 支持 `- **A**. ...`、`**A**. ...`、`A. ...`、`A．...`、`A、...`
-    const mBold = rawLine.match(/^\s*(?:-\s+)?\*\*([A-H])\*\*(?:\s*[.、．:]\s*|\s+)(.*)$/)
-    const mPlain = rawLine.match(
-      /^\s*([A-H])(?:\s*[.．]\s*(?!\d)|\s*、\s*(?![A-H]\s*[、,，与和]))(.*)$/
-    )
-    const m = mBold || mPlain
-    if (m) {
-      const key = m[1].toUpperCase()
-      const expectedNext =
-        opts.length === 0 ? 'A' : String.fromCharCode(opts[opts.length - 1].key.charCodeAt(0) + 1)
-      if (key === expectedNext) {
-        if (opts.length === 0 && !mBold) {
-          // 防题干首句写 `A、B两架飞机...` 被误当成选项 A：
-          // 如果后续还有 B 之前出现了另一个以 `A.`/`A、` 开头的真选项行，或全文压根没有 B 选项行，就当正文处理
-          const rest = lines.slice(i + 1)
-          const bIdx = rest.findIndex((nl) => /^\s*(?:-\s+)?(?:\*\*)?B(?:\*\*)?\s*[.．、]/.test(nl))
-          if (bIdx < 0) {
-            stemLines.push(rawLine)
-            continue
-          }
-          const laterA = rest
-            .slice(0, bIdx)
-            .some((nl) => /^\s*(?:-\s+)?(?:\*\*)?A(?:\*\*)?\s*[.．、]/.test(nl))
-          if (laterA) {
-            stemLines.push(rawLine)
-            continue
-          }
-        }
-        curOpt = { key, text: (m[2] || '').replace(/\s*✅\s*$/, '').trim() }
-        opts.push(curOpt)
-        continue
-      }
-    }
-    if (curOpt) curOpt.text = (curOpt.text + '\n' + rawLine).trim()
-    else stemLines.push(rawLine)
-  }
-
-  // 兜底：GFM 表格形式的选项（如 `| A. 选项一 | ... |`）
-  if (opts.length < 2) {
-    const tOpts = []
-    const tStem = []
-    for (const rawLine of lines) {
-      const tm = rawLine.match(/^\|\s*([A-H])[.、．]\s*(.+?)\s*\|$/)
-      if (tm) {
-        const key = tm[1].toUpperCase()
-        const expected =
-          tOpts.length === 0
-            ? 'A'
-            : String.fromCharCode(tOpts[tOpts.length - 1].key.charCodeAt(0) + 1)
-        if (key === expected) {
-          tOpts.push({ key, text: tm[2].replace(/\s*\|\s*/g, ' | ').trim() })
-          continue
-        }
-      }
-      tStem.push(rawLine)
-    }
-    if (tOpts.length >= 2) {
-      return { stem: tStem.join('\n').trim(), opts: tOpts }
-    }
-  }
-
-  return { stem: stemLines.join('\n').trim(), opts }
-}
-
-/** 支持题干/选项图文混排与纯图片选项格式归一化 */
-function normalizeOptionWithAssets(opt, paperDir, assetsOutDir, copier) {
-  const rewritten = copier.rewriteMarkdownImages(opt.text, paperDir, assetsOutDir)
-  const onlyImgMatch = rewritten.match(/^!\[[^\]]*\]\((assets\/[^)]+)\)$/)
-  if (onlyImgMatch) {
-    return { key: opt.key, text: '', image: onlyImgMatch[1] }
-  }
-  const trailingImg = rewritten.match(/^([\s\S]*?)\n*!\[[^\]]*\]\((assets\/[^)]+)\)$/)
-  if (trailingImg && trailingImg[1].trim() && !/!\[/.test(trailingImg[1])) {
-    return { key: opt.key, text: trailingImg[1].trim(), image: trailingImg[2] }
-  }
-  return { key: opt.key, text: rewritten || opt.key }
-}
-
-/** 自定义带完整 frontmatter（含 opt.image 支持）的题目 Markdown 生成 */
-function renderQuestionMarkdown(q) {
-  const hasAnyOptImage = q.options.some((o) => Boolean(o.image))
-  if (!hasAnyOptImage) return questionMarkdown(q)
-  const fm = [
-    '---',
-    `id: ${JSON.stringify(q.id)}`,
-    `subject: ${JSON.stringify(q.subject)}`,
-    `category: ${JSON.stringify(q.category)}`,
-    `tags: ${JSON.stringify(q.tags)}`,
-    `source: ${JSON.stringify(q.source)}`,
-    `sourceFile: ${JSON.stringify(q.sourceFile)}`,
-    'confidence: 1.00',
-    'reviewStatus: "approved"',
-    `generatedBy: ${JSON.stringify(q.generatedBy || 'import-expansion-banks')}`,
-    ...(q.year ? [`year: ${q.year}`] : []),
-    ...(q.region ? [`region: ${JSON.stringify(q.region)}`] : []),
-    ...(q.paper ? [`paper: ${JSON.stringify(q.paper)}`] : []),
-    ...(q.groupId ? [`groupId: ${JSON.stringify(q.groupId)}`] : []),
-    ...(q.groupOrder ? [`groupOrder: ${q.groupOrder}`] : []),
-    'kind: "question"',
-    `questionType: ${JSON.stringify(q.questionType)}`,
-    `difficulty: ${q.difficulty}`,
-    ...(q.material ? [`material: ${JSON.stringify(q.material)}`] : []),
-    `stem: ${JSON.stringify(q.stem)}`,
-    `options: ${JSON.stringify(q.options)}`,
-    `answer: ${JSON.stringify(q.answer)}`,
-    `explanation: ${JSON.stringify(q.explanation)}`,
-    ...(q.papers?.length ? [`papers: ${JSON.stringify(q.papers)}`] : []),
-    '---'
-  ]
-  const body = [
-    '',
-    ...(q.material ? ['# 材料', '', q.material, ''] : []),
-    '# 题目',
-    '',
-    q.stem,
-    '',
-    '## 选项',
-    '',
-    ...q.options.map((opt) =>
-      opt.image
-        ? `${opt.key}. ${opt.text ? `${opt.text} ` : ''}![](${opt.image})`
-        : `${opt.key}. ${opt.text}`
-    ),
-    '',
-    '## 答案',
-    '',
-    q.answer.join('、'),
-    '',
-    '## 解析',
-    '',
-    q.explanation || '该题暂未提供解析。'
-  ]
-  return [...fm, ...body].join('\n') + '\n'
-}
-
-function cleanShenlunStemWrapper(rawStem) {
-  let s = String(rawStem ?? '')
-    .replace(/\r\n/g, '\n')
-    .trim()
-  // 去掉首行/整题题干的 `**...**` 加粗框壳，同时保留内部合法局部加粗
-  s = s.replace(/^\*\*([^\n*]+)\*\*(?=\s*(?:\n|$))/m, '$1')
-  s = s.replace(/\n{3,}/g, '\n\n').trim()
-  return s
-}
-
-/** 尽量把 gwy-zhenti 中的「题号范围表」与「<sub>模块</sub>」归并到题舟标准行测分类 */
-function resolveXingceCategory(modFromRange, subLabel, kaodian) {
-  const candidates = [modFromRange, subLabel, kaodian]
-    .map((s) => String(s ?? '').trim())
-    .filter(Boolean)
-  for (const cand of candidates) {
-    if (cand === '政治理论') return '政治理论'
-    const normalized = normalizeXingceModule(cand)
-    if (['常识判断', '言语理解与表达', '数量关系', '判断推理', '资料分析'].includes(normalized)) {
-      return normalized
-    }
-  }
-  return '常识判断'
-}
-
-/** 从文本列表或材料头解析题号范围（如 `第10、11题共用` / `第10-15题`） */
-function parseExplicitQuestionNumbers(headerText) {
-  const nums = new Set()
-  const m = String(headerText ?? '').match(/第\s*([\d、,，和与及\-～~—–\s]+)题/)
-  if (!m) return nums
-  for (const token of m[1].split(/[、,，和与及\s]+/)) {
-    const range = token.match(/^(\d+)\s*[-～~—–]\s*(\d+)$/)
-    if (range) {
-      const a = Number(range[1])
-      const b = Number(range[2])
-      if (a > 0 && b >= a && b - a <= 15) {
-        for (let k = a; k <= b; k += 1) nums.add(k)
-      }
-    } else if (/^\d+$/.test(token)) {
-      nums.add(Number(token))
-    }
-  }
-  return nums
-}
-
-/** 给既有磁盘 .md 文件安全回填 papers 归属成员（无论原本是否已有 papers 行） */
-function mergePapersIntoFile(filePath, additions) {
-  if (!existsSync(filePath) || additions.length === 0) return 0
-  const raw = readFileSync(filePath, 'utf8')
-  const parsed = matter(raw)
-  const data = parsed.data
-  const current = Array.isArray(data.papers)
-    ? data.papers.filter((p) => p && typeof p.paper === 'string')
-    : data.paper
-      ? [{ paper: String(data.paper), order: 1 }]
-      : []
-  const key = (item) => `${item.paper}@${item.order}`
-  const seen = new Set(current.map(key))
-  const toAdd = additions.filter((item) => item.paper && !seen.has(key(item)))
-  if (toAdd.length === 0) return 0
-
-  const merged = [...current, ...toAdd]
-  if (/^papers:\s*.*$/m.test(raw)) {
-    const updated = raw.replace(/^papers:\s*.*$/m, `papers: ${JSON.stringify(merged)}`)
-    if (updated === raw) return 0
-    writeFileSync(filePath, updated, 'utf8')
-    return toAdd.length
-  }
-  // 原本没有 papers 行：插入在 frontmatter 结束 `---` 之前
-  const fmEnd = raw.indexOf('\n---', 4)
-  if (fmEnd < 0) return 0
-  const updated = `${raw.slice(0, fmEnd)}\npapers: ${JSON.stringify(merged)}${raw.slice(fmEnd)}`
-  writeFileSync(filePath, updated, 'utf8')
-  return toAdd.length
-}
-
-function cleanLogiqaStem(raw) {
-  let s = String(raw ?? '')
-    .replace(/\r\n/g, '\n')
-    .trim()
-  s = s.replace(/^[，。、,.：:\s]+/, '')
-  s = s.replace(/(下面|以下)？项/g, '$1哪项')
-  return s.trim()
 }
 
 const LOGIQA_CATEGORY_MAP = {
@@ -471,7 +114,7 @@ export async function runImportExpansionBanks(opts) {
     if (!existsSync(p)) throw new Error(`${label} 不存在：${p}`)
   }
 
-  const copier = createAssetCopier({ dryRun: opts.dryRun })
+  const copier = createAssetCopier({ dryRun: opts.dryRun, rootDir: gwyDir })
   const db = new DatabaseSync(catalogPath, { readOnly: true })
 
   // 1. 加载现有 catalog.sqlite 索引
@@ -479,7 +122,7 @@ export async function runImportExpansionBanks(opts) {
   const existingXzStrict = new Set()
   const existingXzLoose = new Set()
   const existingXzZiliao = new Set()
-  const existingXzFileByLoose = new Map() // looseSig -> { relPath, year, region, paper, papers }
+  const existingXzFileByLoose = new Map() // looseSig -> { relPath, material }
   const existingPaperByKey = new Map() // `${year}|${areaNorm}|${variant}` -> paperTitle
 
   for (const row of db
@@ -536,10 +179,10 @@ export async function runImportExpansionBanks(opts) {
         existingXzZiliao.add(stemKey)
       }
       if (!existingXzFileByLoose.has(loose)) {
-        existingXzFileByLoose.set(loose, relPath)
+        existingXzFileByLoose.set(loose, { relPath, material: mat })
       }
       if (!existingXzFileByLoose.has(looseNoMat)) {
-        existingXzFileByLoose.set(looseNoMat, relPath)
+        existingXzFileByLoose.set(looseNoMat, { relPath, material: mat })
       }
       if (row.year && row.paper) {
         const reg = normReg(row.region || (String(row.paper).includes('国家') ? '国考' : ''))
@@ -740,46 +383,15 @@ export async function runImportExpansionBanks(opts) {
       copier.rewriteMarkdownImages(best.rawExp, best.paperDir, assetsOutDir)
     )
 
-    const beforeRep = inspectShenlunMaterialQuality(ex.material, {
-      explanation: ex.explanation,
-      category: ex.category,
-      stem: ex.stem
-    })
-    const candidateMat = rewrittenMat || ex.material
-    const candidateStem =
-      /资料、资料/.test(ex.stem) || bestStemS >= 0.72 || bestMatS >= 0.85 ? rewrittenStem : ex.stem
-    const afterMatRep = inspectShenlunMaterialQuality(candidateMat, {
-      explanation: rewrittenExp || ex.explanation,
-      category: ex.category,
-      stem: candidateStem
-    })
-
-    // 决不用残缺材料覆盖原先完好材料
-    let nextMaterial = ex.material
-    if (
-      beforeRep.level === 'incomplete'
-        ? afterMatRep.level !== 'incomplete' ||
-          afterMatRep.issues.length < beforeRep.issues.length ||
-          (afterMatRep.issues.length === beforeRep.issues.length &&
-            candidateMat.length > ex.material.length + 50)
-        : afterMatRep.level !== 'incomplete' && candidateMat.length >= ex.material.length * 0.85
-    ) {
-      nextMaterial = candidateMat
-    }
-
-    const expCheckBefore = beforeRep.hasReferenceAnswer
-    const nextExplanation =
-      !expCheckBefore && rewrittenExp
-        ? rewrittenExp
-        : rewrittenExp && rewrittenExp.length > ex.explanation.length + 40
-          ? rewrittenExp
-          : ex.explanation
-
-    const finalRep = inspectShenlunMaterialQuality(nextMaterial, {
-      explanation: nextExplanation,
-      category: ex.category,
-      stem: candidateStem
-    })
+    const { nextStem, nextMaterial, nextExplanation, beforeRep, finalRep } =
+      computeSafeShenlunRepair({
+        ex,
+        rewrittenStem,
+        rewrittenMat,
+        rewrittenExp,
+        bestStemS,
+        bestMatS
+      })
 
     if (beforeRep.level === 'incomplete' && finalRep.level !== 'incomplete') {
       slStats.repairedIncomplete += 1
@@ -793,14 +405,18 @@ export async function runImportExpansionBanks(opts) {
     }
 
     const changed =
-      nextMaterial !== ex.material ||
-      candidateStem !== ex.stem ||
-      nextExplanation !== ex.explanation
+      nextMaterial !== ex.material || nextStem !== ex.stem || nextExplanation !== ex.explanation
 
     if (changed) {
       slStats.updatedFiles += 1
       if (!opts.dryRun) {
-        const origMatter = matter(readFileSync(ex.absPath, 'utf8')).data
+        const origRaw = readFileSync(ex.absPath, 'utf8')
+        if (opts.backupDir) {
+          const backupPath = join(resolve(opts.backupDir), ex.relPath)
+          mkdirSync(dirname(backupPath), { recursive: true })
+          if (!existsSync(backupPath)) writeFileSync(backupPath, origRaw, 'utf8')
+        }
+        const origMatter = matter(origRaw).data
         const nextTags = [...new Set([...(ex.tags || []), 'gwy-zhenti-repaired'])]
         const nextMd = questionMarkdown({
           id: ex.shortId,
@@ -809,14 +425,16 @@ export async function runImportExpansionBanks(opts) {
           tags: nextTags,
           source: origMatter.source || ex.source || '开源真题/kaogong-shuati',
           sourceFile: origMatter.sourceFile || best.path,
+          repairedFrom: best.path,
+          generatedBy: 'direct-import',
           year: ex.year,
           region: ex.region || undefined,
           paper: ex.paper || undefined,
-          papers: Array.isArray(origMatter.papers) ? origMatter.papers : undefined,
+          papers: buildMergedPapersList(origMatter.papers, []),
           questionType: 'essay',
           difficulty: ex.difficulty || 3,
           material: nextMaterial,
-          stem: candidateStem,
+          stem: nextStem,
           options: [],
           answer: [],
           explanation: nextExplanation
@@ -847,15 +465,19 @@ export async function runImportExpansionBanks(opts) {
     if (seenNetSlSig.has(sig)) continue
     seenNetSlSig.add(sig)
 
-    const mat = normalizeShenlunText(
-      copier.rewriteMarkdownImages(item.rawMaterial, item.paperDir, slNetAssetsDir)
+    const mat = unescapeImportedMarkdown(
+      normalizeShenlunText(
+        copier.rewriteMarkdownImages(item.rawMaterial, item.paperDir, slNetAssetsDir)
+      )
     )
-    const stem = normalizeShenlunText(
-      copier.rewriteMarkdownImages(item.stem, item.paperDir, slNetAssetsDir)
+    const stem = unescapeImportedMarkdown(
+      normalizeShenlunText(copier.rewriteMarkdownImages(item.stem, item.paperDir, slNetAssetsDir))
     )
     const exp =
-      normalizeShenlunText(
-        copier.rewriteMarkdownImages(item.rawExp, item.paperDir, slNetAssetsDir)
+      unescapeImportedMarkdown(
+        normalizeShenlunText(
+          copier.rewriteMarkdownImages(item.rawExp, item.paperDir, slNetAssetsDir)
+        )
       ) || '暂无参考答案；可在「申论作答」页配合 AI 批改或本地规则评分练习。'
     if (mat.length < 40) continue
 
@@ -913,6 +535,7 @@ export async function runImportExpansionBanks(opts) {
     skippedUnverifiedBj: 0,
     skippedNoAnsOrPlaceholder: 0,
     skippedInvalidOpts: 0,
+    skippedOrphanZiliao: 0,
     overlapExisting: 0,
     overlapIntraGwyMergedPaper: 0,
     backfilledExistingFiles: 0,
@@ -1031,10 +654,8 @@ export async function runImportExpansionBanks(opts) {
         stemCleanedLines.push(l)
       }
 
-      const stem = copier.rewriteMarkdownImages(
-        stemCleanedLines.join('\n').trim(),
-        paperDir,
-        xzNetAssetsDir
+      const stem = unescapeImportedMarkdown(
+        copier.rewriteMarkdownImages(stemCleanedLines.join('\n').trim(), paperDir, xzNetAssetsDir)
       )
       const options = rawOpts.map((o) =>
         normalizeOptionWithAssets(o, paperDir, xzNetAssetsDir, copier)
@@ -1056,7 +677,7 @@ export async function runImportExpansionBanks(opts) {
         if (activeMat.explicitNums.size > 0) {
           if (activeMat.explicitNums.has(qNum)) {
             activeMat.count += 1
-            material = activeMat.text
+            material = unescapeImportedMarkdown(activeMat.text)
             groupId = activeMat.groupId
             groupOrder = activeMat.count
           }
@@ -1066,7 +687,7 @@ export async function runImportExpansionBanks(opts) {
           const withinCap = activeMat.count < 5 || explicitRefMat
           if (moduleSame && withinCap) {
             activeMat.count += 1
-            material = activeMat.text
+            material = unescapeImportedMarkdown(activeMat.text)
             groupId = activeMat.groupId
             groupOrder = activeMat.count
           } else {
@@ -1075,22 +696,33 @@ export async function runImportExpansionBanks(opts) {
         }
       }
 
+      if (isUnanswerableZiliaoStem(material, category, stem)) {
+        xzStats.skippedOrphanZiliao += 1
+        continue
+      }
+
       xzStats.totalParsed += 1
 
       const strict = questionSignature(stem, options, material ?? '')
       const loose = looseSignature(stem, material ?? '', options[0]?.text || '')
       const looseNoMat = looseSignature(stem, '', options[0]?.text || '')
       const stemKey = stripPunct(stem)
+      const matchedExistingLoose =
+        existingXzFileByLoose.get(loose) ??
+        (() => {
+          const hit = existingXzFileByLoose.get(looseNoMat)
+          return hit && canUseLooseNoMatMatch(material, hit.material) ? hit : undefined
+        })()
 
       if (
         existingXzStrict.has(strict) ||
         existingXzLoose.has(loose) ||
-        existingXzLoose.has(looseNoMat) ||
+        matchedExistingLoose ||
         (category === '资料分析' && stemKey.length >= 20 && existingXzZiliao.has(stemKey))
       ) {
         xzStats.overlapExisting += 1
         const existingRel =
-          existingXzFileByLoose.get(loose) || existingXzFileByLoose.get(looseNoMat)
+          existingXzFileByLoose.get(loose)?.relPath || matchedExistingLoose?.relPath
         if (existingRel) {
           const list = pendingBackfills.get(existingRel) || []
           list.push({ paper: paperTitle, order: qNum })
@@ -1099,16 +731,23 @@ export async function runImportExpansionBanks(opts) {
         continue
       }
 
-      if (newXzByLoose.has(loose) || newXzByLoose.has(looseNoMat)) {
+      const intraHit =
+        newXzByLoose.get(loose) ??
+        (() => {
+          const hit = newXzByLoose.get(looseNoMat)
+          return hit && canUseLooseNoMatMatch(material, hit.material) ? hit : undefined
+        })()
+      if (intraHit) {
         xzStats.overlapIntraGwyMergedPaper += 1
-        const existingNew = newXzByLoose.get(loose) || newXzByLoose.get(looseNoMat)
-        if (!existingNew.papers.some((p) => p.paper === paperTitle && p.order === qNum)) {
-          existingNew.papers.push({ paper: paperTitle, order: qNum })
+        if (!intraHit.papers.some((p) => p.paper === paperTitle && p.order === qNum)) {
+          intraHit.papers.push({ paper: paperTitle, order: qNum })
         }
         continue
       }
 
-      const expBody = copier.rewriteMarkdownImages(explanationText, paperDir, xzNetAssetsDir)
+      const expBody = unescapeImportedMarkdown(
+        copier.rewriteMarkdownImages(explanationText, paperDir, xzNetAssetsDir)
+      )
       const explanation = [expBody || '该题暂未提供详细解析。', kaodian ? `考点：${kaodian}` : '']
         .filter(Boolean)
         .join('\n\n')
@@ -1119,6 +758,7 @@ export async function runImportExpansionBanks(opts) {
       if (groupId) xzStats.netNewWithGroup += 1
 
       const qId = `gwy-xz-${sha1(`${entry.path}\n${qNum}\n${loose}`).slice(0, 18)}`
+      // gwy-zhenti 原始文件无实测难度数据，按数据库必填契约写入中性默认值 2
       const qObj = {
         id: qId,
         subject: 'xingce',
@@ -1155,7 +795,7 @@ export async function runImportExpansionBanks(opts) {
     xzStats.netNewByCategory[qObj.category] = (xzStats.netNewByCategory[qObj.category] || 0) + 1
     if (!opts.dryRun) {
       mkdirSync(xzNetOutDir, { recursive: true })
-      writeFileSync(join(xzNetOutDir, `${qObj.id}.md`), renderQuestionMarkdown(qObj), 'utf8')
+      writeFileSync(join(xzNetOutDir, `${qObj.id}.md`), questionMarkdown(qObj), 'utf8')
     }
   }
 
@@ -1174,7 +814,7 @@ export async function runImportExpansionBanks(opts) {
   }
 
   // ============ Part C: LogiQA 2.0 中文版净增逻辑/阅读题 ============
-  const { openBankQuestions } = await import(pathToFileURL(openBankPath).href)
+  const { openBankQuestions } = loadExportedJsData(openBankPath, ['openBankQuestions'])
   const lqOutDir = join(vaultDir, 'logiqa2-zh')
   const lqStats = {
     total: openBankQuestions.length,

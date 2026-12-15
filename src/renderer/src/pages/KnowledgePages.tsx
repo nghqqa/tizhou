@@ -472,16 +472,36 @@ export function PatternsPage(): React.JSX.Element {
   const [documents, setDocuments] = useState<KnowledgeDocument[]>()
   const [selectedId, setSelectedId] = useState('')
   const [flashcardOpen, setFlashcardOpen] = useState(false)
+  const [error, setError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
   const canBuildKnowledge = getCapabilities().knowledgeBuilder
   useEffect(() => {
+    let cancelled = false
+    setError('')
     void invoke<KnowledgeDocument[]>({
       method: 'documents.list',
       params: { kind: 'pattern' }
-    }).then((items) => {
-      setDocuments(items)
-      setSelectedId(items[0]?.id ?? '')
     })
-  }, [])
+      .then((items) => {
+        if (cancelled) return
+        setDocuments(items)
+        setSelectedId(items[0]?.id ?? '')
+      })
+      .catch((cause) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : '加载规律文档失败')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [reloadKey])
+
+  if (error)
+    return (
+      <div className="page">
+        <PageHeader title="规律中心" />
+        <ErrorState message={error} onRetry={() => setReloadKey((value) => value + 1)} />
+      </div>
+    )
   return (
     <div className="page">
       <PageHeader

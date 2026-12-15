@@ -5,6 +5,9 @@
   "license": "MIT",
   "author": "nghqqa",
   "description": "题舟，题海行舟 · 本地优先的考试学习工作台",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/nghqqa/tizhou.git"

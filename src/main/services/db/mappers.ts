@@ -38,9 +38,36 @@ export interface ShenlunQualityEntry {
   hasReferenceAnswer: boolean
 }
 
+export interface PoolDerivedCache {
+  materialHashes: Map<string, string>
+  orphanReasoningIds: Set<string>
+}
+
+export interface QuestionPoolMeta {
+  id: string
+  subject: Question['subject']
+  category: string
+  paper?: string
+  source: string
+  papers?: Question['papers']
+  groupId?: string
+  groupOrder?: number
+  tags: string[]
+  hasMaterial: boolean
+  materialHash: string
+  isOrphanReasoning: boolean
+}
+
+export interface QuestionPoolRef {
+  id: string
+  groupId?: string
+  groupOrder?: number
+}
+
 export interface VaultQueryCaches {
   facets: Map<string, QuestionFacets>
   shenlunQuality: Map<string, ShenlunQualityEntry> | null
+  poolDerived: PoolDerivedCache | null
 }
 
 export const QUESTION_SEARCH_COLUMNS = [

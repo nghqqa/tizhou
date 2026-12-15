@@ -1,7 +1,8 @@
 // 题库直导工具链的共享核心：Markdown 契约、跨库去重签名、OpenExam/kaogong 字段解析。
 // 纯函数为主（loadPrimaryIndex / backfillPapersTo 只读写给定路径），供 direct-import.mjs 与单元测试共用。
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
+import { createContext, runInContext } from 'node:vm'
 import matter from 'gray-matter'
 
 export const CATEGORIES = {
@@ -58,7 +59,8 @@ export function questionMarkdown(question) {
     `sourceFile: ${yamlQuote(question.sourceFile)}`,
     'confidence: 1.00',
     'reviewStatus: "approved"',
-    'generatedBy: "direct-import"',
+    `generatedBy: ${yamlQuote(question.generatedBy || 'direct-import')}`,
+    ...(question.repairedFrom ? [`repairedFrom: ${yamlQuote(question.repairedFrom)}`] : []),
     ...(question.year ? [`year: ${question.year}`] : []),
     ...(question.region ? [`region: ${yamlQuote(question.region)}`] : []),
     ...(question.paper ? [`paper: ${yamlQuote(question.paper)}`] : []),
@@ -84,7 +86,11 @@ export function questionMarkdown(question) {
     '',
     '## 选项',
     '',
-    ...question.options.map((option) => `${option.key}. ${option.text}`),
+    ...question.options.map((option) =>
+      option.image
+        ? `${option.key}. ${option.text ? `${option.text} ` : ''}![](${option.image})`
+        : `${option.key}. ${option.text}`
+    ),
     '',
     '## 答案',
     '',
@@ -167,6 +173,81 @@ export function findContainedZiliao(stem, ziliaoStems) {
   const haystack = stripPunct(stem)
   for (const [needle, file] of ziliaoStems) if (needle && haystack.includes(needle)) return file
   return undefined
+}
+
+/** 校验并解析题库附件相对路径，阻止通过 `..` 或绝对路径越出 allowedRootDir 读取宿主机文件 */
+export function safeResolveWithin(allowedRootDir, baseDir, relPath) {
+  const cleanRel = String(relPath ?? '').trim()
+  if (!cleanRel || isAbsolute(cleanRel)) return null
+  const rootAbs = resolve(allowedRootDir)
+  const targetAbs = resolve(baseDir, cleanRel)
+  const rel = relative(rootAbs, targetAbs)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null
+  return targetAbs
+}
+
+const PROTECTED_MD_RE =
+  /```[\s\S]*?```|`[^`\n]+`|\$\$[\s\S]+?\$\$|\$(?:\\.|[^$\\\n])+\$|!?\[[^\]]*\]\([^)\n]+\)/g
+
+/** 清理上游 Markdown 转换器遗留的 `\\_` / `\\~` / `\\-` 转义残留，同时保护代码块、数学公式、链接与行首列表语法，且避免裸 `_`/`~` 触发 CommonMark 加粗或 GFM 删除线 */
+export function unescapeImportedMarkdown(text) {
+  if (text === undefined || text === null) return ''
+  const raw = String(text)
+  if (!/\\[_~-]/.test(raw)) return raw
+
+  const unescapePlainSegment = (segment) =>
+    segment
+      .replace(/\\_/g, '＿')
+      .replace(/\\~/g, '～')
+      .split('\n')
+      .map((line) => line.replace(/(?<!^\s*)\\-/g, '-'))
+      .join('\n')
+
+  let out = ''
+  let lastIndex = 0
+  for (const m of raw.matchAll(PROTECTED_MD_RE)) {
+    out += unescapePlainSegment(raw.slice(lastIndex, m.index))
+    const token = m[0]
+    if (/^!?\[/.test(token)) {
+      const splitIdx = token.lastIndexOf('](')
+      if (splitIdx >= 0) {
+        out += unescapePlainSegment(token.slice(0, splitIdx)) + token.slice(splitIdx)
+      } else {
+        out += token
+      }
+    } else {
+      out += token
+    }
+    lastIndex = m.index + token.length
+  }
+  out += unescapePlainSegment(raw.slice(lastIndex))
+  return out
+}
+
+/** 在隔离 V8 上下文（无 Node 全局、禁止动态代码生成、1s 超时）里求值纯数据 JS 模块并读取指定导出变量 */
+export function loadExportedJsData(filePath, exportNames) {
+  if (!Array.isArray(exportNames) || exportNames.length === 0) {
+    throw new Error('exportNames 不能为空')
+  }
+  for (const name of exportNames) {
+    if (!/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name)) {
+      throw new Error(`非法导出标识符：${name}`)
+    }
+  }
+  const source = readFileSync(filePath, 'utf8')
+  const stripped = source
+    .replace(/^\uFEFF/, '')
+    .replace(/^\s*import\s+[\s\S]*?;?\s*$/gm, '')
+    .replace(/^\s*export\s+(?:const|let|var)\s+/gm, 'const ')
+    .replace(/^\s*export\s+default\s+/gm, 'const __defaultExport = ')
+  const returnObj = exportNames
+    .map((n) => `${n}: typeof ${n} === 'undefined' ? undefined : ${n}`)
+    .join(', ')
+  const script = `${stripped}\n;({ ${returnObj} })`
+  const sandbox = createContext(Object.create(null), {
+    codeGeneration: { strings: false, wasm: false }
+  })
+  return runInContext(script, sandbox, { filename: filePath, timeout: 1000 })
 }
 
 // 把新卷的真题归属并入主库原题的 papers（只追加，不改动其他内容）；返回实际新增条数

@@ -120,6 +120,7 @@ async function settle(): Promise<void> {
 
 afterEach(() => {
   setAssetUrlOverride(undefined)
+  vi.unstubAllGlobals()
 })
 
 describe('OfflineStore：题包缓存', () => {
@@ -544,8 +545,145 @@ describe('OfflineStore：断网图片缓存', () => {
 
   it('侧边栏账号同步状态按在线与待同步计数区分展示，不再静态写「同步中」', () => {
     expect(formatSignedInSyncStatus(true, 0)).toBe('已登录 · 云端已同步')
+    expect(formatSignedInSyncStatus(true, null)).toBe('已登录 · 检查本地队列中')
     expect(formatSignedInSyncStatus(true, 3)).toBe('已登录 · 待同步 3 条')
     expect(formatSignedInSyncStatus(false, 0)).toBe('已登录 · 当前离线')
     expect(formatSignedInSyncStatus(false, 2)).toBe('已登录 · 离线待同步 2 条')
+  })
+})
+
+describe('OfflineStore：断网冷启动、每身份计数与多标签页广播', () => {
+  it('断网重启后从 meta 恢复上次确认的身份，作答可正常入队且联网后补传', async () => {
+    const sharedStorage = createMemoryStorage()
+    const network1 = new EventTarget()
+    const store1 = new OfflineStore({
+      storage: sharedStorage,
+      send: async () => undefined,
+      isOnline: () => true
+    })
+    const stop1 = store1.start({} as WorkbenchTransport, network1)
+    store1.setIdentity(GUEST)
+    await settle()
+    stop1()
+
+    // 模拟断网冷启动重新打开页面：未收到 setIdentity 时从 meta 恢复归属
+    let online = false
+    const send2 = vi.fn(async () => undefined)
+    const network2 = new EventTarget()
+    const store2 = new OfflineStore({
+      storage: sharedStorage,
+      send: send2,
+      isOnline: () => online
+    })
+    const stop2 = store2.start({} as WorkbenchTransport, network2)
+    await store2.enqueueAttempt(attempt('cold-boot-1'))
+    expect(store2.snapshot.pendingCount).toBe(1)
+
+    online = true
+    network2.dispatchEvent(new Event('online'))
+    await settle()
+    await store2.flush()
+    expect(send2).toHaveBeenCalledTimes(1)
+    expect(store2.snapshot.pendingCount).toBe(0)
+    stop2()
+  })
+
+  it('已收到明确 setIdentity 时，异步恢复的旧身份不会覆盖新身份；显式退出登录会清除记忆身份', async () => {
+    const sharedStorage = createMemoryStorage()
+    const store1 = new OfflineStore({
+      storage: sharedStorage,
+      send: async () => undefined,
+      isOnline: () => true
+    })
+    const listeners: Array<(event: SessionChangeEvent) => void> = []
+    const stop1 = store1.start(
+      {
+        account: {
+          onSessionChanged: (listener: (event: SessionChangeEvent) => void) => {
+            listeners.push(listener)
+            return () => {}
+          }
+        }
+      } as unknown as WorkbenchTransport,
+      new EventTarget()
+    )
+    store1.setIdentity(GUEST)
+    await settle()
+    // 在线下退出登录后重启：即使离线也不会恢复旧身份
+    for (const listener of listeners) listener({ identity: null, reason: 'sign-out' })
+    await settle()
+    stop1()
+
+    const store2 = new OfflineStore({
+      storage: sharedStorage,
+      send: async () => undefined,
+      isOnline: () => false
+    })
+    const stop2 = store2.start({} as WorkbenchTransport, new EventTarget())
+    await expect(store2.enqueueAttempt(attempt('after-signout'))).rejects.toThrow(
+      '还没有确定当前身份'
+    )
+    stop2()
+  })
+
+  it('pendingCount 只统计当前登录身份的待传记录，不把别人的队列显示给当前账号', async () => {
+    const harness = setup()
+    harness.store.setIdentity(ALICE)
+    await harness.store.enqueueAttempt(attempt('alice-only'))
+    expect(harness.store.snapshot.pendingCount).toBe(1)
+
+    harness.emitSession({ identity: null, reason: 'sign-out' })
+    harness.emitSession({ identity: BOB, reason: 'guest-created' })
+    await settle()
+    expect(harness.store.snapshot.pendingCount).toBe(0)
+
+    harness.emitSession({ identity: ALICE, reason: 'sign-in' })
+    await settle()
+    expect(harness.store.snapshot.pendingCount).toBe(1)
+    harness.stop()
+  })
+
+  it('同源多标签页通过 BroadcastChannel 同步 pendingCount', async () => {
+    const peers = new Set<{ onmessage: ((event: MessageEvent) => void) | null }>()
+    class MockBroadcastChannel {
+      onmessage: ((event: MessageEvent) => void) | null = null
+      constructor(readonly name: string) {
+        peers.add(this)
+      }
+      postMessage(data: unknown): void {
+        for (const peer of peers) {
+          if (peer !== this) peer.onmessage?.({ data } as MessageEvent)
+        }
+      }
+      close(): void {
+        peers.delete(this)
+      }
+    }
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+
+    const sharedStorage = createMemoryStorage()
+    const tab1 = new OfflineStore({
+      storage: sharedStorage,
+      send: async () => undefined,
+      isOnline: () => false
+    })
+    const tab2 = new OfflineStore({
+      storage: sharedStorage,
+      send: async () => undefined,
+      isOnline: () => false
+    })
+    const stop1 = tab1.start({} as WorkbenchTransport, new EventTarget())
+    const stop2 = tab2.start({} as WorkbenchTransport, new EventTarget())
+    tab1.setIdentity(GUEST)
+    tab2.setIdentity(GUEST)
+    await settle()
+
+    await tab1.enqueueAttempt(attempt('tab-1-q'))
+    await settle()
+    expect(tab1.snapshot.pendingCount).toBe(1)
+    expect(tab2.snapshot.pendingCount).toBe(1)
+
+    stop1()
+    stop2()
   })
 })

@@ -95,13 +95,13 @@
 
 📚 **[题库导入指南](docs/question-bank-import.md)**：三种导入渠道与题库格式说明
 
-### 第三方题库参考
+### 第三方题库与开源口径说明
 
-题舟内置示例题库供体验。以下第三方题库由上游项目提供，题舟不随应用分发。请按各项目的使用条款获取资料，再参照上方指南导入本地。
+Git 仓库与 Windows 桌面端安装包仅内置少量示例题库，不捆绑大型第三方题库文件；托管的在线网页端与 Android 预览版面向个人非商业备考场景挂载公开整理的公共题库（已注明来源与协议，如需自建私有库可按下方指南导入本地）：
 
-- **行测真题**：`ERRRC/xingcezhenti` 整理了行测题目、配图与解析，供个人学习使用。整库转载或镜像须事先取得书面授权。[项目主页](https://github.com/ERRRC/xingcezhenti) · [使用条款](https://github.com/ERRRC/xingcezhenti/blob/main/LICENSE)
+- **行测真题**：`ERRRC/xingcezhenti` 整理了行测题目、配图与解析（[项目主页](https://github.com/ERRRC/xingcezhenti) · [使用条款](https://github.com/ERRRC/xingcezhenti/blob/main/LICENSE)），仅供个人非商业学习。
 - **行测/申论拓展真题与补全**：`ProfessorZhi/gwy-zhenti` 收录历年行测与申论完整真题材料及参考答案，可供个人学习与题库补全校对。[项目主页](https://github.com/ProfessorZhi/gwy-zhenti)
-- **申论真题与材料**：`ERRRC/kaogong-shuati` 收录了申论题目及配套材料。上游注明题库数据仅供个人学习备考，请勿商用或二次分发。[项目主页及版权说明](https://github.com/ERRRC/kaogong-shuati#readme)
+- **申论真题与材料**：`ERRRC/kaogong-shuati` 收录了申论题目及配套材料，仅供个人学习备考，禁止商业使用。[项目主页及版权说明](https://github.com/ERRRC/kaogong-shuati#readme)
 - **逻辑推理与片段阅读扩展**：`csitfun/LogiQA2.0_Chinese` 提供高质量中文逻辑与阅读理解评测集（CC BY-NC-SA 4.0，仅供非商业学习研究）。[项目主页](https://github.com/csitfun/LogiQA2.0_Chinese)
 
 ## 隐私承诺
@@ -158,7 +158,7 @@ npm run release        # 一键发版流水线（门禁→打包→双端推送�
 
 **网页端、移动端与服务端**
 
-在线网页端已上线于 [tizhou.nghqqa.cn/app/](https://tizhou.nghqqa.cn/app/)（当前挂载超 7 万道真题、770+ 套完整行测模考卷与 228 篇方法/知识文档），支持桌面浏览器、手机 / iPad 响应式 PWA 与 Android 预览版 APK。本地也可把 Markdown 题库发布成服务端只读题库后自托管运行：
+在线网页端已上线于 [tizhou.nghqqa.cn/app/](https://tizhou.nghqqa.cn/app/)（当前挂载 70,368 道真题、998 套行测模考卷（含 770 套 ≥100 题大卷）与 228 篇方法/知识文档），支持桌面浏览器、手机 / iPad 响应式 PWA 与 Android 预览版 APK。本地也可把 Markdown 题库发布成服务端只读题库后自托管运行：
 
 ```bash
 npm run server:build-bank -- --vault "E:\path\to\your-vault"   # 发布题库：catalog.sqlite + assets/ + asset-manifest.json

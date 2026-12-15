@@ -508,7 +508,50 @@ describe('PWA', () => {
       await practice.getByRole('button', { name: '提交答案' }).click()
       await practice.getByText('正确答案').waitFor()
       await expectNoHorizontalOverflow(page, '离线练习')
+      // 断言离线冷启动重载后作答确实进入 IndexedDB 待同步队列，而不是静默丢失
+      expect(
+        await page
+          .locator('.global-toast')
+          .textContent()
+          .catch(() => '')
+      ).not.toContain('还没有确定当前身份')
+      await practice.getByRole('button', { name: '退出练习' }).click()
+      await page.getByText(/1 条作答等待同步/).waitFor({ timeout: 10_000 })
+
       await context.setOffline(false)
+      // 恢复联网后自动重连回到主工作台，且待同步队列全部回传清空
+      await expect
+        .poll(
+          async () =>
+            page.evaluate(
+              () =>
+                new Promise<number>((resolve) => {
+                  const req = indexedDB.open('tizhou-offline', 1)
+                  req.onerror = () => resolve(-1)
+                  req.onsuccess = () => {
+                    const db = req.result
+                    if (!db.objectStoreNames.contains('queue')) {
+                      db.close()
+                      resolve(-1)
+                      return
+                    }
+                    const tx = db.transaction('queue', 'readonly')
+                    const countReq = tx.objectStore('queue').count()
+                    countReq.onsuccess = () => {
+                      const n = countReq.result
+                      db.close()
+                      resolve(n)
+                    }
+                    countReq.onerror = () => {
+                      db.close()
+                      resolve(-1)
+                    }
+                  }
+                })
+            ),
+          { timeout: 20_000 }
+        )
+        .toBe(0)
     }
   )
 })

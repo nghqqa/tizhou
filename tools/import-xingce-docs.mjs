@@ -5,13 +5,19 @@
 //   2. Stepuuu/gongkao-lianxi (data/*.js) — 国考大纲九大题型三步法、七位名师微例题、16组易混成语、政治理论与常识精讲、排序规律
 //   3. KeWang0622/kaogong-skill (skills/kaogong/references) — 行测考纲全景、时政五维分析框架、证据归因复测闭环
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync
+} from 'node:fs'
+import { join, resolve } from 'node:path'
 import { argv, exit } from 'node:process'
-import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import matter from 'gray-matter'
-import { yamlQuote } from './lib/import-core.mjs'
+import { loadExportedJsData, yamlQuote } from './lib/import-core.mjs'
 
 function parseArgs(args) {
   const opts = {
@@ -20,6 +26,7 @@ function parseArgs(args) {
     kaogong: '',
     vault: '',
     sqlite: '',
+    allowActiveFallback: false,
     dryRun: false
   }
   for (let i = 0; i < args.length; i += 1) {
@@ -30,6 +37,7 @@ function parseArgs(args) {
     else if (arg === '--kaogong') opts.kaogong = args[++i] ?? ''
     else if (arg === '--vault') opts.vault = args[++i] ?? ''
     else if (arg === '--sqlite') opts.sqlite = args[++i] ?? ''
+    else if (arg === '--allow-active-fallback') opts.allowActiveFallback = true
   }
   return opts
 }
@@ -117,7 +125,7 @@ function stripFrontmatter(raw) {
 }
 
 /** 删去指定标题起的整个区块，直到下一个同级或更高级非代码块标题（含前导分隔线） */
-function removeMarkdownSection(text, headingRegex) {
+export function removeMarkdownSection(text, headingRegex) {
   const lines = text.replace(/\r\n/g, '\n').split('\n')
   let inFence = false
   let start = -1
@@ -171,7 +179,7 @@ function replaceDaanCrossRefs(text) {
   return out
 }
 
-function cleanDaanStrategy(raw) {
+export function cleanDaanStrategy(raw) {
   let out = replaceDaanCrossRefs(raw)
   out = removeMarkdownSection(out, /^## 九、申论时间分配/)
   out = out.replace(/^## 十、真题示例/m, '## 九、真题示例')
@@ -227,7 +235,7 @@ function cleanXiaopSkill(raw) {
   return out.replace(/\n{3,}/g, '\n\n')
 }
 
-function cleanFupanTuxing(raw) {
+export function cleanFupanTuxing(raw) {
   let out = stripFrontmatter(raw)
   out = out.replace(
     /^> \[\[做题总纲\]\].*\n(?:>.*\n)*/m,
@@ -283,7 +291,7 @@ function cleanFupanYanyu(raw, orderPatterns) {
   return out.replace(/\n{3,}/g, '\n\n')
 }
 
-function cleanKaogongXingce(raw) {
+export function cleanKaogongXingce(raw) {
   return raw
     .replace(/\r\n/g, '\n')
     .replace(/🟢\s*/g, '')
@@ -615,22 +623,14 @@ export async function runImportXingceDocs(opts) {
     if (!existsSync(dir)) throw new Error(`${label} 目录不存在：${dir}`)
   }
 
-  const modUrl = (rel) => pathToFileURL(join(stepuuuDir, 'data', rel)).href
-  const [
-    { methods },
-    { teacherNotes },
-    { idiomPairs },
-    { orderPatterns },
-    { knowledgeUnits },
-    { politicsUnits }
-  ] = await Promise.all([
-    import(modUrl('methods.js')),
-    import(modUrl('teachers.js')),
-    import(modUrl('idiom-lab.js')),
-    import(modUrl('order-lab.js')),
-    import(modUrl('knowledge-study.js')),
-    import(modUrl('politics-study.js'))
-  ])
+  const readStepuuuData = (rel, exportName) =>
+    loadExportedJsData(join(stepuuuDir, 'data', rel), [exportName])[exportName]
+  const methods = readStepuuuData('methods.js', 'methods')
+  const teacherNotes = readStepuuuData('teachers.js', 'teacherNotes')
+  const idiomPairs = readStepuuuData('idiom-lab.js', 'idiomPairs')
+  const orderPatterns = readStepuuuData('order-lab.js', 'orderPatterns')
+  const knowledgeUnits = readStepuuuData('knowledge-study.js', 'knowledgeUnits')
+  const politicsUnits = readStepuuuData('politics-study.js', 'politicsUnits')
 
   const readDaan = (rel) => readFileSync(join(daanDir, 'knowledge', rel), 'utf8')
   const readKg = (rel) => readFileSync(join(kaogongDir, 'skills/kaogong/references', rel), 'utf8')
@@ -897,7 +897,9 @@ export async function runImportXingceDocs(opts) {
       }
     }
     for (const doc of docs) {
-      writeFileSync(doc.filePath, doc.markdown, 'utf8')
+      const tmpPath = `${doc.filePath}.tmp`
+      writeFileSync(tmpPath, doc.markdown, 'utf8')
+      renameSync(tmpPath, doc.filePath)
     }
 
     if (opts.sqlite) {
@@ -909,13 +911,21 @@ export async function runImportXingceDocs(opts) {
       const allVaults = wb.prepare('SELECT id, path, active FROM vault_registry').all()
       const vaultRow =
         allVaults.find((r) => norm(String(r.path)) === norm(vaultDir)) ??
-        allVaults.find((r) => Number(r.active) === 1)
+        (opts.allowActiveFallback ? allVaults.find((r) => Number(r.active) === 1) : undefined)
       if (!vaultRow) {
         wb.close()
         throw new Error(`workbench.sqlite 中未找到匹配的 vault_registry 记录（目标：${vaultDir}）`)
       }
       const activeVaultId = String(vaultRow.id)
-      const indexedAt = new Date().toISOString()
+      const nowIso = new Date().toISOString()
+      const existingRows = new Map(
+        wb
+          .prepare(
+            'SELECT id, subject, kind, title, summary, content, tags_json, file_path, indexed_at FROM documents WHERE vault_id = ?'
+          )
+          .all(activeVaultId)
+          .map((r) => [String(r.id), r])
+      )
       const upsert = wb.prepare(
         `INSERT OR REPLACE INTO documents(
            id, vault_id, subject, kind, title, summary, content, tags_json, file_path, indexed_at
@@ -924,26 +934,41 @@ export async function runImportXingceDocs(opts) {
       wb.exec('BEGIN IMMEDIATE')
       try {
         for (const doc of docs) {
+          const fullId = `${activeVaultId}:${doc.id}`
+          const tagsJson = JSON.stringify(doc.tags)
+          const prev = existingRows.get(fullId)
+          const unchanged =
+            prev &&
+            prev.subject === doc.subject &&
+            prev.kind === doc.kind &&
+            prev.title === doc.title &&
+            prev.summary === doc.summary &&
+            prev.content === doc.parsedContent &&
+            prev.tags_json === tagsJson &&
+            prev.file_path === doc.filePath
+          if (unchanged) continue
           upsert.run(
-            `${activeVaultId}:${doc.id}`,
+            fullId,
             activeVaultId,
             doc.subject,
             doc.kind,
             doc.title,
             doc.summary,
             doc.parsedContent,
-            JSON.stringify(doc.tags),
+            tagsJson,
             doc.filePath,
-            indexedAt
+            nowIso
           )
           sqliteSynced += 1
         }
-        const countRow = wb
-          .prepare('SELECT COUNT(*) AS cnt FROM documents WHERE vault_id = ?')
-          .get(activeVaultId)
-        wb.prepare(
-          'UPDATE vault_registry SET document_count = ?, last_indexed_at = ? WHERE id = ?'
-        ).run(Number(countRow?.cnt ?? 0), indexedAt, activeVaultId)
+        if (sqliteSynced > 0) {
+          const countRow = wb
+            .prepare('SELECT COUNT(*) AS cnt FROM documents WHERE vault_id = ?')
+            .get(activeVaultId)
+          wb.prepare(
+            'UPDATE vault_registry SET document_count = ?, last_indexed_at = ? WHERE id = ?'
+          ).run(Number(countRow?.cnt ?? 0), nowIso, activeVaultId)
+        }
         wb.exec('COMMIT')
       } catch (error) {
         wb.exec('ROLLBACK')

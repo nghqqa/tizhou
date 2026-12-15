@@ -137,6 +137,13 @@ function describeAiMode(policy: ReturnType<typeof resolveServerConfig>['aiPolicy
 }
 
 if (isDirectExecution(import.meta.url)) {
+  process.on('unhandledRejection', (reason) => {
+    console.error(
+      `[tizhou-server] unhandledRejection: ${
+        reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)
+      }`
+    )
+  })
   void runServerCli(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code

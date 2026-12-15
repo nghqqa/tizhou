@@ -11,19 +11,19 @@ import {
   UserCircleIcon
 } from '@phosphor-icons/react'
 import { PageHeader, Section } from '../../components/ui'
-import { useOfflineSnapshot } from '../../hooks/useOfflineSnapshot'
+import { useOfflineSnapshotState, type OfflineSnapshotState } from '../../hooks/useOfflineSnapshot'
 import { useResolvedTheme } from '../../hooks/useResolvedTheme'
 import { getAppVersion } from '../../platform/capacitor-bridge'
 import { useAuthStore } from '../../services/auth-store'
-import type { OfflineSnapshot } from '../../services/offline-store'
 import { useOnlineStatus } from '../../services/online-status'
 import { buildMeGroups } from '../../services/shell-mode'
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
 
-function describeOffline(snapshot: OfflineSnapshot | null, online: boolean): string {
-  if (!snapshot) return '正在读取本机缓存…'
-  const pending = snapshot.pendingCount
+function describeOffline(state: OfflineSnapshotState, online: boolean): string {
+  if (state.status === 'unavailable') return '本机离线存储不可用（在线功能不受影响）'
+  if (state.status === 'loading' || !state.snapshot) return '正在读取本机缓存…'
+  const pending = state.snapshot.pendingCount
   if (pending > 0) return `${pending} 条作答等待同步`
   return online ? '已缓存的题包在断网时也能练' : '当前离线，可直接练习'
 }
@@ -33,7 +33,7 @@ export function MePage(): React.JSX.Element {
   const identity = useAuthStore((state) => state.identity)
   const isGuest = !identity || identity.kind === 'guest'
   const online = useOnlineStatus()
-  const offline = useOfflineSnapshot()
+  const offline = useOfflineSnapshotState()
   const { isDark, toggleTheme } = useResolvedTheme()
   const appData = useAppStore((state) => state.data)
   const docBuckets = appData?.runtime ? appData.vault.documentBuckets : undefined

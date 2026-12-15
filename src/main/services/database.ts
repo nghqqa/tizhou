@@ -38,6 +38,8 @@ import { localDateKeyOf } from '../utils/common'
 import * as analyticsRepo from './db/analytics-repo'
 import {
   type QuestionListFilter,
+  type QuestionPoolMeta,
+  type QuestionPoolRef,
   type Row,
   type VaultQueryCaches,
   runInTransaction
@@ -80,7 +82,8 @@ export class DatabaseService {
   private closed = false
   private readonly caches: VaultQueryCaches = {
     facets: new Map(),
-    shenlunQuality: null
+    shenlunQuality: null,
+    poolDerived: null
   }
 
   constructor(
@@ -215,8 +218,7 @@ export class DatabaseService {
     this.assertCatalogWritable()
     questionRepo.upsertVault(this.handle, vault, active)
     // 题库内容/活动库已变化：与 switchVault、replaceVaultContent 一致地清空查询缓存
-    this.caches.facets.clear()
-    this.caches.shenlunQuality = null
+    questionRepo.clearVaultQueryCaches(this.caches, this.catalogDb)
   }
 
   getActiveVault(): VaultInfo | undefined {
@@ -280,6 +282,25 @@ export class DatabaseService {
    *  超五万题的大型题库全库采样时也不因 LIMIT 截断而漏抽旧题 */
   listQuestionsForPool(filter: QuestionListFilter = {}): Question[] {
     return questionRepo.listQuestionsForPool(this.catalogRead(filter), filter)
+  }
+
+  /** 两阶段抽题第一阶段：仅读取轻量分组与排序元数据，彻底避免全库大字段水合引发的内存暴涨 */
+  listQuestionPoolMeta(
+    filter: QuestionListFilter = {},
+    options: { includeTags?: boolean } = {}
+  ): QuestionPoolMeta[] {
+    return questionRepo.listQuestionPoolMeta(
+      this.catalogRead(filter),
+      this.caches,
+      this.catalogDb,
+      filter,
+      options
+    )
+  }
+
+  /** 离线题包轻量抽样池：只读取 id / groupId / groupOrder */
+  listQuestionPoolRefs(filter: QuestionListFilter = {}): QuestionPoolRef[] {
+    return questionRepo.listQuestionPoolRefs(this.catalogRead(filter), filter)
   }
 
   /** 原卷组卷专用：按 papers 复现记录取整卷题目并按卷内题号排序，
@@ -737,8 +758,7 @@ export class DatabaseService {
       this.connection = openDatabase(this.databasePath)
       migrateDatabase(this.handle)
       if (this.integrityCheck() !== 'ok') throw new Error('恢复后的数据库完整性检查未通过')
-      this.caches.facets.clear()
-      this.caches.shenlunQuality = null
+      questionRepo.clearVaultQueryCaches(this.caches, this.catalogDb)
     } catch (error) {
       try {
         this.connection?.close()
@@ -752,8 +772,7 @@ export class DatabaseService {
       copyFileSync(recovery.path, this.databasePath)
       this.connection = openDatabase(this.databasePath)
       migrateDatabase(this.handle)
-      this.caches.facets.clear()
-      this.caches.shenlunQuality = null
+      questionRepo.clearVaultQueryCaches(this.caches, this.catalogDb)
       throw new Error(
         `恢复失败，已自动回到操作前快照：${error instanceof Error ? error.message : '未知错误'}`
       )

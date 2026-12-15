@@ -31,11 +31,47 @@ import {
 } from '../../shared/study-constants'
 import { AiService } from './ai'
 import { DatabaseService } from './database'
+import type { QuestionPoolMeta } from './db/mappers'
+import {
+  DATA_ANALYSIS_GROUP_SIZE,
+  MAX_CLEAN_NON_DA_GROUP_SIZE,
+  MAX_LOCKED_REASONING_GROUP_SIZE,
+  isDataAnalysisCategory,
+  isOrphanReasoningGroupParts,
+  isReasoningCategory,
+  normalizeMaterialForGroup
+} from './question-pool-rules'
 import {
   parseConstructedEvaluationJson,
   parseConstructedEvaluationMarkdown
 } from './shenlun-eval-parser'
 import { clamp, now, sha256Hex } from '../utils/common'
+
+export {
+  DATA_ANALYSIS_GROUP_SIZE,
+  MAX_CLEAN_NON_DA_GROUP_SIZE,
+  MAX_LOCKED_REASONING_GROUP_SIZE,
+  isDataAnalysisCategory,
+  isReasoningCategory
+}
+
+type PoolGroupingItem = Question | QuestionPoolMeta
+
+function itemHasMaterial(item: PoolGroupingItem): boolean {
+  return 'hasMaterial' in item
+    ? item.hasMaterial
+    : Boolean(normalizeMaterialForGroup(item.material))
+}
+
+function itemMaterialHash(item: PoolGroupingItem): string {
+  if ('materialHash' in item) return item.materialHash
+  const norm = normalizeMaterialForGroup(item.material)
+  return norm ? sha256Hex(norm) : ''
+}
+
+function itemIsOrphanReasoning(item: PoolGroupingItem): boolean {
+  return 'isOrphanReasoning' in item ? item.isOrphanReasoning : isOrphanReasoningGroupQuestion(item)
+}
 
 function dateFromToday(days: number): string {
   const date = new Date()
@@ -57,101 +93,44 @@ function shuffled<T>(items: T[]): T[] {
 
 // ---- 组题抽题：资料分析 5 题套与判断推理「一拖五」材料组锁死整组连续，严禁拆散、打乱或跨模块混组 ----
 
-export const DATA_ANALYSIS_GROUP_SIZE = 5
-export const MAX_LOCKED_REASONING_GROUP_SIZE = 5
-export const MAX_CLEAN_NON_DA_GROUP_SIZE = 6
-
-// 复用行测模块归一：同时覆盖「资料分析」「判断推理」及其二级前缀子类目与 OpenExam 等题库的独立子类目
-// （文字资料 / 表格资料 / 逻辑判断 / 分析推理 / 图形推理 等）；未知分类原样返回，仍判否
-export function isDataAnalysisCategory(category: string): boolean {
-  return normalizeXingceModule(category) === '资料分析'
-}
-
-export function isDataAnalysisQuestion(question: Question): boolean {
+export function isDataAnalysisQuestion(question: PoolGroupingItem): boolean {
   return isDataAnalysisCategory(question.category)
 }
 
-export function isLockedDataAnalysisUnit(unit: Question[]): boolean {
+export function isLockedDataAnalysisUnit<T extends PoolGroupingItem>(unit: T[]): boolean {
   return unit.length === DATA_ANALYSIS_GROUP_SIZE && unit.every(isDataAnalysisQuestion)
 }
 
-export function isReasoningCategory(category: string): boolean {
-  return normalizeXingceModule(category) === '判断推理'
-}
-
-export function isReasoningQuestion(question: Question): boolean {
+export function isReasoningQuestion(question: PoolGroupingItem): boolean {
   return isReasoningCategory(question.category)
 }
 
-export function isLockedReasoningGroupUnit(unit: Question[]): boolean {
+export function isLockedReasoningGroupUnit<T extends PoolGroupingItem>(unit: T[]): boolean {
   return (
     unit.length >= 2 &&
     unit.length <= MAX_LOCKED_REASONING_GROUP_SIZE &&
     unit.every(isReasoningQuestion) &&
-    unit.every((q) => Boolean(normalizeMaterialForGroup(q.material)))
+    unit.every(itemHasMaterial)
   )
 }
 
-export function isLockedMaterialUnit(unit: Question[]): boolean {
+export function isLockedMaterialUnit<T extends PoolGroupingItem>(unit: T[]): boolean {
   return isLockedDataAnalysisUnit(unit) || isLockedReasoningGroupUnit(unit)
 }
 
-const STEM_PREFIX_STRIP_RE = /^(?:[（(][^）)\n]{1,36}[）)]\s*)+/
-/** 解析对共用材料中「编号条件」的引用（条件（1）/ 条件一 / 条件①）：题干缺少材料时无法作答的强证据 */
-const EXPL_REF_NUMBERED_COND_RE = /条件\s*[（(]?\s*[1-6一二三四五六①②③④⑤⑥]\s*[）)]?/
-const EXPL_REF_SHARED_COND_RE =
-  /条件\s*[（(]?\s*[1-6一二三四五六①②③④⑤⑥]\s*[）)]?|(?:根据|结合|由|代入)(?:题干)?条件/
-const SELF_CONTAINED_REASONING_STEM_RE =
-  /!\[|①|。|[；;]|是指|指的是|指一种|是一种|根据上述定义|不属于.{1,16}的是|对于\s*[（(]|相当于|[:：].*[:：]|由此(?:可以|可)?推|由此可知|据此|根据以上论述|位置关系|已知|满足以下|条件如下|如下[:：]|（1）|\(1\)|某[地市省县村镇校厂院部组队会公司机构单位超市商场餐厅饭店学校医院高中小学大学科研]|(?:甲|乙|丙|丁).{0,10}(?:说|表示|预测|猜测|认为)/
-const DANGLING_REASONING_STEM_RE =
-  /(?:不可能排在第|可能排在第|中间最多可能隔|不能安排在第|不能排在第|安排在任意一天|不能开设两次|开设两次|哪一类商品|哪两类商品|按照从前[到完]后|以下哪项安排是不可能的|下列哪两个部门不可能|关于分管情况|分管的部门多于|符合上述(?:要求|条件))/
-/** 两词类比推理题干：`词语：词语`，不含问句与其他标点（三项类比含两个冒号，本就按自足特征豁免） */
-const ANALOGY_PAIR_STEM_RE = /^[^：:？?，,。．\n]{1,20}[：:][^：:？?，,。．\n]{1,20}$/
-/** 翻译推理的典型逻辑关联词：题干自带完整命题，解析里的「根据条件」只是推理步骤而非引用共用材料 */
-const TRANSLATION_CONNECTIVE_STEM_RE =
-  /如果|若是|假如|只要|只有.{0,24}才|除非|所有.{0,16}都|凡.{0,12}都|充分条件|必要条件|充要条件/
-/** 依托共用材料的假设提问（如果X，那么/则下列哪项 / 如果X，以下哪项）：不能按翻译推理豁免 */
-const HYPOTHETICAL_QUESTION_STEM_RE =
-  /(?:那么|则)(?:下列|以下)?哪|(?:如果|若是|假如|只要|只有|除非)[^，。,？?]{0,30}[，,]\s*(?:下列|以下)?哪/
-/** 题干末尾的句末标点（句号/问号/叹号及其后的引号括号） */
-const TRAILING_SENTENCE_END_RE = /(?:[。．.！？!?][）)」』”’]*\s*)+$/
-/** 题干以句号收尾：旧实现只要题干含「。」就视为自足，行尾句号也让悬空题漏判 */
-const TRAILING_FULL_STOP_RE = /。[）)」』”’]*\s*$/
-
 /** 识别缺少共用材料的一拖五孤题，避免脱离背景条件无法作答 */
 export function isOrphanReasoningGroupQuestion(question: Question): boolean {
-  if (question.subject !== 'xingce' || !isReasoningQuestion(question)) return false
-  if (normalizeMaterialForGroup(question.material)) return false
-  const cleanStem = (question.stem ?? '').replace(STEM_PREFIX_STRIP_RE, '').trim()
-  if (!cleanStem || cleanStem.length > 60) return false
-  if (ANALOGY_PAIR_STEM_RE.test(cleanStem)) return false
-  // 行尾句号不算自足：去掉末尾句末标点后仍含「。」或其他自足特征，才视为题干自带背景
-  if (SELF_CONTAINED_REASONING_STEM_RE.test(cleanStem.replace(TRAILING_SENTENCE_END_RE, ''))) {
-    return false
-  }
-  if (DANGLING_REASONING_STEM_RE.test(cleanStem)) return true
-  // 有 groupId 却缺 material：同组其余小题未入池时同样缺少共用材料，除悬空特征外，解析含编号条件引用也判孤题
-  if (question.groupId?.trim()) {
-    return EXPL_REF_NUMBERED_COND_RE.test(question.explanation ?? '')
-  }
-  if (
-    TRANSLATION_CONNECTIVE_STEM_RE.test(cleanStem) &&
-    !HYPOTHETICAL_QUESTION_STEM_RE.test(cleanStem)
-  ) {
-    return false
-  }
-  const explanation = question.explanation ?? ''
-  // 以句号收尾的题干多为完整陈述句：行尾句号不再直接豁免，但只认「编号条件引用」这一强证据，
-  // 避免解析里泛泛的「根据条件」把自带全部条件的常规推理题误判为孤题
-  if (TRAILING_FULL_STOP_RE.test(cleanStem)) return EXPL_REF_NUMBERED_COND_RE.test(explanation)
-  return EXPL_REF_SHARED_COND_RE.test(explanation)
+  return isOrphanReasoningGroupParts({
+    subject: question.subject,
+    category: question.category,
+    hasMaterial: Boolean(normalizeMaterialForGroup(question.material)),
+    groupId: question.groupId,
+    stem: question.stem,
+    explanation: question.explanation
+  })
 }
 
-function normalizeMaterialForGroup(material?: string): string {
-  return (material ?? '').replace(/\r\n?/g, '\n').trim()
-}
-
-function extractQuestionOrder(question: Question): number {
+function extractQuestionOrder(question: PoolGroupingItem): number {
   if (typeof question.groupOrder === 'number' && Number.isFinite(question.groupOrder)) {
     return question.groupOrder
   }
@@ -175,19 +154,19 @@ function extractQuestionOrder(question: Question): number {
   return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER
 }
 
-export function buildQuestionUnits(pool: Question[]): Question[][] {
-  const groups = new Map<string, Question[]>()
-  const units: Question[][] = []
+export function buildQuestionUnits<T extends PoolGroupingItem>(pool: T[]): T[][] {
+  const groups = new Map<string, T[]>()
+  const units: T[][] = []
   for (const question of pool) {
-    const normMat = normalizeMaterialForGroup(question.material)
+    const matHash = itemMaterialHash(question)
     // 组键强制隔离 category + 完整材料哈希（避免历史导入 groupId 跨模块/跨材料碰撞）；
     // 无显式 groupId 时不再限制材料长度，确保纯图片材料也能准确聚组
     const groupKey = question.groupId
-      ? normMat
-        ? `grp:${question.category}\u0000${question.groupId}\u0000${sha256Hex(normMat)}`
+      ? matHash
+        ? `grp:${question.category}\u0000${question.groupId}\u0000${matHash}`
         : `grp:${question.category}\u0000${question.groupId}`
-      : normMat
-        ? `mat:${question.category}\u0000${question.paper || question.source || ''}\u0000${sha256Hex(normMat)}`
+      : matHash
+        ? `mat:${question.category}\u0000${question.paper || question.source || ''}\u0000${matHash}`
         : ''
     if (groupKey) {
       let list = groups.get(groupKey)
@@ -211,7 +190,10 @@ export function buildQuestionUnits(pool: Question[]): Question[][] {
   return units
 }
 
-export function normalizeDataAnalysisUnits(units: Question[][], strict = true): Question[][] {
+export function normalizeDataAnalysisUnits<T extends PoolGroupingItem>(
+  units: T[][],
+  strict = true
+): T[][] {
   const normalized = units.map((unit) =>
     unit.length > DATA_ANALYSIS_GROUP_SIZE && unit.every(isDataAnalysisQuestion)
       ? unit.slice(0, DATA_ANALYSIS_GROUP_SIZE)
@@ -232,15 +214,15 @@ export function normalizeDataAnalysisUnits(units: Question[][], strict = true): 
 
 // strict 同时控制资料分析整组严格度与「一拖五孤题 / 超长污染组」两道拦截；
 // options.groupGuard 缺省沿用 strict，显式传入时单独决定两道拦截的开关（资料分析严格度仍只看 strict）
-export function normalizePracticeUnits(
-  units: Question[][],
+export function normalizePracticeUnits<T extends PoolGroupingItem>(
+  units: T[][],
   strict = true,
   options: { groupGuard?: boolean } = {}
-): Question[][] {
+): T[][] {
   let result = normalizeDataAnalysisUnits(units, strict)
   if (!(options.groupGuard ?? strict)) return result
   const withoutOrphans = result.filter(
-    (unit) => !(unit.length === 1 && isOrphanReasoningGroupQuestion(unit[0]!))
+    (unit) => !(unit.length === 1 && itemIsOrphanReasoning(unit[0]!))
   )
   if (withoutOrphans.length > 0) result = withoutOrphans
 
@@ -249,16 +231,16 @@ export function normalizePracticeUnits(
       !(
         unit.length > MAX_CLEAN_NON_DA_GROUP_SIZE &&
         !unit.every(isDataAnalysisQuestion) &&
-        unit.every((q) => Boolean(normalizeMaterialForGroup(q.material)))
+        unit.every(itemHasMaterial)
       )
   )
   return withoutPolluted.length > 0 ? withoutPolluted : result
 }
 
 // 依次整组收取；锁定材料组（资料分析 5 题套 / 判断推理一拖五）严禁拆散或截断，放不下时先跳过再用其他单元回填
-export function takeUnits(units: Question[][], count: number): Question[] {
-  const picked: Question[] = []
-  const skipped: Question[][] = []
+export function takeUnits<T extends PoolGroupingItem>(units: T[][], count: number): T[] {
+  const picked: T[] = []
+  const skipped: T[][] = []
   for (const unit of units) {
     if (picked.length >= count) break
     if (
@@ -404,16 +386,20 @@ export class StudyService {
     const poolFilter: QuestionFilter | undefined = onlyUnattempted
       ? { ...selection.filter, onlyUnattempted: undefined }
       : selection.filter
-    // 抽题池走专用查询：万题级题库全库采样不受列表查询的 5000 截断（旧题也要能抽到）
-    let pool = this.database.listQuestionsForPool({ ...poolFilter })
+    // 抽题池第一阶段只走轻量级分组与排序元数据，彻底避开 6 万+ 大字段水合；最终按胜出 id 精确回水合
+    const includeTags = selection.mode === 'adaptive'
+    let pool = this.database.listQuestionPoolMeta({ ...poolFilter }, { includeTags })
     if (pool.length === 0 && selection.filter?.category && !selection.filter.categories?.length) {
       const aliases = expandCategoryAliases(selection.filter.category)
       if (aliases.length > 1) {
-        pool = this.database.listQuestionsForPool({
-          ...poolFilter,
-          category: undefined,
-          categories: aliases
-        })
+        pool = this.database.listQuestionPoolMeta(
+          {
+            ...poolFilter,
+            category: undefined,
+            categories: aliases
+          },
+          { includeTags }
+        )
       }
       if (
         pool.length === 0 &&
@@ -426,11 +412,14 @@ export class StudyService {
         const sub = rawCategory.slice(dashIdx + 1).trim()
         if (parent && sub) {
           const parentAliases = expandCategoryAliases(parent)
-          const candidates = this.database.listQuestionsForPool({
-            ...poolFilter,
-            category: undefined,
-            categories: parentAliases
-          })
+          const candidates = this.database.listQuestionPoolMeta(
+            {
+              ...poolFilter,
+              category: undefined,
+              categories: parentAliases
+            },
+            { includeTags: true }
+          )
           pool = candidates.filter((question) =>
             question.tags.some(
               (tag) =>
@@ -462,44 +451,47 @@ export class StudyService {
       groupGuard
     })
     const units = onlyUnattempted ? this.filterUnattemptedUnits(normalizedUnits) : normalizedUnits
-    if (selection.mode === 'sequence') return takeUnits(units, count)
-    if (selection.mode === 'adaptive') {
-      const diagnosis = this.getDiagnosis()
-      const priority = new Map(
-        diagnosis.weaknesses.map((item, index) => [
-          item.category,
-          diagnosis.weaknesses.length - index
-        ])
-      )
-      const recent = new Set(this.database.getRecentAttemptQuestionIds(80))
-      const attempted = this.database.getAttemptedQuestionIds()
-      const wrong = this.database.listQuestions({ onlyWrong: true, limit: 500 })
-      const wrongTags = new Set(wrong.flatMap((question) => question.tags))
-      const wrongCategories = new Set(wrong.map((question) => question.category))
-      const scoreOf = (question: Question): number =>
-        (priority.get(question.category) ?? 0) * 20 +
-        (wrongCategories.has(question.category) ? 12 : 0) +
-        question.tags.filter((tag) => wrongTags.has(tag)).length * 3 +
-        (attempted.has(question.id) ? 0 : 8) -
-        (recent.has(question.id) ? 40 : 0)
-      // 在单元粒度先随机打破同分，再按组最高分降序排序，整组抽取保持资料分析 5 题连续不乱序
-      return takeUnits(
-        shuffled(units)
-          .map((unit) => ({ unit, score: Math.max(...unit.map(scoreOf)) }))
-          .sort((a, b) => b.score - a.score)
-          .map((item) => item.unit),
-        count
-      )
-    }
-    return takeUnits(shuffled(units), count)
+    const pickedIds = (() => {
+      if (selection.mode === 'sequence') return takeUnits(units, count).map((item) => item.id)
+      if (selection.mode === 'adaptive') {
+        const diagnosis = this.getDiagnosis()
+        const priority = new Map(
+          diagnosis.weaknesses.map((item, index) => [
+            item.category,
+            diagnosis.weaknesses.length - index
+          ])
+        )
+        const recent = new Set(this.database.getRecentAttemptQuestionIds(80))
+        const attempted = this.database.getAttemptedQuestionIds()
+        const wrong = this.database.listQuestions({ onlyWrong: true, limit: 500 })
+        const wrongTags = new Set(wrong.flatMap((question) => question.tags))
+        const wrongCategories = new Set(wrong.map((question) => question.category))
+        const scoreOf = (question: QuestionPoolMeta): number =>
+          (priority.get(question.category) ?? 0) * 20 +
+          (wrongCategories.has(question.category) ? 12 : 0) +
+          question.tags.filter((tag) => wrongTags.has(tag)).length * 3 +
+          (attempted.has(question.id) ? 0 : 8) -
+          (recent.has(question.id) ? 40 : 0)
+        // 在单元粒度先随机打破同分，再按组最高分降序排序，整组抽取保持资料分析 5 题连续不乱序
+        return takeUnits(
+          shuffled(units)
+            .map((unit) => ({ unit, score: Math.max(...unit.map(scoreOf)) }))
+            .sort((a, b) => b.score - a.score)
+            .map((item) => item.unit),
+          count
+        ).map((item) => item.id)
+      }
+      return takeUnits(shuffled(units), count).map((item) => item.id)
+    })()
+    return this.database.getQuestionsByIds(pickedIds)
   }
 
   /** 「只练未做题」的单元级过滤：锁定材料组（资料分析 5 题套 / 判断推理一拖五）整组每题都未做过才保留，
    *  否则整组丢弃以免拆散；非锁定单元沿用逐题语义。与 SQL 的 onlyUnattempted 同口径（任一作答记录即算做过） */
-  private filterUnattemptedUnits(units: Question[][]): Question[][] {
+  private filterUnattemptedUnits<T extends PoolGroupingItem>(units: T[][]): T[][] {
     if (units.length === 0) return units
     const attempted = this.database.getAttemptedQuestionIds()
-    const kept: Question[][] = []
+    const kept: T[][] = []
     for (const unit of units) {
       if (isLockedMaterialUnit(unit)) {
         if (unit.every((question) => !attempted.has(question.id))) kept.push(unit)

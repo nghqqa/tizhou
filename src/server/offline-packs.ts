@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Question, Subject } from '../shared/contracts'
 import { ASSETS_PATH, type OfflinePack, type OfflinePackAsset } from '../shared/server-protocol'
 import type { DatabaseService } from '../main/services/database'
+import type { QuestionPoolRef } from '../main/services/db/mappers'
 import {
   type AssetManifest,
   AssetPathError,
@@ -33,23 +34,23 @@ function shuffled<T>(items: T[]): T[] {
  * 按条件随机抽题，没做过的题优先。以材料组为单位抽样：资料分析一拖五这类成组的题
  * 要么整组进包，要么都不进，离线练习不会碰到缺题的残组
  */
-export function sampleOfflineQuestions(
-  pool: Question[],
+export function sampleOfflineQuestions<T extends QuestionPoolRef>(
+  pool: T[],
   count: number,
   attempted: Set<string>
-): Question[] {
-  const units = new Map<string, Question[]>()
+): T[] {
+  const units = new Map<string, T[]>()
   for (const question of pool) {
     const key = question.groupId ?? `single:${question.id}`
     const unit = units.get(key)
     if (unit) unit.push(question)
     else units.set(key, [question])
   }
-  const byGroupOrder = (a: Question, b: Question): number =>
+  const byGroupOrder = (a: T, b: T): number =>
     (a.groupOrder ?? Number.MAX_SAFE_INTEGER) - (b.groupOrder ?? Number.MAX_SAFE_INTEGER) ||
     a.id.localeCompare(b.id)
-  const untouched: Question[][] = []
-  const touched: Question[][] = []
+  const untouched: T[][] = []
+  const touched: T[][] = []
   for (const unit of units.values()) {
     const orderedUnit = [...unit].sort(byGroupOrder)
     ;(orderedUnit.every((question) => !attempted.has(question.id)) ? untouched : touched).push(
@@ -57,7 +58,7 @@ export function sampleOfflineQuestions(
     )
   }
   const ordered = [...shuffled(untouched), ...shuffled(touched)]
-  const picked: Question[] = []
+  const picked: T[] = []
   for (const unit of ordered) {
     if (picked.length >= count) break
     if (picked.length + unit.length > count) continue
@@ -120,8 +121,16 @@ export function buildOfflinePack(options: {
   const count = Number.isFinite(rawCount)
     ? Math.max(1, Math.min(MAX_COUNT, Math.round(rawCount)))
     : DEFAULT_COUNT
-  const pool = options.database.listQuestionsForPool({ subject: subject as Subject, category })
-  const picked = sampleOfflineQuestions(pool, count, options.database.getAttemptedQuestionIds())
+  const poolRefs = options.database.listQuestionPoolRefs({
+    subject: subject as Subject,
+    category
+  })
+  const pickedIds = sampleOfflineQuestions(
+    poolRefs,
+    count,
+    options.database.getAttemptedQuestionIds()
+  ).map((item) => item.id)
+  const picked = options.database.getQuestionsByIds(pickedIds)
   return {
     packId: randomUUID(),
     bankFingerprint: options.bankFingerprint,

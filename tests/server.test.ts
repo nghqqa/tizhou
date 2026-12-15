@@ -1079,7 +1079,7 @@ describe('sanitizeClientError 内部异常脱敏', () => {
       '服务暂时异常，请稍后重试'
     )
     expect(
-      sanitizeClientError(new Error('failed to open E:/tizhou/server-data/auth.sqlite'), log)
+      sanitizeClientError(new Error('failed to open C:/tizhou-demo/server-data/auth.sqlite'), log)
     ).toBe('服务暂时异常，请稍后重试')
     expect(sanitizeClientError(new Error('ENOENT: /usr/local/lib/missing'), log)).toBe(
       '服务暂时异常，请稍后重试'

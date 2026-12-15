@@ -303,6 +303,10 @@ export class HttpTransport implements WorkbenchTransport {
         this.rememberIdentity(me.identity)
         return me as unknown as AuthMeResponse
       },
+      peekCachedIdentity: async () => {
+        const stored = await this.readStoredSession()
+        return stored.token ? stored.identity : null
+      },
       login: (email, password) => this.signIn(AUTH_PATH.login, email, password),
       register: (email, password) => this.signIn(AUTH_PATH.register, email, password),
       logout: async () => {

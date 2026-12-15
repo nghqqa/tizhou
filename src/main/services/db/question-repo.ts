@@ -22,12 +22,20 @@ import {
   normalizeRegionName
 } from '../../../shared/region'
 import { inspectShenlunMaterialQuality } from '../../../shared/shenlun'
-import { now } from '../../utils/common'
+import { now, sha256Hex } from '../../utils/common'
+import {
+  isOrphanReasoningGroupParts,
+  isReasoningCategory,
+  normalizeMaterialForGroup
+} from '../question-pool-rules'
 import { directSignature } from '../question-import'
 import {
   DOCUMENT_SEARCH_COLUMNS,
   LIBRARY_SEARCH_COLUMNS,
+  type PoolDerivedCache,
   type QuestionListFilter,
+  type QuestionPoolMeta,
+  type QuestionPoolRef,
   type Row,
   type ShenlunQualityEntry,
   type SqlValue,
@@ -43,6 +51,16 @@ import {
   relativeDirectoryInVault,
   runInTransaction
 } from './mappers'
+
+/** 分库模式下全体用户共用同一份只读题库连接：派生哈希与孤题集合全进程只计算并缓存一次（<2 MB） */
+const catalogPoolDerivedCache = new WeakMap<DatabaseSync, PoolDerivedCache>()
+
+export function clearVaultQueryCaches(caches: VaultQueryCaches, db?: DatabaseSync): void {
+  caches.facets.clear()
+  caches.shenlunQuality = null
+  caches.poolDerived = null
+  if (db) catalogPoolDerivedCache.delete(db)
+}
 
 export function upsertVault(db: DatabaseSync, vault: VaultInfo, active = true): void {
   if (active) db.prepare('UPDATE vault_registry SET active = 0').run()
@@ -94,8 +112,7 @@ export function switchVault(db: DatabaseSync, id: string, caches: VaultQueryCach
     db.prepare('UPDATE vault_registry SET active=0').run()
     db.prepare('UPDATE vault_registry SET active=1 WHERE id=?').run(id)
   })
-  caches.facets.clear()
-  caches.shenlunQuality = null
+  clearVaultQueryCaches(caches, db)
   return mapVault(row)
 }
 
@@ -313,8 +330,7 @@ export function replaceVaultContent(
       )
     }
   })
-  caches.facets.clear()
-  caches.shenlunQuality = null
+  clearVaultQueryCaches(caches, db)
   return { added, updated, removed }
 }
 
@@ -378,8 +394,7 @@ export function upsertSingleQuestion(
       updateSessionStmt.run(JSON.stringify(metadata), String(row.id))
     }
   })
-  caches.facets.clear()
-  caches.shenlunQuality = null
+  clearVaultQueryCaches(caches, db)
 }
 
 function getShenlunQualityMap(
@@ -466,6 +481,141 @@ export function listQuestions(db: DatabaseSync, filter: QuestionListFilter = {})
     )
     .all(...values, limit) as Row[]
   return rows.map((row) => mapQuestion(row))
+}
+
+function getPoolDerivedCache(
+  queryDb: DatabaseSync,
+  caches: VaultQueryCaches,
+  sharedCatalogDb?: DatabaseSync
+): PoolDerivedCache {
+  const sharedMode = Boolean(sharedCatalogDb && sharedCatalogDb !== queryDb)
+  if (sharedMode && sharedCatalogDb) {
+    const cachedShared = catalogPoolDerivedCache.get(sharedCatalogDb)
+    if (cachedShared) return cachedShared
+  } else if (caches.poolDerived) {
+    return caches.poolDerived
+  }
+
+  const scanDb = sharedCatalogDb ?? queryDb
+  const materialHashes = new Map<string, string>()
+  const orphanReasoningIds = new Set<string>()
+  // 用 iterate 逐行流式扫描：只保留 <2 MB 的材料哈希与孤题 ID，不在堆里滞留整库正文字符串
+  const stmt = scanDb.prepare(
+    `SELECT q.id, q.subject, q.category, q.group_id, q.material,
+            CASE WHEN q.subject = 'xingce' AND (q.material IS NULL OR trim(q.material) = '') THEN q.stem ELSE NULL END AS orphan_stem,
+            CASE WHEN q.subject = 'xingce' AND (q.material IS NULL OR trim(q.material) = '') THEN q.explanation ELSE NULL END AS orphan_expl
+     FROM questions q
+     JOIN vault_registry v ON v.id = q.vault_id
+     WHERE v.active = 1`
+  )
+  for (const row of stmt.iterate() as IterableIterator<Row>) {
+    const id = String(row.id)
+    const normMat = row.material ? normalizeMaterialForGroup(String(row.material)) : ''
+    if (normMat) {
+      materialHashes.set(id, sha256Hex(normMat))
+      continue
+    }
+    const subject = String(row.subject)
+    const category = String(row.category)
+    if (
+      subject === 'xingce' &&
+      isReasoningCategory(category) &&
+      isOrphanReasoningGroupParts({
+        subject,
+        category,
+        hasMaterial: false,
+        groupId: row.group_id ? String(row.group_id) : undefined,
+        stem: row.orphan_stem ? String(row.orphan_stem) : undefined,
+        explanation: row.orphan_expl ? String(row.orphan_expl) : undefined
+      })
+    ) {
+      orphanReasoningIds.add(id)
+    }
+  }
+  const derived: PoolDerivedCache = { materialHashes, orphanReasoningIds }
+  if (sharedMode && sharedCatalogDb) catalogPoolDerivedCache.set(sharedCatalogDb, derived)
+  else caches.poolDerived = derived
+  return derived
+}
+
+export function listQuestionPoolMeta(
+  queryDb: DatabaseSync,
+  caches: VaultQueryCaches,
+  sharedCatalogDb: DatabaseSync | undefined,
+  filter: QuestionListFilter = {},
+  options: { includeTags?: boolean } = {}
+): QuestionPoolMeta[] {
+  const derived = getPoolDerivedCache(queryDb, caches, sharedCatalogDb)
+  const { where, values } = buildQuestionFilter(filter)
+  const includeTags = Boolean(options.includeTags)
+  const hasExplicitLimit = typeof filter.limit === 'number' && Number.isFinite(filter.limit)
+  const sql =
+    `SELECT q.id, q.subject, q.category, q.group_id, q.group_order, ` +
+    `CASE WHEN q.group_id IS NULL THEN q.paper ELSE NULL END AS paper, ` +
+    `CASE WHEN q.group_id IS NULL THEN q.source ELSE NULL END AS source, ` +
+    `CASE WHEN q.group_order IS NULL AND q.papers_json IS NOT NULL THEN q.papers_json ELSE NULL END AS papers_json` +
+    (includeTags ? ', q.tags_json' : '') +
+    ` FROM questions q JOIN vault_registry v ON v.id = q.vault_id ` +
+    `WHERE ${where.join(' AND ')} ORDER BY q.year DESC, q.category, q.id` +
+    (hasExplicitLimit ? ' LIMIT ?' : '')
+  const queryValues = hasExplicitLimit
+    ? [...values, Math.max(1, Math.round(filter.limit!))]
+    : values
+  const result: QuestionPoolMeta[] = []
+  for (const row of queryDb.prepare(sql).iterate(...queryValues) as IterableIterator<Row>) {
+    const id = String(row.id)
+    const materialHash = derived.materialHashes.get(id) ?? ''
+    const hasMaterial = materialHash.length > 0
+    const groupId = row.group_id ? String(row.group_id) : undefined
+    const groupOrder =
+      row.group_order === null || row.group_order === undefined
+        ? undefined
+        : numberValue(row.group_order)
+    const needMatSource = hasMaterial && !groupId
+    const needPapersOrder = (hasMaterial || Boolean(groupId)) && groupOrder === undefined
+    result.push({
+      id,
+      subject: String(row.subject) as Question['subject'],
+      category: String(row.category),
+      ...(needMatSource && row.paper ? { paper: String(row.paper) } : {}),
+      source: needMatSource && row.source ? String(row.source) : '',
+      ...(needPapersOrder && row.papers_json
+        ? { papers: parseJson<Question['papers']>(row.papers_json, undefined) }
+        : {}),
+      ...(groupId ? { groupId } : {}),
+      ...(groupOrder !== undefined ? { groupOrder } : {}),
+      tags: includeTags ? parseJson<string[]>(row.tags_json, []) : [],
+      hasMaterial,
+      materialHash,
+      isOrphanReasoning: derived.orphanReasoningIds.has(id)
+    })
+  }
+  return result
+}
+
+export function listQuestionPoolRefs(
+  db: DatabaseSync,
+  filter: QuestionListFilter = {}
+): QuestionPoolRef[] {
+  const { where, values } = buildQuestionFilter(filter)
+  const hasExplicitLimit = typeof filter.limit === 'number' && Number.isFinite(filter.limit)
+  const sql =
+    `SELECT q.id, q.group_id, q.group_order FROM questions q JOIN vault_registry v ON v.id = q.vault_id ` +
+    `WHERE ${where.join(' AND ')} ORDER BY q.year DESC, q.category, q.id` +
+    (hasExplicitLimit ? ' LIMIT ?' : '')
+  const queryValues = hasExplicitLimit
+    ? [...values, Math.max(1, Math.round(filter.limit!))]
+    : values
+  const refs: QuestionPoolRef[] = []
+  for (const row of db.prepare(sql).iterate(...queryValues) as IterableIterator<Row>) {
+    const ref: QuestionPoolRef = { id: String(row.id) }
+    if (row.group_id) ref.groupId = String(row.group_id)
+    if (row.group_order !== null && row.group_order !== undefined) {
+      ref.groupOrder = numberValue(row.group_order)
+    }
+    refs.push(ref)
+  }
+  return refs
 }
 
 export function listQuestionsForPool(
@@ -604,13 +754,17 @@ export function listQuestionLibrary(
 }
 
 export function getQuestionsByIds(db: DatabaseSync, ids: string[]): Question[] {
-  const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))].slice(0, 200)
+  const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))].slice(0, 500)
   if (!uniqueIds.length) return []
-  const placeholders = uniqueIds.map(() => '?').join(',')
-  const rows = db
-    .prepare(`SELECT * FROM questions WHERE id IN (${placeholders})`)
-    .all(...uniqueIds) as Row[]
-  const byId = new Map(rows.map((row) => [String(row.id), mapQuestion(row)]))
+  const byId = new Map<string, Question>()
+  for (let offset = 0; offset < uniqueIds.length; offset += 200) {
+    const chunk = uniqueIds.slice(offset, offset + 200)
+    const placeholders = chunk.map(() => '?').join(',')
+    const rows = db
+      .prepare(`SELECT * FROM questions WHERE id IN (${placeholders})`)
+      .all(...chunk) as Row[]
+    for (const row of rows) byId.set(String(row.id), mapQuestion(row))
+  }
   return uniqueIds.map((id) => byId.get(id)).filter((item): item is Question => Boolean(item))
 }
 
@@ -1131,8 +1285,7 @@ export function normalizeActiveVaultRegions(
       }
     }
   })
-  caches.facets.clear()
-  caches.shenlunQuality = null
+  clearVaultQueryCaches(caches, db)
   return { updated }
 }
 

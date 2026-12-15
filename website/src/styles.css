@@ -53,6 +53,8 @@ code {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 1px 8px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sr-only {
@@ -1269,6 +1271,7 @@ code {
   border-radius: var(--radius);
   padding: 36px 42px;
   min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .guide-article h1,
@@ -1334,6 +1337,8 @@ code {
   padding: 0;
   font-size: 14px;
   line-height: 1.6;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .guide-quote {
