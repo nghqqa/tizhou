@@ -12,13 +12,15 @@ import {
   ArrowClockwiseIcon,
   ArrowsInSimpleIcon,
   ArrowsOutSimpleIcon,
+  CaretRightIcon,
   GearIcon,
   ListChecksIcon,
   MagnifyingGlassIcon,
   MoonIcon,
   QuestionIcon,
   SparkleIcon,
-  SunIcon
+  SunIcon,
+  UserCircleIcon
 } from '@phosphor-icons/react'
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import type { AppUpdateStatus } from '@shared/contracts'
@@ -158,6 +160,9 @@ function AppShell(): React.JSX.Element {
   const mobileShell = useShellMode() === 'mobile'
   const activeTab = resolveActiveTab(location.pathname)
   const { isDark, toggleTheme } = useResolvedTheme()
+  const authAvailable = useAuthStore((state) => state.available)
+  const authIdentity = useAuthStore((state) => state.identity)
+  const isSignedIn = authIdentity?.kind === 'user'
 
   useEffect(() => {
     if (!capabilities.nativeFullscreen) return () => {}
@@ -475,6 +480,29 @@ function AppShell(): React.JSX.Element {
             <span>题海行舟 · 终将上岸</span>
           </div>
         </div>
+        {authAvailable && (
+          <NavLink
+            to="/account"
+            data-testid="sidebar-account-entry"
+            className={({ isActive }) =>
+              `sidebar-account-card${isSignedIn ? ' is-signed-in' : ' is-guest'}${isActive ? ' is-active' : ''}`
+            }
+            title={
+              isSignedIn
+                ? `${authIdentity?.email ?? '已登录'} · 云端同步中`
+                : '当前为访客模式，点击登录或注册同步学习记录'
+            }
+          >
+            <span className="sidebar-account-avatar" aria-hidden>
+              <UserCircleIcon size={20} weight={isSignedIn ? 'fill' : 'regular'} />
+            </span>
+            <span className="sidebar-account-meta">
+              <strong>{isSignedIn ? (authIdentity?.email ?? '已登录') : '登录 / 注册'}</strong>
+              <small>{isSignedIn ? '已登录 · 云端同步中' : '访客模式 · 绑定防丢失'}</small>
+            </span>
+            <CaretRightIcon size={13} className="sidebar-account-caret" aria-hidden />
+          </NavLink>
+        )}
         <button
           type="button"
           className="sidebar-search-btn"

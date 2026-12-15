@@ -239,6 +239,17 @@
   margin-bottom: 12px;
   gap: 10px;
 }
+:root[data-shell='mobile'] .dash-account-pill {
+  position: relative;
+  max-width: 196px;
+  padding: 5px 10px;
+}
+/* 保持视觉精致紧凑，同时把触控热区扩展到 44px 以上 */
+:root[data-shell='mobile'] .dash-account-pill::after {
+  content: '';
+  position: absolute;
+  inset: -8px -4px;
+}
 :root[data-shell='mobile'] .dash-quote {
   font-size: var(--tz-text-2xl);
   line-height: 1.3;

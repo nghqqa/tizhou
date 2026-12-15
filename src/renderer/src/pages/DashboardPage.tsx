@@ -9,7 +9,8 @@ import {
   FolderOpenIcon,
   LightningIcon,
   PlayIcon,
-  TargetIcon
+  TargetIcon,
+  UserCircleIcon
 } from '@phosphor-icons/react'
 import { useNavigate } from 'react-router-dom'
 import { formatDate } from '../api'
@@ -354,7 +355,33 @@ export function DashboardPage(): React.JSX.Element {
       {/* 页头 */}
       <div className="dash-header">
         <div className="dash-header-info">
-          <span className="dash-date">{formatToday()}</span>
+          <div className="dash-header-top">
+            <span className="dash-date">{formatToday()}</span>
+            {authAvailable && (
+              <button
+                type="button"
+                data-testid="dashboard-account-entry"
+                className={`dash-account-pill${authIdentity?.kind === 'user' ? ' is-signed-in' : ' is-guest'}`}
+                title={
+                  authIdentity?.kind === 'user'
+                    ? `${authIdentity.email ?? '已登录'} · 管理账号与云同步`
+                    : '登录或注册账号，访客刷题记录会自动合并并跨设备同步'
+                }
+                onClick={() => navigate('/account')}
+              >
+                <UserCircleIcon
+                  size={15}
+                  weight={authIdentity?.kind === 'user' ? 'fill' : 'regular'}
+                  aria-hidden
+                />
+                <span className="dash-account-pill-label">
+                  {authIdentity?.kind === 'user'
+                    ? (authIdentity.email ?? '已登录')
+                    : '访客 · 登录 / 注册'}
+                </span>
+              </button>
+            )}
+          </div>
           <h1 className="dash-quote">{getQuote()}</h1>
           <p className="dash-subtitle">
             {dashboard.totalQuestions > 0

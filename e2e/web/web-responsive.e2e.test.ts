@@ -135,6 +135,10 @@ describe.each(VIEWPORTS)('$label $width×$height', (viewport) => {
     const { page } = await open(options)
     await gotoRoute(page, app.origin, '/')
     await page.locator('.today-task').waitFor()
+    await page.getByTestId('dashboard-account-entry').waitFor()
+    if (viewport.shell === 'desktop') {
+      await page.getByTestId('sidebar-account-entry').waitFor()
+    }
     const geometry = await expectNoHorizontalOverflow(page, '工作台')
     expect(geometry.shell).toBe(viewport.shell)
     expectShell(geometry)

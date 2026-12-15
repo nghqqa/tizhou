@@ -174,6 +174,88 @@ a {
   letter-spacing: 0.06em;
 }
 
+/* 侧栏顶部账号入口（仅网页端/App 端 accountSync 可用时显示） */
+.sidebar-account-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: calc(100% - 20px);
+  margin: 10px 10px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--tz-vermillion-border);
+  border-radius: var(--tz-radius);
+  background: var(--tz-vermillion-bg);
+  color: var(--tz-ink);
+  text-decoration: none;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+.sidebar-account-card:hover {
+  border-color: var(--tz-vermillion);
+}
+.sidebar-account-card.is-active {
+  border-color: var(--tz-vermillion);
+  box-shadow: inset 2px 0 0 var(--tz-vermillion);
+}
+.sidebar-account-card.is-signed-in {
+  border-color: var(--tz-border);
+  background: var(--tz-surface);
+}
+.sidebar-account-card.is-signed-in:hover {
+  border-color: var(--tz-border-strong);
+  background: var(--tz-surface-2);
+}
+.sidebar-account-avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(164, 59, 44, 0.12);
+  color: var(--tz-vermillion);
+}
+.sidebar-account-card.is-signed-in .sidebar-account-avatar {
+  background: color-mix(in srgb, var(--tz-pine) 14%, transparent);
+  color: var(--tz-pine);
+}
+.sidebar-account-meta {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+.sidebar-account-meta strong,
+.sidebar-account-meta small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-account-meta strong {
+  font-size: var(--tz-text-sm);
+  font-weight: 600;
+  color: var(--tz-vermillion);
+  line-height: 1.25;
+}
+.sidebar-account-card.is-signed-in .sidebar-account-meta strong {
+  color: var(--tz-ink);
+}
+.sidebar-account-meta small {
+  font-size: 11px;
+  color: var(--tz-ink-3);
+  line-height: 1.25;
+}
+.sidebar-account-caret {
+  flex: none;
+  color: var(--tz-vermillion);
+  opacity: 0.72;
+}
+.sidebar-account-card.is-signed-in .sidebar-account-caret {
+  color: var(--tz-ink-3);
+}
+
 /* 导航 */
 .main-nav {
   flex: 1;

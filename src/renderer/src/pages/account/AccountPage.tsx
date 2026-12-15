@@ -76,13 +76,16 @@ export function AccountPage(): React.JSX.Element {
   const createRecoveryCode = useAuthStore((state) => state.createRecoveryCode)
   const claimRecoveryCode = useAuthStore((state) => state.claimRecoveryCode)
 
-  const [mode, setMode] = useState<'sign-in' | 'register' | 'reset'>('sign-in')
+  const [searchParams] = useSearchParams()
+  const initialModeParam = searchParams.get('mode')
+  const [mode, setMode] = useState<'sign-in' | 'register' | 'reset'>(
+    initialModeParam === 'register' || initialModeParam === 'reset' ? initialModeParam : 'sign-in'
+  )
   const [message, setMessage] = useState('')
   const [justRegistered, setJustRegistered] = useState(false)
   const [editingPassword, setEditingPassword] = useState(false)
   const [recoveryCode, setRecoveryCode] = useState<RecoveryCodeResponse | null>(null)
   const [pendingDelete, setPendingDelete] = useState(false)
-  const [searchParams] = useSearchParams()
 
   const isGuest = identity?.kind === 'guest'
 

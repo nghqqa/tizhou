@@ -64,6 +64,8 @@
     padding-inline: 8px;
   }
   .brand > div:last-child,
+  .sidebar-account-meta,
+  .sidebar-account-caret,
   .nav-group-label,
   .nav-item span,
   .sidebar-search-btn span,
@@ -72,6 +74,13 @@
   .vault-summary > div,
   .vault-summary > button {
     display: none;
+  }
+  .sidebar-account-card {
+    width: 40px;
+    height: 36px;
+    margin: 10px auto 0;
+    padding: 0;
+    justify-content: center;
   }
   .sidebar-search-btn {
     width: 40px;

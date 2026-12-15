@@ -10,7 +10,15 @@
   margin-bottom: 16px;
 }
 .dash-header-info {
+  flex: 1 1 auto;
   min-width: 0;
+}
+.dash-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 4px;
 }
 .dash-date {
   display: block;
@@ -18,6 +26,60 @@
   font-size: var(--tz-text-sm);
   letter-spacing: 0.04em;
   margin-bottom: 4px;
+}
+.dash-header-top .dash-date {
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+.dash-account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  max-width: 230px;
+  padding: 5px 11px;
+  border: 1px solid var(--tz-vermillion-border);
+  border-radius: 999px;
+  background: var(--tz-vermillion-bg);
+  color: var(--tz-vermillion);
+  font: inherit;
+  font-size: var(--tz-text-xs);
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+.dash-account-pill:hover {
+  border-color: var(--tz-vermillion);
+  background: var(--tz-vermillion);
+  color: #fbf9f4;
+}
+.dash-account-pill:focus-visible {
+  outline: 2px solid var(--tz-vermillion);
+  outline-offset: 2px;
+}
+.dash-account-pill.is-signed-in {
+  border-color: var(--tz-border);
+  background: var(--tz-surface);
+  color: var(--tz-ink-2);
+  font-weight: 500;
+}
+.dash-account-pill.is-signed-in svg {
+  flex: none;
+  color: var(--tz-pine);
+}
+.dash-account-pill.is-signed-in:hover {
+  border-color: var(--tz-border-strong);
+  background: var(--tz-surface-2);
+  color: var(--tz-ink);
+}
+.dash-account-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .dash-quote {
   margin: 0;
