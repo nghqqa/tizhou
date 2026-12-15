@@ -71,6 +71,21 @@ const DESKTOP: OpenPageOptions = { viewport: { width: 1280, height: 800 } }
 /** 一组稳定的题：文字题答案都是 A，点 B 就是稳定的「答错」 */
 const YANYU_PRACTICE = `/practice?mode=random&count=3&category=${encodeURIComponent('言语理解')}`
 
+/** 做题态：移动壳隐藏底部 Tab 栏与侧栏，把整屏空间还给题干与选项 */
+function expectAnsweringShell(geometry: {
+  shell: string | undefined
+  sidebarVisible: boolean
+  tabbarVisible: boolean
+}): void {
+  if (geometry.shell === 'mobile') {
+    expect(geometry.tabbarVisible).toBe(false)
+    expect(geometry.sidebarVisible).toBe(false)
+  } else {
+    expect(geometry.shell).toBe('desktop')
+    expect(geometry.sidebarVisible).toBe(true)
+    expect(geometry.tabbarVisible).toBe(false)
+  }
+}
 /** 侧栏与底部 Tab 二选一，与 <html data-shell> 一致 */
 function expectShell(geometry: {
   shell: string | undefined
@@ -165,13 +180,32 @@ describe('手机全流程（390×844，触屏）', () => {
     expect(page.url()).toContain('/practice')
     await startPractice(page, YANYU_PRACTICE)
 
-    // 3. 作答（点 B 即答错）→ 提交 → 看解析
+    // 3. 做题态：顶部收敛为单行吸顶栏，大页头与底部 Tab 让位，短选择题首屏能看全题干与选项
+    const topbar = page.getByTestId('q-topbar')
+    await topbar.waitFor()
+    expect((await topbar.boundingBox())!.height).toBeLessThanOrEqual(58)
+    expect(await page.locator('.page > .page-header').isVisible()).toBe(false)
+    expectAnsweringShell(await expectNoHorizontalOverflow(page, '刷题作答页（作答前）'))
+    await capture(page, 'phone-practice-question')
+
+    // 点开「Aa」更多面板：阅读排版与开关收纳于此，荧光笔色点保持正圆不拉成竖胶囊
+    await page.getByTestId('trainer-more').click()
+    const moreSheet = page.getByTestId('trainer-more-sheet')
+    await moreSheet.waitFor({ state: 'visible' })
+    const dotBox = await moreSheet.locator('.essay-hl-dot').first().boundingBox()
+    expect(dotBox).not.toBeNull()
+    expect(Math.abs(dotBox!.width - dotBox!.height)).toBeLessThanOrEqual(2)
+    expect(dotBox!.width).toBeLessThanOrEqual(28)
+    await moreSheet.getByRole('button', { name: '关闭' }).click()
+    await moreSheet.waitFor({ state: 'hidden' })
+
+    // 作答（点 B 即答错）→ 提交 → 看解析
     const optionBox = await page.getByTestId('option-B').boundingBox()
     expect(optionBox!.height).toBeGreaterThanOrEqual(44)
     await page.getByTestId('option-B').click()
     await page.getByTestId('trainer-primary').click()
     await page.locator('.answer-panel').getByText('回答错误').waitFor()
-    expectShell(await expectNoHorizontalOverflow(page, '刷题作答页'))
+    expectAnsweringShell(await expectNoHorizontalOverflow(page, '刷题作答页'))
     await capture(page, 'phone-practice-explanation')
 
     // 4. 题卡抽屉：三个题号，能关
@@ -185,9 +219,12 @@ describe('手机全流程（390×844，触屏）', () => {
     await sheet.getByRole('button', { name: '关闭' }).click()
     await sheet.waitFor({ state: 'hidden' })
 
-    // 5. 下一题
+    // 5. 下一题 → 顶部题号更新为 2 / 3，然后点左上角返回退出做题态，底部 5 Tab 栏恢复
     await page.getByTestId('trainer-primary').click()
-    await page.getByText('第 2 题 / 共 3 题').waitFor()
+    await topbar.getByText('2 / 3').waitFor()
+    await page.getByTestId('q-back').click()
+    await page.getByText('训练配置').waitFor()
+    expectShell(await expectNoHorizontalOverflow(page, '返回训练配置后'))
 
     // 6. 错题 Tab：错题本里有刚答错的题，A4 打印入口够手指点
     await page.getByTestId('tab-review').click()
@@ -267,13 +304,22 @@ describe('手机全流程（390×844，触屏）', () => {
       .locator('[data-testid="exam-option-A"], .essay-editor')
       .first()
       .waitFor({ timeout: 30_000 })
-    expectShell(await expectNoHorizontalOverflow(page, '模考作答页'))
+    expectAnsweringShell(await expectNoHorizontalOverflow(page, '模考作答页'))
     await capture(page, 'phone-exam-run')
+
+    // 「Aa」更多面板首位有交卷按钮
+    await page.getByTestId('exam-more').click()
+    const moreSheet = page.getByTestId('exam-more-sheet')
+    await moreSheet.waitFor({ state: 'visible' })
+    await moreSheet.getByTestId('exam-submit-more').waitFor()
+    await moreSheet.getByRole('button', { name: '关闭' }).click()
+    await moreSheet.waitFor({ state: 'hidden' })
 
     await page.getByTestId('exam-sheet-open').click()
     const sheet = page.getByTestId('exam-sheet')
     await sheet.waitFor({ state: 'visible' })
     expect(await sheet.locator('.question-number').count()).toBeGreaterThanOrEqual(1)
+    await sheet.getByTestId('exam-submit').waitFor()
     await sheet.getByRole('button', { name: '关闭' }).click()
     await sheet.waitFor({ state: 'hidden' })
 
@@ -282,7 +328,7 @@ describe('手机全流程（390×844，触屏）', () => {
       .locator('[data-testid="exam-option-A"], .essay-editor')
       .first()
       .waitFor({ timeout: 15_000 })
-    expectShell(await expectNoHorizontalOverflow(page, '模考作答页（下一题后）'))
+    expectAnsweringShell(await expectNoHorizontalOverflow(page, '模考作答页（下一题后）'))
   })
 
   itWeb('申论作答页不溢出', async ({ open }) => {
@@ -290,6 +336,13 @@ describe('手机全流程（390×844，触屏）', () => {
     await gotoRoute(page, app.origin, '/shenlun-solution')
     await page.locator('.page-solution').waitFor()
     await page.locator('.essay-editor, .shenlun-sheet').first().waitFor({ timeout: 30_000 })
+    // 申论页的勾画颜色点也保持正圆，不被 44px 规则拉成竖胶囊
+    const dot = page.locator('.essay-hl-dot').first()
+    if (await dot.isVisible()) {
+      const box = await dot.boundingBox()
+      expect(box).not.toBeNull()
+      expect(Math.abs(box!.width - box!.height)).toBeLessThanOrEqual(2)
+    }
     expectShell(await expectNoHorizontalOverflow(page, '/shenlun-solution'))
     await capture(page, 'phone-shenlun')
   })
@@ -353,7 +406,7 @@ describe('触屏细节', () => {
       .toContain('is-eliminated')
     // 划除不等于选中
     expect(await option.getAttribute('class')).not.toContain('selected')
-    expectShell(await expectNoHorizontalOverflow(page, '刷题作答页（触屏）'))
+    expectAnsweringShell(await expectNoHorizontalOverflow(page, '刷题作答页（触屏）'))
   })
 
   itWeb('iPad 竖屏：长材料走吸顶面板，题卡抽屉可用', async ({ open }) => {
@@ -370,7 +423,7 @@ describe('触屏细节', () => {
     const panel = page.locator('.material-sheet-panel')
     await panel.waitFor()
     await panel.getByText('地区生产总值').first().waitFor()
-    expectShell(await expectNoHorizontalOverflow(page, '资料分析（材料展开）'))
+    expectAnsweringShell(await expectNoHorizontalOverflow(page, '资料分析（材料展开）'))
     await capture(page, 'ipad-material-open')
     await toggle.click()
     await panel.waitFor({ state: 'detached' })

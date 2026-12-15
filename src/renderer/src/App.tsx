@@ -28,6 +28,7 @@ import { useAuthStore } from './services/auth-store'
 import { invoke } from './api'
 import { filterNavGroups } from './nav-items'
 import { hasOpenModal, isEditableTarget, isMacPlatform } from './services/shortcuts'
+import { noteLocationVisited } from './services/navigation'
 import { resolveActiveTab } from './services/shell-mode'
 import { applyThemeColor } from './services/theme-color'
 import { getUpdateReminderState, normalizeVersionTag } from './services/update-reminder'
@@ -355,6 +356,8 @@ function AppShell(): React.JSX.Element {
     return () => window.removeEventListener('focus', onFocus)
   }, [refreshVault])
   useEffect(() => {
+    // 记下应用内到过的屏数：手机做题态的「返回」据此判断有没有上一屏可退
+    noteLocationVisited()
     document.querySelector('main')?.scrollTo({ top: 0 })
     // Fluent UI Dialog 在确认并立即触发路由卸载时可能残留 #root[aria-hidden="true"]，切页时兜底清理
     if (!document.querySelector('[role="dialog"]')) {

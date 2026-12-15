@@ -14,12 +14,14 @@ import { RegionCascadePicker } from '../../components/RegionCascadePicker'
 import { ConfirmDialog, ErrorState, PageHeader, Section } from '../../components/ui'
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
+import { useMobileShell } from '../../hooks/useShellMode'
 import { BackupMigrationSection } from './BackupMigrationSection'
 import { VaultManagementSection } from './VaultManagementSection'
 
 export function SettingsPage(): React.JSX.Element {
   const { data, updateSettings, initialize, showToast } = useAppStore()
   const capabilities = getCapabilities()
+  const mobile = useMobileShell()
   const desktopVault = capabilities.localVault
   const desktopFileDialog = capabilities.localFileDialog
   const [settings, setSettings] = useState<AppSettings>(data!.settings)
@@ -588,7 +590,8 @@ export function SettingsPage(): React.JSX.Element {
           <div className="data-row">
             <div>
               <strong>减少动效</strong>
-              <span>关闭 hover 位移和过渡</span>
+              {/* 触屏上没有 hover：不说鼠标悬停才有的位移 */}
+              <span>{mobile ? '关闭界面动效与过渡动画' : '关闭 hover 位移和过渡'}</span>
             </div>
             <Switch
               checked={settings.reduceMotion}
@@ -708,7 +711,12 @@ B. 选项二
         )}
         <Section
           title="危险操作"
-          description="只清空学习证据，不删除知识库目录、模型凭据和应用设置。操作前自动创建本地快照。"
+          // 网页端没有本地的知识库目录，也不会在清空前建本地快照
+          description={
+            desktopVault
+              ? '只清空学习证据，不删除知识库目录、模型凭据和应用设置。操作前自动创建本地快照。'
+              : '只清空学习数据，不删除模型凭据和应用设置。'
+          }
         >
           <Button
             className="btn-danger"

@@ -1,5 +1,6 @@
 import { useEffect, useRef, type MouseEvent, type PointerEvent } from 'react'
 import type { QuestionOption } from '@shared/contracts'
+import { useMobileShell } from '../hooks/useShellMode'
 import { OptionContent } from './OptionContent'
 
 export interface QuestionOptionListProps {
@@ -45,6 +46,7 @@ export function QuestionOptionList({
   const pressesRef = useRef(new Map<string, TouchPress>())
   const suppressClickKeysRef = useRef(new Set<string>())
   const longPressedAtRef = useRef(new Map<string, number>())
+  const mobile = useMobileShell()
 
   useEffect(() => {
     const presses = pressesRef.current
@@ -134,7 +136,10 @@ export function QuestionOptionList({
           <button
             type="button"
             key={option.key}
-            title={!disabled && onToggleEliminate ? '左键选择 · 右键排除干扰项' : undefined}
+            // 触屏上不挂「左键 / 右键」提示：长按时 Android Chrome 会把它当气泡弹出来，与长按划除打架
+            title={
+              !disabled && onToggleEliminate && !mobile ? '左键选择 · 右键排除干扰项' : undefined
+            }
             className={`option-button ${stateClass}`.trim()}
             data-testid={testIdPrefix ? `${testIdPrefix}-${option.key}` : `option-${option.key}`}
             onClick={handleClick(option.key)}

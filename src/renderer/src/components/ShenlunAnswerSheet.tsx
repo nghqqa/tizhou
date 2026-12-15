@@ -7,6 +7,7 @@ import {
   type ShenlunSheetRow
 } from '@shared/shenlun'
 import type { extractWordLimit } from '../services/study-helpers'
+import { useMobileShell } from '../hooks/useShellMode'
 
 type WordLimit = NonNullable<ReturnType<typeof extractWordLimit>>
 
@@ -25,8 +26,15 @@ export function ShenlunAnswerSheet({
   limit,
   headerTitle = '申论作答',
   officialTypography = false,
-  placeholder = '点击下方任意方格开始作答 · 支持拖动框选、Ctrl+A 批量删除 · 回车换行'
+  placeholder
 }: ShenlunAnswerSheetProps): React.JSX.Element {
+  const mobile = useMobileShell()
+  // 触屏上没有拖动框选与 Ctrl+A：占位提示只留「点方格开始作答」
+  const sheetPlaceholder =
+    placeholder ??
+    (mobile
+      ? '点击下方任意方格开始作答'
+      : '点击下方任意方格开始作答 · 支持拖动框选、Ctrl+A 批量删除 · 回车换行')
   const bodyRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [focused, setFocused] = useState(false)
@@ -212,7 +220,7 @@ export function ShenlunAnswerSheet({
         </div>
       </div>
 
-      {!value && <div className="shenlun-sheet-subbar">{placeholder}</div>}
+      {!value && <div className="shenlun-sheet-subbar">{sheetPlaceholder}</div>}
 
       <div
         ref={bodyRef}

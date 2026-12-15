@@ -27,6 +27,7 @@ import {
   sortDocumentsForReading
 } from '../services/study-helpers'
 import { useAppStore } from '../store'
+import { getCapabilities } from '../transport'
 
 interface KnowledgePageProps {
   subject: Subject
@@ -37,6 +38,8 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
   const navigate = useNavigate()
   const showToast = useAppStore((state) => state.showToast)
   const refreshDashboard = useAppStore((state) => state.refreshDashboard)
+  // 网页端没有知识构建：空态不说 frontmatter，也不放一个点了只会被重定向的「去知识构建导入」
+  const canBuildKnowledge = getCapabilities().knowledgeBuilder
   const [searchParams] = useSearchParams()
   const requestedDocId = searchParams.get('docId') ?? ''
   const [documents, setDocuments] = useState<KnowledgeDocument[]>()
@@ -239,9 +242,13 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
       ) : !documents.length ? (
         <EmptyState
           title="当前分类没有文档"
-          description="在知识库 Markdown frontmatter 中设置 subject 与 kind 后重新索引，或到知识构建导入本地资料。"
-          actionLabel="去知识构建导入"
-          onAction={() => navigate('/knowledge-builder')}
+          description={
+            canBuildKnowledge
+              ? '在知识库 Markdown frontmatter 中设置 subject 与 kind 后重新索引，或到知识构建导入本地资料。'
+              : '这个分类还没有文档。题舟桌面端导入知识库并发布后，文档会同步出现在这里。'
+          }
+          actionLabel={canBuildKnowledge ? '去知识构建导入' : undefined}
+          onAction={canBuildKnowledge ? () => navigate('/knowledge-builder') : undefined}
         />
       ) : (
         <Section className="document-layout">
@@ -461,6 +468,7 @@ export function PatternsPage(): React.JSX.Element {
   const [documents, setDocuments] = useState<KnowledgeDocument[]>()
   const [selectedId, setSelectedId] = useState('')
   const [flashcardOpen, setFlashcardOpen] = useState(false)
+  const canBuildKnowledge = getCapabilities().knowledgeBuilder
   useEffect(() => {
     void invoke<KnowledgeDocument[]>({
       method: 'documents.list',
@@ -492,7 +500,11 @@ export function PatternsPage(): React.JSX.Element {
       ) : !documents.length ? (
         <EmptyState
           title="还没有规律文档"
-          description="在 Markdown frontmatter 中设置 kind: pattern 后重新索引。"
+          description={
+            canBuildKnowledge
+              ? '在 Markdown frontmatter 中设置 kind: pattern 后重新索引。'
+              : '题库里还没有规律文档。题舟桌面端导入知识库并发布后，会同步出现在这里。'
+          }
         />
       ) : (
         <div className={documents.length > 1 ? 'grid two' : undefined}>

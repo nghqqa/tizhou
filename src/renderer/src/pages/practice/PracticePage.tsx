@@ -2,11 +2,13 @@ import { useSearchParams } from 'react-router-dom'
 import type { PracticeSelection } from '@shared/contracts'
 import { isShenlunCategoryName } from '@shared/study-constants'
 import { PageHeader } from '../../components/ui'
+import { useMobileShell } from '../../hooks/useShellMode'
 import type { TrainerInitial } from './constants'
 import { Trainer } from './Trainer'
 
 export function PracticePage(): React.JSX.Element {
   const [searchParams] = useSearchParams()
+  const mobile = useMobileShell()
   const recommended = searchParams.get('recommended')
   const mode = searchParams.get('mode') as PracticeSelection['mode'] | null
   const rawCount = Number(searchParams.get('count'))
@@ -61,7 +63,12 @@ export function PracticePage(): React.JSX.Element {
       <PageHeader
         eyebrow="训练 · 专项练习"
         title="专项练习"
-        description="支持会话恢复、内容快照、分栏材料对照、速查卡、键盘选项和自适应选题。"
+        // 手机上没有分栏对照与键盘选项：描述不说用不上的功能
+        description={
+          mobile
+            ? '支持会话恢复与自适应选题，进度自动保存。'
+            : '支持会话恢复、内容快照、分栏材料对照、速查卡、键盘选项和自适应选题。'
+        }
       />
       {recommended && (
         <div className="answer-panel" style={{ marginBottom: 14 }}>

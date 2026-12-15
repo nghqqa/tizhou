@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, ProgressBar, Textarea } from '@fluentui/react-components'
+import { Button, ProgressBar, Switch, Textarea } from '@fluentui/react-components'
 import {
   ArrowLeftIcon,
   ArrowsInSimpleIcon,
@@ -29,12 +29,17 @@ import { composeWrongQuestionPrompt, taskDataEnvelope } from '@shared/prompts'
 import { isAnswerCorrect } from '@shared/study-constants'
 import { invoke } from '../../api'
 import { BottomSheet } from '../../components/BottomSheet'
-import { HighlightableMaterial } from '../../components/HighlightableMaterial'
+import {
+  HighlightableMaterial,
+  HighlightColorPicker,
+  type HighlightColor
+} from '../../components/HighlightableMaterial'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { MobileMaterialSheet } from '../../components/MobileMaterialSheet'
 import { QuestionEditDialog } from '../../components/QuestionEditDialog'
 import { QuestionNavigatorGrid } from '../../components/QuestionNavigatorGrid'
 import { QuestionOptionList } from '../../components/QuestionOptionList'
+import { QuestionTopBar } from '../../components/QuestionTopBar'
 import {
   ReadingTypographyBar,
   useReadingTypography
@@ -48,6 +53,7 @@ import {
 } from '../../hooks/useLocalStorageState'
 import { useMobileShell } from '../../hooks/useShellMode'
 import { streamAiAsk } from '../../services/ai-stream'
+import { hasPreviousScreen } from '../../services/navigation'
 import { hasOpenModal } from '../../services/shortcuts'
 import { getCapabilities } from '../../transport'
 import {
@@ -82,10 +88,12 @@ function isSameMaterialGroup(a: Question, b: Question): boolean {
 
 export function Trainer({
   review = false,
-  initial
+  initial,
+  onExit
 }: {
   review?: boolean
   initial?: TrainerInitial
+  onExit?: () => void
 }): React.JSX.Element {
   const navigate = useNavigate()
   // 移动壳（网页/App 端窄屏）：长材料改抽屉、答题卡改贴底抽屉、操作收进贴底操作栏
@@ -174,6 +182,9 @@ export function Trainer({
   const [materialOpen, setMaterialOpen] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [showFormulaCard, setShowFormulaCard] = useState(false)
+  // 手机做题态：连画开关与荧光笔颜色收在「Aa」面板里，由这里统一保管后传给材料与题干两个划词实例
+  const [brushOn, setBrushOn] = useState(false)
+  const [highlightColor, setHighlightColor] = useState<HighlightColor>('yellow')
   const startedAt = useRef(Date.now())
   const currentQuestionIdRef = useRef('')
   const activeSessionIdRef = useRef('')
@@ -811,6 +822,37 @@ export function Trainer({
     await jumpTo(index + 1)
   }
 
+  /** 手机做题态左上角的「返回」。专项练习回到训练配置：当前这组原样留在服务端，下次进来可以接着练；
+   *  错题复习没有配置面板，回到上一屏（页面被直接打开时没有上一屏，回首页） */
+  function exitTraining(): void {
+    if (review) {
+      if (onExit) {
+        onExit()
+        return
+      }
+      if (hasPreviousScreen()) navigate(-1)
+      else navigate('/')
+      return
+    }
+    aiStreamCancelRef.current?.()
+    cancelRapidAdvance()
+    setQuestions([])
+    setSession(undefined)
+    setSessionResults([])
+    setEliminatedByQuestion({})
+    setIndex(0)
+    setShowFormulaCard(false)
+    setSheetOpen(false)
+    setConfigPanelRefreshKey((value) => value + 1)
+    // 配置面板靠「发现未完成训练」卡片让用户接着练：主动查一次活动会话，不必等下次进入
+    void invoke<PracticeSession | undefined>({
+      method: 'practice.session.active',
+      params: { mode: 'practice' }
+    })
+      .then(setPendingSession)
+      .catch(() => {})
+  }
+
   async function saveNote(): Promise<void> {
     if (!current) return
     try {
@@ -1147,6 +1189,14 @@ export function Trainer({
   const timerText = `${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(elapsedSeconds % 60).padStart(2, '0')}`
   const answeredMap = new Map(sessionResults.map((item) => [item.questionId, item]))
   const locked = Boolean(result || currentRecord)
+  const typeLabel =
+    current.type === 'single'
+      ? '单选题'
+      : current.type === 'multiple'
+        ? '多选题'
+        : current.type === 'judge'
+          ? '判断题'
+          : '主观题'
 
   // 识别同材料连题组（同模块且归一化材料一致，避免历史 groupId 碰撞跨模块/跨材料混组），在左栏提供小题快切条
   const siblingIndices: number[] = []
@@ -1184,130 +1234,253 @@ export function Trainer({
 
   return (
     <div className="question-shell">
-      <Section className="question-card">
-        {error && <ErrorState message={error} />}
-        <div className="progress-text">
-          <span>
-            第 {index + 1} 题 / 共 {questions.length} 题
-            {rapidAdvancePending && <span className="pill is-rapid-next">答对 · 即将下一题</span>}
-          </span>
-          <span className="progress-right">
-            <span>
-              {current.category} · 难度 {current.difficulty}
-            </span>
+      {/* 手机做题态：页头、进度行、元数据标签与工具条换成一行吸顶栏，其余开关收进「Aa」面板。
+          它放在题壳的最外层而不是卡片里：滚动到下方的笔记、错因时也一直吸在顶部 */}
+      {mobile && (
+        <QuestionTopBar
+          title={review ? '错题复习' : '专项练习'}
+          backLabel={review ? '退出复习' : '退出训练'}
+          onBack={exitTraining}
+          position={`${index + 1} / ${questions.length}`}
+          progress={(index + 1) / questions.length}
+          timer={
             <button
               type="button"
-              className={`practice-timer${showTimer && elapsedSeconds >= 60 && !locked ? ' is-overtime' : ''}`}
-              title={showTimer ? '点击隐藏单题计时' : '点击显示单题计时'}
+              className={`q-topbar-timer tz-compact${showTimer && elapsedSeconds >= 60 && !locked ? ' is-overtime' : ''}${showTimer ? '' : ' is-paused'}`}
+              aria-label={showTimer ? '隐藏单题计时' : '显示单题计时'}
               onClick={toggleTimerVisibility}
             >
-              <ClockIcon size={12} />
-              {showTimer ? timerText : '计时已隐藏'}
+              <ClockIcon size={13} aria-hidden />
+              {showTimer && <span>{timerText}</span>}
             </button>
-          </span>
-        </div>
-        <ProgressBar value={(index + 1) / questions.length} />
-        <div className="question-top-bar">
-          <div className="question-meta">
-            <span className="pill">
-              {current.type === 'single'
-                ? '单选题'
-                : current.type === 'multiple'
-                  ? '多选题'
-                  : current.type === 'judge'
-                    ? '判断题'
-                    : '主观题'}
+          }
+          scratchpadOpen={showScratchpad}
+          onScratchpad={() => {
+            cancelRapidAdvance()
+            setShowScratchpad((value) => !value)
+          }}
+          moreTestId="trainer-more"
+        >
+          {(closeMore) => (
+            <div className="q-more">
+              <section className="q-more-section">
+                <h3 className="q-more-heading">阅读排版</h3>
+                <ReadingTypographyBar
+                  typography={reading.typography}
+                  onUpdate={reading.update}
+                  onStepScale={reading.stepScale}
+                  onResetScale={reading.resetScale}
+                />
+              </section>
+              <ul className="q-more-list">
+                <li className="q-more-row">
+                  <span className="q-more-text">
+                    <strong>极速模式</strong>
+                    <small>单选、判断点选即提交，答对自动下一题</small>
+                  </span>
+                  <Switch
+                    aria-label="极速模式"
+                    checked={rapidMode}
+                    onChange={(_, data) => {
+                      cancelRapidAdvance()
+                      setRapidMode(data.checked)
+                    }}
+                  />
+                </li>
+                {formulaCardAvailable && (
+                  <li className="q-more-row">
+                    <span className="q-more-text">
+                      <strong>速查卡</strong>
+                      <small>行测各模块的公式与规律</small>
+                    </span>
+                    <Switch
+                      aria-label="速查卡"
+                      checked={showFormulaCard}
+                      onChange={(_, data) => {
+                        setShowFormulaCard(data.checked)
+                        // 打开后收起面板，让速查卡出现在题目上方
+                        if (data.checked) closeMore()
+                      }}
+                    />
+                  </li>
+                )}
+                <li className="q-more-row">
+                  <span className="q-more-text">
+                    <strong>专注模式</strong>
+                    <small>收起导航，只留题目</small>
+                  </span>
+                  <Switch
+                    aria-label="专注模式"
+                    checked={zenMode}
+                    onChange={(_, data) => {
+                      if (data.checked !== zenMode) toggleZenMode()
+                    }}
+                  />
+                </li>
+                <li className="q-more-row">
+                  <span className="q-more-text">
+                    <strong>划词高亮</strong>
+                    <small>开启后划选题干文字，松手即按当前颜色勾画</small>
+                  </span>
+                  <Switch
+                    aria-label="划词高亮"
+                    checked={brushOn}
+                    onChange={(_, data) => setBrushOn(data.checked)}
+                  />
+                </li>
+              </ul>
+              <div className="q-more-row">
+                <span className="q-more-text">
+                  <strong>荧光笔颜色</strong>
+                </span>
+                <HighlightColorPicker
+                  preset="xingce"
+                  value={highlightColor}
+                  onChange={setHighlightColor}
+                />
+              </div>
+            </div>
+          )}
+        </QuestionTopBar>
+      )}
+      <Section className="question-card">
+        {error && <ErrorState message={error} />}
+        {/* 手机做题态的元数据压成一行小字；教材来源与试卷名挪到解析区底部 */}
+        {mobile && (
+          <div className="q-meta">
+            <span className="q-meta-text">
+              {[
+                typeLabel,
+                current.category,
+                [current.year, current.region].filter(Boolean).join(' ')
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </span>
-            <span className="pill" title={current.source}>
-              教材来源：{formatMaterialSource(current.source)}
-            </span>
-            {current.year && <span className="pill">{current.year}</span>}
-            {current.region && <span className="pill">{current.region}</span>}
-            {current.paper && <span className="pill">{current.paper}</span>}
             {uncertain && <span className="pill warning">待复查</span>}
+            {rapidAdvancePending && <span className="pill is-rapid-next">即将下一题</span>}
           </div>
-          <div className="question-top-tools">
-            {!mobile && current.material && (
-              <Button
-                size="small"
-                appearance={materialSplit ? 'secondary' : 'subtle'}
-                icon={<ColumnsIcon />}
-                title="切换材料左右分栏 / 上下排布"
-                onClick={() => setMaterialSplit((value) => !value)}
-              >
-                {materialSplit ? '分栏对照' : '上下排布'}
-              </Button>
-            )}
-            <Button
-              size="small"
-              appearance={rapidMode ? 'primary' : 'subtle'}
-              icon={<LightningIcon weight={rapidMode ? 'fill' : 'regular'} />}
-              title="极速连刷：单选/判断点击选项即刻提交，答对后自动跳下一题，答错停留在解析"
-              onClick={() => {
-                cancelRapidAdvance()
-                setRapidMode((value) => !value)
-              }}
-            >
-              {rapidMode ? '极速中' : '极速'}
-            </Button>
-            {formulaCardAvailable && (
-              <Button
-                size="small"
-                appearance={showFormulaCard ? 'secondary' : 'subtle'}
-                icon={<CalculatorIcon />}
-                title="展开/收起行测全模块公式与规律速查卡"
-                onClick={() => setShowFormulaCard((value) => !value)}
-              >
-                速查卡
-              </Button>
-            )}
-            <Button
-              size="small"
-              appearance={showScratchpad ? 'secondary' : 'subtle'}
-              icon={<PaintBrushIcon />}
-              title="打开/收起随手草稿纸 (S / Alt+D)"
-              onClick={() => setShowScratchpad((value) => !value)}
-            >
-              草稿纸
-            </Button>
-            <span className="toolbar-sep" aria-hidden="true" />
-            {/* 就地勘误要写回本地 Markdown：网页端的只读题库整颗按钮都不出现（桌面端保持原样，含不可编辑时的禁用态） */}
-            {getCapabilities().localVault && (
-              <Button
-                size="small"
-                appearance="subtle"
-                icon={<PencilSimpleIcon />}
-                disabled={!canEditQuestion}
-                title={
-                  canEditQuestion
-                    ? '就地修改题干/选项/答案/解析并写回源 Markdown'
-                    : '内置示例题库为只读，连接本地 Markdown 知识库后可就地勘误'
-                }
-                onClick={() => {
-                  cancelRapidAdvance()
-                  setEditOpen(true)
-                }}
-              >
-                勘误
-              </Button>
-            )}
-            <Button
-              size="small"
-              appearance={zenMode ? 'secondary' : 'subtle'}
-              icon={zenMode ? <ArrowsInSimpleIcon /> : <ArrowsOutSimpleIcon />}
-              title="切换沉浸专注视野（折叠/展开左侧导航 · Alt+Z）"
-              onClick={toggleZenMode}
-            >
-              {zenMode ? '退出专注' : '专注'}
-            </Button>
-            <ReadingTypographyBar
-              typography={reading.typography}
-              onUpdate={reading.update}
-              onStepScale={reading.stepScale}
-              onResetScale={reading.resetScale}
-            />
-          </div>
-        </div>
+        )}
+        {!mobile && (
+          <>
+            <div className="progress-text">
+              <span>
+                第 {index + 1} 题 / 共 {questions.length} 题
+                {rapidAdvancePending && (
+                  <span className="pill is-rapid-next">答对 · 即将下一题</span>
+                )}
+              </span>
+              <span className="progress-right">
+                <span>
+                  {current.category} · 难度 {current.difficulty}
+                </span>
+                <button
+                  type="button"
+                  className={`practice-timer${showTimer && elapsedSeconds >= 60 && !locked ? ' is-overtime' : ''}`}
+                  title={showTimer ? '点击隐藏单题计时' : '点击显示单题计时'}
+                  onClick={toggleTimerVisibility}
+                >
+                  <ClockIcon size={12} />
+                  {showTimer ? timerText : '计时已隐藏'}
+                </button>
+              </span>
+            </div>
+            <ProgressBar value={(index + 1) / questions.length} />
+            <div className="question-top-bar">
+              <div className="question-meta">
+                <span className="pill">{typeLabel}</span>
+                <span className="pill" title={current.source}>
+                  教材来源：{formatMaterialSource(current.source)}
+                </span>
+                {current.year && <span className="pill">{current.year}</span>}
+                {current.region && <span className="pill">{current.region}</span>}
+                {current.paper && <span className="pill">{current.paper}</span>}
+                {uncertain && <span className="pill warning">待复查</span>}
+              </div>
+              <div className="question-top-tools">
+                {!mobile && current.material && (
+                  <Button
+                    size="small"
+                    appearance={materialSplit ? 'secondary' : 'subtle'}
+                    icon={<ColumnsIcon />}
+                    title="切换材料左右分栏 / 上下排布"
+                    onClick={() => setMaterialSplit((value) => !value)}
+                  >
+                    {materialSplit ? '分栏对照' : '上下排布'}
+                  </Button>
+                )}
+                <Button
+                  size="small"
+                  appearance={rapidMode ? 'primary' : 'subtle'}
+                  icon={<LightningIcon weight={rapidMode ? 'fill' : 'regular'} />}
+                  title="极速连刷：单选/判断点击选项即刻提交，答对后自动跳下一题，答错停留在解析"
+                  onClick={() => {
+                    cancelRapidAdvance()
+                    setRapidMode((value) => !value)
+                  }}
+                >
+                  {rapidMode ? '极速中' : '极速'}
+                </Button>
+                {formulaCardAvailable && (
+                  <Button
+                    size="small"
+                    appearance={showFormulaCard ? 'secondary' : 'subtle'}
+                    icon={<CalculatorIcon />}
+                    title="展开/收起行测全模块公式与规律速查卡"
+                    onClick={() => setShowFormulaCard((value) => !value)}
+                  >
+                    速查卡
+                  </Button>
+                )}
+                <Button
+                  size="small"
+                  appearance={showScratchpad ? 'secondary' : 'subtle'}
+                  icon={<PaintBrushIcon />}
+                  title="打开/收起随手草稿纸 (S / Alt+D)"
+                  onClick={() => setShowScratchpad((value) => !value)}
+                >
+                  草稿纸
+                </Button>
+                <span className="toolbar-sep" aria-hidden="true" />
+                {/* 就地勘误要写回本地 Markdown：网页端的只读题库整颗按钮都不出现（桌面端保持原样，含不可编辑时的禁用态） */}
+                {getCapabilities().localVault && (
+                  <Button
+                    size="small"
+                    appearance="subtle"
+                    icon={<PencilSimpleIcon />}
+                    disabled={!canEditQuestion}
+                    title={
+                      canEditQuestion
+                        ? '就地修改题干/选项/答案/解析并写回源 Markdown'
+                        : '内置示例题库为只读，连接本地 Markdown 知识库后可就地勘误'
+                    }
+                    onClick={() => {
+                      cancelRapidAdvance()
+                      setEditOpen(true)
+                    }}
+                  >
+                    勘误
+                  </Button>
+                )}
+                <Button
+                  size="small"
+                  appearance={zenMode ? 'secondary' : 'subtle'}
+                  icon={zenMode ? <ArrowsInSimpleIcon /> : <ArrowsOutSimpleIcon />}
+                  title="切换沉浸专注视野（折叠/展开左侧导航 · Alt+Z）"
+                  onClick={toggleZenMode}
+                >
+                  {zenMode ? '退出专注' : '专注'}
+                </Button>
+                <ReadingTypographyBar
+                  typography={reading.typography}
+                  onUpdate={reading.update}
+                  onStepScale={reading.stepScale}
+                  onResetScale={reading.resetScale}
+                />
+              </div>
+            </div>
+          </>
+        )}
         {formulaCardAvailable && showFormulaCard && (
           <FormulaCheatCard category={current.category} />
         )}
@@ -1335,6 +1508,9 @@ export function Trainer({
                 storagePrefix="tizhou:xingce-highlights:"
                 preset="xingce"
                 variant="embedded"
+                toolbar="external"
+                brushOn={brushOn}
+                activeColor={highlightColor}
               />
             </MobileMaterialSheet>
           ) : (
@@ -1368,6 +1544,9 @@ export function Trainer({
                 storagePrefix="tizhou:xingce-highlights:"
                 preset="xingce"
                 variant="inline"
+                toolbar={mobile ? 'external' : 'inline'}
+                brushOn={mobile ? brushOn : undefined}
+                activeColor={mobile ? highlightColor : undefined}
               />
             ) : (
               <MarkdownContent
@@ -1449,6 +1628,12 @@ export function Trainer({
                         : '标有不确定且已答对 · 加入明日间隔复习'}
                     </Button>
                   </div>
+                )}
+                {mobile && (
+                  <p className="muted q-source">
+                    来源：{formatMaterialSource(current.source)}
+                    {current.paper ? ` · ${current.paper}` : ''}
+                  </p>
                 )}
               </div>
             )}

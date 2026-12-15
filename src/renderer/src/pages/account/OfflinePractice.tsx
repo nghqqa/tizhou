@@ -9,6 +9,8 @@ import { invoke } from '../../api'
 import { LoadingState } from '../../components/ui'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { QuestionOptionList } from '../../components/QuestionOptionList'
+import { QuestionTopBar } from '../../components/QuestionTopBar'
+import { useMobileShell } from '../../hooks/useShellMode'
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
 import { getOfflineStore } from '../../services/offline-store-client'
@@ -43,6 +45,7 @@ export function OfflinePractice(props: {
   const [recording, setRecording] = useState(false)
   // 题包里的图要先从 IndexedDB 读回内存，题目里的图片地址才解析得到本地缓存；读回前不渲染题目
   const [assetsReady, setAssetsReady] = useState(() => getOfflineStore() === undefined)
+  const mobile = useMobileShell()
   const shownAt = useRef(Date.now())
 
   useEffect(() => {
@@ -138,25 +141,53 @@ export function OfflinePractice(props: {
 
   if (!assetsReady) return <LoadingState label="正在载入题包里的图片" />
 
+  const typeLabel =
+    question?.type === 'multiple'
+      ? '多选题'
+      : question?.type === 'judge'
+        ? '判断题'
+        : question?.type === 'essay'
+          ? '主观题'
+          : '单选题'
+
   return (
     <div className="offline-practice" data-testid="offline-practice">
-      <div className="offline-practice-progress">
-        <Button
-          type="button"
-          appearance="subtle"
-          size="small"
-          icon={<ArrowLeftIcon />}
-          onClick={onExit}
-        >
-          退出练习
-        </Button>
-        <progress value={index} max={questions.length} aria-label="练习进度" />
-        <span>
-          第 {index + 1} / {questions.length} 题
-        </span>
-      </div>
+      {mobile ? (
+        // 手机做题态：与在线刷题同款的单行吸顶栏，作答按钮在贴底操作栏
+        <QuestionTopBar
+          title="离线练习"
+          backLabel="退出练习"
+          onBack={onExit}
+          position={`${index + 1} / ${questions.length}`}
+          progress={index / questions.length}
+          testId="offline-topbar"
+        />
+      ) : (
+        <div className="offline-practice-progress">
+          <Button
+            type="button"
+            appearance="subtle"
+            size="small"
+            icon={<ArrowLeftIcon />}
+            onClick={onExit}
+          >
+            退出练习
+          </Button>
+          <progress value={index} max={questions.length} aria-label="练习进度" />
+          <span>
+            第 {index + 1} / {questions.length} 题
+          </span>
+        </div>
+      )}
       {question && (
         <>
+          {mobile && (
+            <div className="q-meta">
+              <span className="q-meta-text">
+                {[typeLabel, question.category].filter(Boolean).join(' · ')}
+              </span>
+            </div>
+          )}
           {question.material && (
             <MarkdownContent
               className="question-material"
@@ -186,27 +217,29 @@ export function OfflinePractice(props: {
               )
             }
           />
-          <div className="button-row" style={{ marginTop: 16 }}>
-            {!revealed ? (
-              <Button
-                type="button"
-                appearance="primary"
-                disabled={selected.length === 0 || recording}
-                onClick={() => void submit()}
-              >
-                提交答案
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                appearance="primary"
-                disabled={recording}
-                onClick={() => showQuestion(index + 1)}
-              >
-                {index + 1 >= questions.length ? '完成练习' : '下一题'}
-              </Button>
-            )}
-          </div>
+          {!mobile && (
+            <div className="button-row" style={{ marginTop: 16 }}>
+              {!revealed ? (
+                <Button
+                  type="button"
+                  appearance="primary"
+                  disabled={selected.length === 0 || recording}
+                  onClick={() => void submit()}
+                >
+                  提交答案
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  appearance="primary"
+                  disabled={recording}
+                  onClick={() => showQuestion(index + 1)}
+                >
+                  {index + 1 >= questions.length ? '完成练习' : '下一题'}
+                </Button>
+              )}
+            </div>
+          )}
           {revealed && (
             <div className="answer-panel" role="status">
               <p className={isAnswerCorrect(question.answer, selected) ? 'positive' : 'warning'}>
@@ -226,6 +259,33 @@ export function OfflinePractice(props: {
       )}
       {getCapabilities().offlinePacks && !navigator.onLine && (
         <p className="account-hint">当前处于离线状态：作答已记在本机，联网后自动同步。</p>
+      )}
+      {mobile && (
+        <div className="actionbar" data-testid="offline-actionbar">
+          <div className="actionbar-inner">
+            {!revealed ? (
+              <Button
+                type="button"
+                appearance="primary"
+                className="actionbar-grow"
+                disabled={selected.length === 0 || recording}
+                onClick={() => void submit()}
+              >
+                提交答案
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                appearance="primary"
+                className="actionbar-grow"
+                disabled={recording}
+                onClick={() => showQuestion(index + 1)}
+              >
+                {index + 1 >= questions.length ? '完成练习' : '下一题'}
+              </Button>
+            )}
+          </div>
+        </div>
       )}
     </div>
   )

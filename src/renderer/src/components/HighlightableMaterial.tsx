@@ -159,6 +159,34 @@ function applyDomHighlights(container: HTMLElement, highlights: MaterialHighligh
   }
 }
 
+/** 一组荧光笔颜色选项（题面与「更多」面板共用同一份定义） */
+export function highlightColorOptions(preset: 'shenlun' | 'xingce') {
+  return COLOR_PRESETS[preset]
+}
+
+/** 荧光笔颜色色点：保持正圆的小色点，选中色带一圈描边 */
+export function HighlightColorPicker(props: {
+  preset: 'shenlun' | 'xingce'
+  value: HighlightColor
+  onChange: (color: HighlightColor) => void
+}): React.JSX.Element {
+  return (
+    <div className="essay-hl-colors" role="group" aria-label="荧光笔颜色">
+      {highlightColorOptions(props.preset).map((c) => (
+        <button
+          key={c.id}
+          type="button"
+          className={`essay-hl-dot is-${c.id}${props.value === c.id ? ' is-active' : ''}`}
+          title={c.tip}
+          aria-label={c.tip}
+          aria-pressed={props.value === c.id}
+          onClick={() => props.onChange(c.id)}
+        />
+      ))}
+    </div>
+  )
+}
+
 interface HighlightableMaterialProps {
   promptId: string
   content: string
@@ -168,6 +196,16 @@ interface HighlightableMaterialProps {
   storagePrefix?: string
   preset?: 'shenlun' | 'xingce'
   variant?: 'shenlun' | 'embedded' | 'inline'
+  /** 工具栏放在哪里：
+   *  - inline（默认）：自带「勾画 / 色点 / 清空」工具栏
+   *  - external：不渲染自带工具栏，连画开关与当前颜色由外部面板控制（手机做题态的「更多」面板） */
+  toolbar?: 'inline' | 'external'
+  /** 连画模式开关；不传时由组件自己保管 */
+  brushOn?: boolean
+  onBrushChange?: (on: boolean) => void
+  /** 当前荧光笔颜色；不传时由组件自己保管 */
+  activeColor?: HighlightColor
+  onActiveColorChange?: (color: HighlightColor) => void
 }
 
 export function HighlightableMaterial({
@@ -178,7 +216,12 @@ export function HighlightableMaterial({
   onExtract,
   storagePrefix = DEFAULT_STORAGE_PREFIX,
   preset = 'shenlun',
-  variant = 'shenlun'
+  variant = 'shenlun',
+  toolbar = 'inline',
+  brushOn: controlledBrushOn,
+  onBrushChange,
+  activeColor: controlledColor,
+  onActiveColorChange
 }: HighlightableMaterialProps): React.JSX.Element {
   const storageKey = promptId ? `${storagePrefix}${promptId}` : ''
   const colors = COLOR_PRESETS[preset]
@@ -189,14 +232,26 @@ export function HighlightableMaterial({
     readHighlights(storageKey)
   )
   const [lastRemoved, setLastRemoved] = useState<MaterialHighlight | null>(null)
-  const [activeColor, setActiveColor] = useState<HighlightColor>('yellow')
-  const [brushOn, setBrushOn] = useState(false)
+  const [ownColor, setOwnColor] = useState<HighlightColor>('yellow')
+  const [ownBrushOn, setOwnBrushOn] = useState(false)
+  const activeColor = controlledColor ?? ownColor
+  const brushOn = controlledBrushOn ?? ownBrushOn
   const [popover, setPopover] = useState<{
     text: string
     occurrence: number
     x: number
     y: number
   } | null>(null)
+
+  function changeBrush(next: boolean): void {
+    setOwnBrushOn(next)
+    onBrushChange?.(next)
+  }
+
+  function changeColor(next: HighlightColor): void {
+    setOwnColor(next)
+    onActiveColorChange?.(next)
+  }
 
   if (prevStorageKey !== storageKey) {
     setPrevStorageKey(storageKey)
@@ -360,82 +415,85 @@ export function HighlightableMaterial({
 
   return (
     <div className={rootClass}>
-      <div className="essay-material-topbar">
-        <div className="essay-material-topbar-left">
-          {headerLeft ?? (variant === 'inline' ? <span className="muted">划词重点标</span> : null)}
-        </div>
-        <div className="essay-hl-toolbar" aria-label="材料勾画工具栏">
-          <button
-            type="button"
-            className={`essay-hl-brush${brushOn ? ' is-active' : ''}`}
-            title={
-              brushOn
-                ? '连画模式已开启：划选文字松手即自动高亮（再次点击切回选色弹窗）'
-                : '开启连画模式：划选文字松手即自动用当前颜色高亮'
-            }
-            onClick={() => {
-              setBrushOn((v) => !v)
-              setPopover(null)
-            }}
-          >
-            <HighlighterIcon size={13} weight={brushOn ? 'fill' : 'regular'} />
-            <span>{brushOn ? '连画中' : '勾画'}</span>
-          </button>
-          <div className="essay-hl-colors" role="group" aria-label="荧光笔颜色">
-            {colors.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className={`essay-hl-dot is-${c.id}${activeColor === c.id ? ' is-active' : ''}`}
-                title={c.tip}
-                aria-label={c.tip}
-                onClick={() => setActiveColor(c.id)}
-              />
-            ))}
+      {toolbar === 'external' ? null : (
+        <div className="essay-material-topbar">
+          <div className="essay-material-topbar-left">
+            {headerLeft ??
+              (variant === 'inline' ? <span className="muted">划词重点标</span> : null)}
           </div>
-          {highlights.length > 0 && onExtract && (
+          <div className="essay-hl-toolbar" aria-label="材料勾画工具栏">
             <button
               type="button"
-              className="essay-hl-toolbar-extract"
-              title="将当前已勾画的要点一键摘录到右侧作答草稿"
-              onClick={() => onExtract(highlights.map((hl) => hl.text))}
-            >
-              摘录勾画
-            </button>
-          )}
-          {lastRemoved && (
-            <button
-              type="button"
-              className="essay-hl-undo"
-              title="撤销刚才删除的那条材料勾画"
+              className={`essay-hl-brush${brushOn ? ' is-active' : ''}`}
+              title={
+                brushOn
+                  ? '连画模式已开启：划选文字松手即自动高亮（再次点击切回选色弹窗）'
+                  : '开启连画模式：划选文字松手即自动用当前颜色高亮'
+              }
               onClick={() => {
-                const item = lastRemoved
-                setLastRemoved(null)
-                updateHighlights((prev) =>
-                  prev.some((hl) => hl.id === item.id) ? prev : [...prev, item]
-                )
-              }}
-            >
-              撤销删除
-            </button>
-          )}
-          {highlights.length > 0 && (
-            <button
-              type="button"
-              className="essay-hl-clear"
-              title="清空本题全部勾画"
-              onClick={() => {
-                updateHighlights(() => [])
-                setLastRemoved(null)
+                changeBrush(!brushOn)
                 setPopover(null)
               }}
             >
-              <TrashIcon size={12} />
-              <span>{highlights.length}</span>
+              <HighlighterIcon size={13} weight={brushOn ? 'fill' : 'regular'} />
+              <span>{brushOn ? '连画中' : '勾画'}</span>
             </button>
-          )}
+            <div className="essay-hl-colors" role="group" aria-label="荧光笔颜色">
+              {colors.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={`essay-hl-dot is-${c.id}${activeColor === c.id ? ' is-active' : ''}`}
+                  title={c.tip}
+                  aria-label={c.tip}
+                  onClick={() => changeColor(c.id)}
+                />
+              ))}
+            </div>
+            {highlights.length > 0 && onExtract && (
+              <button
+                type="button"
+                className="essay-hl-toolbar-extract"
+                title="将当前已勾画的要点一键摘录到右侧作答草稿"
+                onClick={() => onExtract(highlights.map((hl) => hl.text))}
+              >
+                摘录勾画
+              </button>
+            )}
+            {lastRemoved && (
+              <button
+                type="button"
+                className="essay-hl-undo"
+                title="撤销刚才删除的那条材料勾画"
+                onClick={() => {
+                  const item = lastRemoved
+                  setLastRemoved(null)
+                  updateHighlights((prev) =>
+                    prev.some((hl) => hl.id === item.id) ? prev : [...prev, item]
+                  )
+                }}
+              >
+                撤销删除
+              </button>
+            )}
+            {highlights.length > 0 && (
+              <button
+                type="button"
+                className="essay-hl-clear"
+                title="清空本题全部勾画"
+                onClick={() => {
+                  updateHighlights(() => [])
+                  setLastRemoved(null)
+                  setPopover(null)
+                }}
+              >
+                <TrashIcon size={12} />
+                <span>{highlights.length}</span>
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       <div
         className="essay-material-body"
@@ -470,7 +528,7 @@ export function HighlightableMaterial({
                 title={c.tip}
                 aria-label={`用${c.label}色勾画`}
                 onClick={() => {
-                  setActiveColor(c.id)
+                  changeColor(c.id)
                   addHighlight(popover.text, popover.occurrence, c.id)
                   window.getSelection()?.removeAllRanges()
                   setPopover(null)
@@ -502,6 +560,41 @@ export function HighlightableMaterial({
           />
         </div>
       </div>
+      {/* 工具栏交给外部面板后，「撤销删除 / 清空」留在正文下方：只有确实有勾画时才出现，不占首屏 */}
+      {toolbar === 'external' && (lastRemoved !== null || highlights.length > 0) && (
+        <div className="essay-hl-residual">
+          {lastRemoved && (
+            <button
+              type="button"
+              className="essay-hl-undo tz-compact"
+              onClick={() => {
+                const item = lastRemoved
+                setLastRemoved(null)
+                updateHighlights((prev) =>
+                  prev.some((hl) => hl.id === item.id) ? prev : [...prev, item]
+                )
+              }}
+            >
+              撤销删除
+            </button>
+          )}
+          {highlights.length > 0 && (
+            <button
+              type="button"
+              className="essay-hl-clear tz-compact"
+              title="清空本题全部勾画"
+              onClick={() => {
+                updateHighlights(() => [])
+                setLastRemoved(null)
+                setPopover(null)
+              }}
+            >
+              <TrashIcon size={12} />
+              <span>清空勾画 {highlights.length}</span>
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

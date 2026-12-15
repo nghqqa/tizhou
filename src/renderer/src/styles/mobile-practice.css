@@ -7,8 +7,52 @@
 :root[data-shell='mobile'] .question-shell {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   flex: 1 0 auto;
+}
+/* 手机做题区：去掉桌面端外层大卡片边框与双重内边距，接近全宽的干净纸面流式排版，
+      让普通短选择题在 390×844 首屏内就能完整看到题干与全部选项 */
+:root[data-shell='mobile'] .question-card {
+  min-height: 0;
+  padding: 2px 2px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+:root[data-shell='mobile'] .question-stem,
+:root[data-shell='mobile'] .markdown.question-stem {
+  margin-bottom: 14px;
+  font-size: calc(16px * var(--tz-read-scale, 1));
+  font-weight: 400;
+  line-height: 1.72;
+}
+:root[data-shell='mobile'] .option-button {
+  min-height: 48px;
+  padding: 11px 14px;
+}
+/* 离线启动屏进入离线练习时 .offline-boot 无内边距：给题目内容留出舒适的左右呼吸边距 */
+:root[data-shell='mobile'] .offline-boot .offline-practice > :not(.q-topbar):not(.actionbar) {
+  padding-inline: 12px;
+}
+:root[data-shell='mobile'] .offline-practice > .q-meta {
+  margin-top: 10px;
+}
+/* 移动壳下的到期复习启动卡：点「开始今日复习」才进入沉浸式做题态，不把用户困在复习页 */
+.mobile-review-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mobile-review-entry-copy {
+  margin: 0;
+  color: var(--tz-ink-2);
+  font-size: var(--tz-text-sm);
+  line-height: 1.6;
+}
+.mobile-review-entry .fui-Button {
+  width: 100%;
+  min-height: 48px;
 }
 /* 题目卡下方的侧栏内容（错因、笔记、相似题、AI 深讲）：1180px 断点下它是两列网格，
       手机上每列只剩 170 多像素，笔记都写不下，改回单列 */
@@ -24,10 +68,7 @@
 /* ── 选项触点：按钮加高、间距放宽，触屏上禁掉系统选字菜单与双击缩放，
       让长按划除只触发应用内逻辑（.option-content 内的图片一并继承，不会拖出选区） ── */
 :root[data-shell='mobile'] .options {
-  gap: 10px;
-}
-:root[data-shell='mobile'] .option-button {
-  min-height: 52px;
+  gap: 8px;
 }
 @media (hover: none) {
   .option-button {

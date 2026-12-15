@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Tab, TabList } from '@fluentui/react-components'
+import { Button, Tab, TabList } from '@fluentui/react-components'
 import type { ReviewItem } from '@shared/contracts'
 import { invoke } from '../../api'
-import { PageHeader } from '../../components/ui'
+import { LoadingState, PageHeader, Section } from '../../components/ui'
+import { useMobileShell } from '../../hooks/useShellMode'
 import { QuestionLibraryView } from './QuestionLibraryView'
 import { Trainer } from './Trainer'
 
 export function ReviewPage(): React.JSX.Element {
   const [due, setDue] = useState<ReviewItem[]>()
+  const [mobileReviewStarted, setMobileReviewStarted] = useState(false)
   const [searchParams, setSearchParams] = useSearchParams()
+  const mobile = useMobileShell()
   const rawTab = searchParams.get('tab')
   const tab: 'due' | 'wrong' | 'favorite' | 'notes' =
     rawTab === 'wrong' || rawTab === 'favorite' || rawTab === 'notes' ? rawTab : 'due'
@@ -32,6 +35,7 @@ export function ReviewPage(): React.JSX.Element {
         selectedValue={tab}
         onTabSelect={(_, data) => {
           const next = String(data.value)
+          setMobileReviewStarted(false)
           if (next === 'due') setSearchParams({}, { replace: true })
           else setSearchParams({ tab: next }, { replace: true })
         }}
@@ -41,7 +45,32 @@ export function ReviewPage(): React.JSX.Element {
         <Tab value="favorite">我的收藏</Tab>
         <Tab value="notes">我的笔记</Tab>
       </TabList>
-      {tab === 'due' ? <Trainer review /> : <QuestionLibraryView key={tab} tab={tab} />}
+      {tab === 'due' ? (
+        mobile && !mobileReviewStarted ? (
+          !due ? (
+            <LoadingState label="正在读取复习队列" />
+          ) : due.length > 0 ? (
+            <Section className="mobile-review-entry">
+              <p className="mobile-review-entry-copy">
+                今天有 <strong>{due.length}</strong> 道到期错题待巩固，按 SM-2 记忆曲线依次复盘。
+              </p>
+              <Button
+                appearance="primary"
+                data-testid="mobile-start-review"
+                onClick={() => setMobileReviewStarted(true)}
+              >
+                开始今日复习（{due.length} 题）
+              </Button>
+            </Section>
+          ) : (
+            <Trainer review onExit={() => setMobileReviewStarted(false)} />
+          )
+        ) : (
+          <Trainer review onExit={mobile ? () => setMobileReviewStarted(false) : undefined} />
+        )
+      ) : (
+        <QuestionLibraryView key={tab} tab={tab} />
+      )}
     </div>
   )
 }

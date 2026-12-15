@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, ProgressBar } from '@fluentui/react-components'
+import { Button, ProgressBar, Switch } from '@fluentui/react-components'
 import {
   ArrowLeftIcon,
   ArrowsInSimpleIcon,
@@ -11,8 +11,7 @@ import {
   ColumnsIcon,
   FlagIcon,
   PaintBrushIcon,
-  SquaresFourIcon,
-  TableIcon
+  SquaresFourIcon
 } from '@phosphor-icons/react'
 import type { ExamSession, Question } from '@shared/contracts'
 import { formatShenlunMaterialParagraphs, splitShenlunMaterialBlocks } from '@shared/shenlun'
@@ -29,7 +28,11 @@ import {
 } from '@shared/study-constants'
 import { formatDate, invoke } from '../../api'
 import { BottomSheet } from '../../components/BottomSheet'
-import { HighlightableMaterial } from '../../components/HighlightableMaterial'
+import {
+  HighlightableMaterial,
+  HighlightColorPicker,
+  type HighlightColor
+} from '../../components/HighlightableMaterial'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { MobileMaterialSheet } from '../../components/MobileMaterialSheet'
 import {
@@ -37,6 +40,7 @@ import {
   buildOrderedModuleIndices
 } from '../../components/QuestionNavigatorGrid'
 import { QuestionOptionList } from '../../components/QuestionOptionList'
+import { QuestionTopBar } from '../../components/QuestionTopBar'
 import {
   ReadingTypographyBar,
   useReadingTypography
@@ -121,6 +125,9 @@ export function ExamRunPage(): React.JSX.Element {
   const [shenlunUseSheet, setShenlunUseSheet] = useState(false)
   const [shenlunMaterialTab, setShenlunMaterialTab] = useState<'all' | number>('all')
   const [snippetOpen, setSnippetOpen] = useState(false)
+  // 手机做题态：行测题干与材料的划词开关、荧光笔颜色收在「Aa」面板里
+  const [brushOn, setBrushOn] = useState(false)
+  const [highlightColor, setHighlightColor] = useState<HighlightColor>('yellow')
   const [cardAlertEnabled, setCardAlertEnabled] = useLocalStorageState<boolean>(
     'tizhou:exam-card-alert',
     true,
@@ -753,53 +760,147 @@ export function ExamRunPage(): React.JSX.Element {
         />
       </div>
       {mobile ? (
-        <div className="exam-sticky-bar" data-testid="exam-topbar">
-          <div className="exam-topbar-row">
-            <span className={`pill exam-topbar-clock${seconds < 300 ? ' negative' : ''}`}>
-              <ClockIcon /> {timeText}
+        <QuestionTopBar
+          title={title}
+          backLabel="退出模考"
+          onBack={() => navigate('/exam')}
+          position={
+            showAnswerPosition
+              ? `${answerPositionLabel} · ${index + 1} / ${questions.length}`
+              : `${index + 1} / ${questions.length}`
+          }
+          progress={answered / exam.questionIds.length}
+          testId="exam-topbar"
+          timer={
+            <span
+              className={`q-topbar-timer is-static${seconds < 300 ? ' is-danger' : ''}`}
+              role="timer"
+              aria-label={`剩余时间 ${timeText}`}
+            >
+              <ClockIcon size={13} aria-hidden />
+              {timeText}
             </span>
-            <div className="exam-topbar-actions">
-              <Button
-                size="small"
-                appearance={showScratchpad ? 'secondary' : 'outline'}
-                icon={<PaintBrushIcon />}
-                aria-label="草稿纸"
-                title="打开/收起考场草稿纸 (S / Alt+D)"
-                onClick={() => setShowScratchpad((value) => !value)}
-              />
+          }
+          scratchpadOpen={showScratchpad}
+          onScratchpad={() => setShowScratchpad((value) => !value)}
+          moreTestId="exam-more"
+          moreSheetTitle="考试选项"
+        >
+          {(close) => (
+            <div className="q-more">
               <Button
                 appearance="primary"
-                data-testid="exam-submit"
-                onClick={() => setConfirmOpen(true)}
+                className="q-more-submit"
+                data-testid="exam-submit-more"
+                onClick={() => {
+                  close()
+                  setConfirmOpen(true)
+                }}
               >
                 交卷
               </Button>
+              <ul className="q-more-list">
+                <li className="q-more-row">
+                  <span className="q-more-text">
+                    <strong>专注模式</strong>
+                    <small>收起导航，只留题目</small>
+                  </span>
+                  <Switch
+                    aria-label="专注模式"
+                    checked={zenMode}
+                    onChange={(_, data) => {
+                      if (data.checked !== zenMode) toggleZenMode()
+                    }}
+                  />
+                </li>
+                {exam.subject === 'xingce' && exam.durationMinutes >= 15 && (
+                  <li className="q-more-row">
+                    <span className="q-more-text">
+                      <strong>涂卡提醒</strong>
+                      <small>剩余 5 分钟时提醒核对空白题</small>
+                    </span>
+                    <Switch
+                      aria-label="涂卡提醒"
+                      checked={cardAlertEnabled}
+                      onChange={(_, data) => setCardAlertEnabled(data.checked)}
+                    />
+                  </li>
+                )}
+                {exam.subject === 'shenlun' && (
+                  <li className="q-more-row">
+                    <span className="q-more-text">
+                      <strong>规范词与金句</strong>
+                      <small>随手摘用到作答里</small>
+                    </span>
+                    <Switch
+                      aria-label="规范词与金句"
+                      checked={snippetOpen}
+                      onChange={(_, data) => {
+                        setSnippetOpen(data.checked)
+                        // 打开后收起面板，让金句抽屉露出来
+                        if (data.checked) close()
+                      }}
+                    />
+                  </li>
+                )}
+                {current.type === 'essay' && (
+                  <li className="q-more-row">
+                    <span className="q-more-text">
+                      <strong>方格纸作答</strong>
+                      <small>关闭后改用自由文本框</small>
+                    </span>
+                    <Switch
+                      aria-label="方格纸作答"
+                      checked={shenlunUseSheet}
+                      onChange={(_, data) => setShenlunUseSheet(data.checked)}
+                    />
+                  </li>
+                )}
+                {exam.subject === 'xingce' && (
+                  <li className="q-more-row">
+                    <span className="q-more-text">
+                      <strong>划词高亮</strong>
+                      <small>开启后划选题干文字，松手即按当前颜色勾画</small>
+                    </span>
+                    <Switch
+                      aria-label="划词高亮"
+                      checked={brushOn}
+                      onChange={(_, data) => setBrushOn(data.checked)}
+                    />
+                  </li>
+                )}
+              </ul>
+              {exam.subject === 'xingce' && (
+                <div className="q-more-row">
+                  <span className="q-more-text">
+                    <strong>荧光笔颜色</strong>
+                  </span>
+                  <HighlightColorPicker
+                    preset="xingce"
+                    value={highlightColor}
+                    onChange={setHighlightColor}
+                  />
+                </div>
+              )}
+              {exam.subject === 'xingce' && (
+                <p className="q-more-note">
+                  当前模块「{activeModuleName}」已用 {Math.floor(activeModuleSpentSeconds / 60)} /{' '}
+                  {Math.round(activeModuleSuggestedSeconds / 60)} 分钟
+                  {activeModuleOvertime ? '，已超出建议配速' : ''}
+                </p>
+              )}
+              <section className="q-more-section">
+                <h3 className="q-more-heading">阅读排版</h3>
+                <ReadingTypographyBar
+                  typography={reading.typography}
+                  onUpdate={reading.update}
+                  onStepScale={reading.stepScale}
+                  onResetScale={reading.resetScale}
+                />
+              </section>
             </div>
-          </div>
-          <div className="exam-topbar-info">
-            {exam.subject === 'xingce' && (
-              <span
-                className={`pill ${activeModuleOvertime ? 'warning' : ''}`}
-                title={`「${activeModuleName}」建议配速约 ${Math.round(activeModuleSuggestedSeconds / 60)} 分钟`}
-              >
-                {activeModuleName} {Math.floor(activeModuleSpentSeconds / 60)}/
-                {Math.round(activeModuleSuggestedSeconds / 60)}分
-              </span>
-            )}
-            <span
-              className="muted"
-              title={
-                showAnswerPosition
-                  ? '顺位为个人作答顺序中的位置，卷面第 N 题为试卷原始题号'
-                  : undefined
-              }
-            >
-              {showAnswerPosition
-                ? `${answerPositionLabel} · 已答 ${answered} 题`
-                : `第 ${index + 1} / ${questions.length} 题 · 已答 ${answered} 题`}
-            </span>
-          </div>
-        </div>
+          )}
+        </QuestionTopBar>
       ) : (
         <div className="exam-sticky-bar">
           <div className="exam-sticky-left">
@@ -879,52 +980,6 @@ export function ExamRunPage(): React.JSX.Element {
           </div>
         </div>
       )}
-      {mobile && (
-        <div className="exam-topbar-tools">
-          <Button
-            size="small"
-            appearance="subtle"
-            icon={zenMode ? <ArrowsInSimpleIcon /> : <ArrowsOutSimpleIcon />}
-            aria-label={zenMode ? '退出专注' : '专注'}
-            aria-pressed={zenMode}
-            title="切换沉浸专注视野（折叠侧栏与页头 · Alt+Z）"
-            onClick={toggleZenMode}
-          />
-          {exam.subject === 'xingce' && exam.durationMinutes >= 15 && (
-            <Button
-              size="small"
-              appearance="subtle"
-              icon={<BellRingingIcon />}
-              aria-label="涂卡提醒"
-              aria-pressed={cardAlertEnabled}
-              title="剩余 ≤5 分钟时提醒停止死磕难题并核对空白题"
-              onClick={() => setCardAlertEnabled((value) => !value)}
-            />
-          )}
-          {exam.subject === 'shenlun' && (
-            <Button
-              size="small"
-              appearance="subtle"
-              icon={<BookBookmarkIcon />}
-              aria-label="规范词/金句"
-              aria-pressed={snippetOpen}
-              title="规范词/金句"
-              onClick={() => setSnippetOpen((v) => !v)}
-            />
-          )}
-          {current.type === 'essay' && (
-            <Button
-              size="small"
-              appearance="subtle"
-              icon={<TableIcon />}
-              aria-label={shenlunUseSheet ? '自由文本框' : '方格纸'}
-              aria-pressed={shenlunUseSheet}
-              title={shenlunUseSheet ? '切换为自由文本框' : '切换为方格纸作答'}
-              onClick={() => setShenlunUseSheet((v) => !v)}
-            />
-          )}
-        </div>
-      )}
       {exam.subject === 'xingce' &&
         exam.durationMinutes >= 15 &&
         cardAlertEnabled &&
@@ -977,64 +1032,88 @@ export function ExamRunPage(): React.JSX.Element {
       )}
       <div className="question-shell">
         <Section className="question-card">
-          <div className="progress-text">
-            <span>
-              {showAnswerPosition
-                ? answerPositionLabel
-                : `第 ${index + 1} 题 / 共 ${questions.length} 题`}
-            </span>
-            <span>已答 {answered} 题</span>
-          </div>
-          <ProgressBar value={answered / exam.questionIds.length} />
-          <div className="question-top-bar">
-            <div className="question-meta">
-              <span className="pill">{current.category}</span>
-              <span className="pill">难度 {current.difficulty}</span>
-              {current.year && <span className="pill">{current.year}</span>}
-              {current.region && <span className="pill">{current.region}</span>}
+          {/* 手机做题态：进度行与工具条已并入吸顶栏，这里只留一行元数据与「标记不确定」 */}
+          {mobile && (
+            <div className="q-meta">
+              <span className="q-meta-text">
+                {[
+                  current.type === 'essay'
+                    ? '主观题'
+                    : current.type === 'multiple'
+                      ? '多选题'
+                      : current.type === 'judge'
+                        ? '判断题'
+                        : '单选题',
+                  current.category,
+                  [current.year, current.region].filter(Boolean).join(' ')
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+              {currentUncertain && <span className="pill warning">待查</span>}
+              <button
+                type="button"
+                className={`q-meta-flag tz-compact${currentUncertain ? ' is-active' : ''}`}
+                aria-pressed={currentUncertain}
+                aria-label={currentUncertain ? '取消待查' : '标记不确定'}
+                data-testid="exam-flag"
+                onClick={toggleUncertain}
+              >
+                <FlagIcon size={15} weight={currentUncertain ? 'fill' : 'regular'} aria-hidden />
+                <span>{currentUncertain ? '已标记' : '不确定'}</span>
+              </button>
             </div>
-            <div className="question-top-tools">
-              {/* mobile 下「分栏对照」没有分栏可言、「方格纸」挪到吸顶条下方的次要开关行，均不在这里渲染 */}
-              {current.material && !mobile && (
-                <Button
-                  size="small"
-                  appearance={materialSplit ? 'secondary' : 'subtle'}
-                  icon={<ColumnsIcon />}
-                  title="切换材料左右分栏 / 上下排布"
-                  onClick={() => setMaterialSplit((value) => !value)}
-                >
-                  {materialSplit ? '分栏对照' : '上下排布'}
-                </Button>
-              )}
-              {current.type === 'essay' && !mobile && (
-                <Button
-                  size="small"
-                  appearance={shenlunUseSheet ? 'secondary' : 'subtle'}
-                  onClick={() => setShenlunUseSheet((v) => !v)}
-                >
-                  {shenlunUseSheet ? '自由文本框' : '方格纸'}
-                </Button>
-              )}
-              <ReadingTypographyBar
-                typography={reading.typography}
-                onUpdate={reading.update}
-                onStepScale={reading.stepScale}
-                onResetScale={reading.resetScale}
-              />
-              {/* mobile 下没有底部上一题/下一题行，「标记不确定」收进行末的图标按钮 */}
-              {mobile && (
-                <Button
-                  size="small"
-                  appearance={currentUncertain ? 'secondary' : 'subtle'}
-                  icon={<FlagIcon />}
-                  aria-label={currentUncertain ? '取消待查' : '标记不确定'}
-                  aria-pressed={currentUncertain}
-                  title={currentUncertain ? '取消待查' : '标记不确定'}
-                  onClick={toggleUncertain}
-                />
-              )}
-            </div>
-          </div>
+          )}
+          {!mobile && (
+            <>
+              <div className="progress-text">
+                <span>
+                  {showAnswerPosition
+                    ? answerPositionLabel
+                    : `第 ${index + 1} 题 / 共 ${questions.length} 题`}
+                </span>
+                <span>已答 {answered} 题</span>
+              </div>
+              <ProgressBar value={answered / exam.questionIds.length} />
+              <div className="question-top-bar">
+                <div className="question-meta">
+                  <span className="pill">{current.category}</span>
+                  <span className="pill">难度 {current.difficulty}</span>
+                  {current.year && <span className="pill">{current.year}</span>}
+                  {current.region && <span className="pill">{current.region}</span>}
+                </div>
+                <div className="question-top-tools">
+                  {/* mobile 下「分栏对照」没有分栏可言、「方格纸」挪到吸顶条下方的次要开关行，均不在这里渲染 */}
+                  {current.material && !mobile && (
+                    <Button
+                      size="small"
+                      appearance={materialSplit ? 'secondary' : 'subtle'}
+                      icon={<ColumnsIcon />}
+                      title="切换材料左右分栏 / 上下排布"
+                      onClick={() => setMaterialSplit((value) => !value)}
+                    >
+                      {materialSplit ? '分栏对照' : '上下排布'}
+                    </Button>
+                  )}
+                  {current.type === 'essay' && !mobile && (
+                    <Button
+                      size="small"
+                      appearance={shenlunUseSheet ? 'secondary' : 'subtle'}
+                      onClick={() => setShenlunUseSheet((v) => !v)}
+                    >
+                      {shenlunUseSheet ? '自由文本框' : '方格纸'}
+                    </Button>
+                  )}
+                  <ReadingTypographyBar
+                    typography={reading.typography}
+                    onUpdate={reading.update}
+                    onStepScale={reading.stepScale}
+                    onResetScale={reading.resetScale}
+                  />
+                </div>
+              </div>
+            </>
+          )}
           <div
             ref={reading.surfaceRef}
             className={`question-reading-surface${useSplit ? ' material-split-layout' : ''}`}
@@ -1069,6 +1148,9 @@ export function ExamRunPage(): React.JSX.Element {
                       storagePrefix="tizhou:xingce-highlights:"
                       preset="xingce"
                       variant="embedded"
+                      toolbar="external"
+                      brushOn={brushOn}
+                      activeColor={highlightColor}
                     />
                   )}
                 </MobileMaterialSheet>
@@ -1120,6 +1202,9 @@ export function ExamRunPage(): React.JSX.Element {
                   storagePrefix="tizhou:xingce-highlights:"
                   preset="xingce"
                   variant="inline"
+                  toolbar={mobile ? 'external' : 'inline'}
+                  brushOn={mobile ? brushOn : undefined}
+                  activeColor={mobile ? highlightColor : undefined}
                 />
               ) : (
                 <MarkdownContent
@@ -1281,6 +1366,19 @@ export function ExamRunPage(): React.JSX.Element {
           title="答题卡"
           description={`${answered}/${exam.questionIds.length} 已作答${uncertainIds.length ? ` · ${uncertainIds.length} 题待查` : ''}`}
           testId="exam-sheet"
+          footer={
+            <Button
+              appearance="primary"
+              className="actionbar-grow"
+              data-testid="exam-submit"
+              onClick={() => {
+                setSheetOpen(false)
+                setConfirmOpen(true)
+              }}
+            >
+              交卷
+            </Button>
+          }
         >
           <QuestionNavigatorGrid
             questions={questions}

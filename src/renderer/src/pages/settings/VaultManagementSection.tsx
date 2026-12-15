@@ -45,7 +45,7 @@ export function VaultManagementSection({
       description={
         desktopVault
           ? '当前活动知识库会作为训练、阅读和申论题目的唯一内容来源。'
-          : '由题舟服务端提供的只读题库，更新题库请在桌面端操作或重新发布。'
+          : '题库由题舟服务端统一发布，发布后这里自动更新。'
       }
     >
       <ul className="data-list">
