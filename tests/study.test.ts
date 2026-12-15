@@ -21,7 +21,7 @@ import { DatabaseService } from '../src/main/services/database'
 import { VaultService } from '../src/main/services/vault'
 import { buildShenlunSheetGrid } from '../src/shared/shenlun'
 import { isShenlunCategoryName, normalizeXingceModule } from '../src/shared/study-constants'
-import { planItemRoute } from '../src/shared/contracts'
+import { planItemActionLabel, planItemRoute } from '../src/shared/contracts'
 import type { Question } from '../src/shared/contracts'
 
 function question(
@@ -1065,6 +1065,18 @@ describe('StudyService.getDiagnosis（强弱项门槛与严格互斥）', () => 
     expect(planItemRoute({ ...plan.items[0]!, route: undefined })).toBe('/thinking/xingce')
     expect(planItemRoute({ ...plan.items[3]!, route: undefined })).toBe('/thinking/shenlun')
     expect(planItemRoute({ ...plan.items[0]! })).toBe('/thinking/xingce')
+
+    // 线上无行测方法文档时，行测阅读任务回退到专项训练并切为「去训练」；申论文档仍在时保持「去阅读」
+    const shenlunOnlyBuckets = {
+      '/thinking/xingce': 0,
+      '/thinking/shenlun': 18
+    }
+    expect(planItemRoute(plan.items[0]!, shenlunOnlyBuckets)).toBe(
+      `/practice?mode=adaptive&count=10&category=${encodeURIComponent('主旨概括')}`
+    )
+    expect(planItemActionLabel(plan.items[0]!, shenlunOnlyBuckets)).toBe('去训练')
+    expect(planItemRoute(plan.items[3]!, shenlunOnlyBuckets)).toBe('/thinking/shenlun')
+    expect(planItemActionLabel(plan.items[3]!, shenlunOnlyBuckets)).toBe('去阅读')
   })
 })
 

@@ -155,7 +155,10 @@ function AppShell(): React.JSX.Element {
   })
   const isMac = isMacPlatform()
   const capabilities = getCapabilities()
-  const navGroups = filterNavGroups(capabilities)
+  const navGroups = filterNavGroups(
+    capabilities,
+    data?.runtime ? data.vault.documentBuckets : undefined
+  )
   // 底部 Tab 的移动壳只在网页端与 App 端的窄视口出现；桌面端无论多窄都是侧栏形态
   const mobileShell = useShellMode() === 'mobile'
   const activeTab = resolveActiveTab(location.pathname)
@@ -519,30 +522,15 @@ function AppShell(): React.JSX.Element {
               <div className="nav-group-label">{group.label}</div>
               {group.items.map((item) => {
                 const Icon = item.icon
-                const isEmptyBucket = Boolean(
-                  data.runtime &&
-                  data.vault.documentBuckets &&
-                  data.vault.documentBuckets[
-                    item.path as keyof NonNullable<typeof data.vault.documentBuckets>
-                  ] === 0
-                )
                 return (
                   <NavLink
                     key={item.path}
                     to={item.path}
                     end={item.path === '/'}
-                    title={isEmptyBucket ? '当前在线题库暂未收录此类文档' : undefined}
-                    className={({ isActive }) =>
-                      `nav-item ${isActive ? 'active' : ''}${isEmptyBucket ? ' is-empty-bucket' : ''}`
-                    }
+                    className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
                   >
                     <Icon size={18} aria-hidden />
                     <span>{item.label}</span>
-                    {isEmptyBucket && (
-                      <em className="nav-empty-tag" aria-hidden="true">
-                        暂无
-                      </em>
-                    )}
                   </NavLink>
                 )
               })}

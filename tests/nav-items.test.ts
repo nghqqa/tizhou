@@ -56,4 +56,25 @@ describe('filterNavGroups', () => {
     expect(desktopGroups.map((group) => group.label)).toEqual(groups.map((group) => group.label))
     expect(desktopGroups).toHaveLength(groups.length)
   })
+
+  it('网页端在服务端报告 0 文档分桶时仅显示有文档的分类，全空时隐藏整组', () => {
+    const onlyShenlun = filterNavGroups(getDefaultCapabilities('web'), {
+      '/knowledge/xingce': 0,
+      '/thinking/xingce': 0,
+      '/knowledge/shenlun': 172,
+      '/thinking/shenlun': 18,
+      '/patterns': 0
+    })
+    const knowledgeGroup = onlyShenlun.find((group) => group.label === '知识')
+    expect(knowledgeGroup?.items.map((item) => item.label)).toEqual(['申论知识', '申论方法'])
+
+    const allEmpty = filterNavGroups(getDefaultCapabilities('web'), {
+      '/knowledge/xingce': 0,
+      '/thinking/xingce': 0,
+      '/knowledge/shenlun': 0,
+      '/thinking/shenlun': 0,
+      '/patterns': 0
+    })
+    expect(allEmpty.some((group) => group.label === '知识')).toBe(false)
+  })
 })

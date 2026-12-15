@@ -6,6 +6,7 @@ import {
   TargetIcon,
   UserCircleIcon
 } from '@phosphor-icons/react'
+import type { DocumentBuckets } from '@shared/contracts'
 import type { PlatformCapabilities, PlatformTarget } from '@shared/platform'
 import { filterNavGroups, type IconComponent, type NavItem } from '../nav-items'
 
@@ -57,9 +58,12 @@ export interface MeGroup {
 /** 「我的」页收纳的内容：底部 Tab 之外的导航项按原分组排列。
  *  按当前端的能力位过滤，移动端不会丢掉任何桌面侧栏里有的入口。
  *  「今日工作台」是 Tab，「账号与云同步」在页顶单独做成身份卡，两者都不进分组列表 */
-export function buildMeGroups(capabilities: PlatformCapabilities): MeGroup[] {
+export function buildMeGroups(
+  capabilities: PlatformCapabilities,
+  documentBuckets?: DocumentBuckets
+): MeGroup[] {
   const listedElsewhere = new Set(['/practice', '/review', '/exam', '/account'])
-  return filterNavGroups(capabilities)
+  return filterNavGroups(capabilities, documentBuckets)
     .filter((group) => group.label !== '总览')
     .map((group) => ({
       id: group.label,

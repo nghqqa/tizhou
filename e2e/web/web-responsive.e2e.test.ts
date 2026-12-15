@@ -260,16 +260,12 @@ describe('手机全流程（390×844，触屏）', () => {
     await preview.getByRole('button', { name: '关闭' }).click()
     await preview.waitFor({ state: 'hidden' })
 
-    // 7. 我的：身份卡、离线题包与各分组入口都在
+    // 7. 我的：身份卡、离线题包与有内容的分组入口都在，0 文档分类自动隐藏
     await page.getByTestId('tab-me').click()
     await page.getByTestId('me-page').waitFor()
     for (const name of [
       '申论作答',
-      '行测知识',
-      '行测方法',
       '申论知识',
-      '申论方法',
-      '规律中心',
       'AI 助教',
       'AI 变式训练',
       '学习报告',
@@ -278,6 +274,9 @@ describe('手机全流程（390×844，触屏）', () => {
       '应用设置'
     ]) {
       await page.getByRole('link', { name, exact: true }).waitFor()
+    }
+    for (const hiddenName of ['行测知识', '行测方法', '申论方法', '规律中心']) {
+      expect(await page.getByRole('link', { name: hiddenName, exact: true }).count()).toBe(0)
     }
     await page.getByTestId('me-account').waitFor()
     await page.getByTestId('me-offline-packs').waitFor()
@@ -343,6 +342,9 @@ describe('手机全流程（390×844，触屏）', () => {
     await gotoRoute(page, app.origin, '/shenlun-solution')
     await page.locator('.page-solution').waitFor()
     await page.locator('.essay-editor, .shenlun-sheet').first().waitFor({ timeout: 30_000 })
+    expect(await page.getByRole('button', { name: /隐藏残缺/ }).getAttribute('aria-pressed')).toBe(
+      'true'
+    )
     // 申论页的勾画颜色点也保持正圆，不被 44px 规则拉成竖胶囊
     const dot = page.locator('.essay-hl-dot').first()
     if (await dot.isVisible()) {

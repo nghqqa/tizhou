@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { MagnifyingGlassIcon } from '@phosphor-icons/react'
 import { useNavigate } from 'react-router-dom'
-import type { KnowledgeDocument, Question } from '@shared/contracts'
+import { isEmptyDocumentBucket, type KnowledgeDocument, type Question } from '@shared/contracts'
 import { matchesSearchTerms } from '@shared/search'
 import { invoke } from '../api'
 import { useImeSearchInput } from '../services/search-input'
+import { useAppStore } from '../store'
 import { getCapabilities } from '../transport'
 import { extractSearchSnippet } from '../services/study-helpers'
 
@@ -193,6 +194,8 @@ export function CommandPalette({
   onOpenWarmup
 }: CommandPaletteProps): React.JSX.Element | null {
   const navigate = useNavigate()
+  const appData = useAppStore((state) => state.data)
+  const docBuckets = appData?.runtime ? appData.vault.documentBuckets : undefined
   const search = useImeSearchInput({ delayMs: 180 })
   const [docs, setDocs] = useState<KnowledgeDocument[]>([])
   const [questions, setQuestions] = useState<Question[]>([])
@@ -248,6 +251,7 @@ export function CommandPalette({
 
     const pageMatches = STATIC_PAGES.filter((item) => {
       if (item.capability && !capabilities[item.capability]) return false
+      if (isEmptyDocumentBucket(item.path, docBuckets)) return false
       if (!trimmed) return true
       return matchesSearchTerms(`${item.title} ${item.subtitle} ${item.keywords}`, trimmed)
     }).slice(0, trimmed ? 8 : 6)
@@ -383,6 +387,7 @@ export function CommandPalette({
     return list
   }, [
     search.committedValue,
+    docBuckets,
     docs,
     questions,
     navigate,

@@ -100,6 +100,21 @@ describe('buildMeGroups', () => {
       '系统'
     ])
   })
+
+  it('网页端传入 documentBuckets 时仅保留有文档的知识分类', () => {
+    const groupsWithShenlunOnly = buildMeGroups(getDefaultCapabilities('web'), {
+      '/knowledge/xingce': 0,
+      '/thinking/xingce': 0,
+      '/knowledge/shenlun': 12,
+      '/thinking/shenlun': 3,
+      '/patterns': 0
+    })
+    const knowledge = groupsWithShenlunOnly.find((group) => group.id === '知识')
+    expect(knowledge?.items.map((item) => item.path)).toEqual([
+      '/knowledge/shenlun',
+      '/thinking/shenlun'
+    ])
+  })
 })
 
 describe('computeKeyboardInset', () => {

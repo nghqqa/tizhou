@@ -94,30 +94,17 @@ export function MePage(): React.JSX.Element {
         </Section>
       )}
 
-      {buildMeGroups(capabilities).map((group) => (
+      {buildMeGroups(capabilities, docBuckets).map((group) => (
         <Section key={group.id} title={group.label} className="me-group">
           <nav className="me-list" aria-label={group.label}>
             {group.items.map((item) => {
               const Icon = item.icon
-              const isEmptyBucket = Boolean(
-                docBuckets && docBuckets[item.path as keyof typeof docBuckets] === 0
-              )
               return (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  className={`me-item${isEmptyBucket ? ' is-empty-bucket' : ''}`}
-                  title={isEmptyBucket ? '当前在线题库暂未收录此类文档' : undefined}
-                >
+                <Link key={item.path} to={item.path} className="me-item">
                   <Icon size={20} aria-hidden />
                   <span className="me-item-text">
                     <strong>{item.label}</strong>
                   </span>
-                  {isEmptyBucket && (
-                    <em className="nav-empty-tag" aria-hidden="true">
-                      暂无
-                    </em>
-                  )}
                   <CaretRightIcon size={16} className="me-chevron" aria-hidden />
                 </Link>
               )

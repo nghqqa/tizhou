@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  LEGACY_SHENLUN_QUALITY_FILTER_KEY,
+  SHENLUN_QUALITY_FILTER_KEY,
+  createQualityFilterCodec,
+  defaultShenlunQualityFilter,
+  resolveInitialShenlunQualityFilter
+} from '../src/renderer/src/pages/shenlun/constants'
+import {
   CJK_RADICAL_SUPPLEMENT_MAP,
   buildShenlunSheetGrid,
   clampShenlunSheetCaretState,
@@ -589,5 +596,32 @@ describe('shenlun normalization, quality inspection & cross-paper stitching', ()
       )
       .map((cell) => cell.col)
     expect(selected).toEqual([8, 9, 10, 11])
+  })
+
+  it('resolveInitialShenlunQualityFilter defaults real banks to hide-incomplete and keeps builtin on all', () => {
+    const makeStore = (entries: Record<string, string>) => ({
+      getItem: (key: string) => entries[key] ?? null
+    })
+    expect(defaultShenlunQualityFilter(false)).toBe('hide-incomplete')
+    expect(defaultShenlunQualityFilter(true)).toBe('all')
+
+    expect(resolveInitialShenlunQualityFilter(makeStore({}), false)).toBe('hide-incomplete')
+    expect(resolveInitialShenlunQualityFilter(makeStore({}), true)).toBe('all')
+    expect(
+      resolveInitialShenlunQualityFilter(
+        makeStore({ [LEGACY_SHENLUN_QUALITY_FILTER_KEY]: 'all' }),
+        false
+      )
+    ).toBe('hide-incomplete')
+    expect(
+      resolveInitialShenlunQualityFilter(
+        makeStore({ [LEGACY_SHENLUN_QUALITY_FILTER_KEY]: 'verified' }),
+        false
+      )
+    ).toBe('verified')
+    expect(
+      resolveInitialShenlunQualityFilter(makeStore({ [SHENLUN_QUALITY_FILTER_KEY]: 'all' }), false)
+    ).toBe('all')
+    expect(createQualityFilterCodec('hide-incomplete').parse('invalid')).toBe('hide-incomplete')
   })
 })

@@ -129,7 +129,7 @@ export function AccountPage(): React.JSX.Element {
       <PageHeader
         eyebrow="系统 · 账号与云同步"
         title="账号与云同步"
-        description="学习记录保存在你自己的账号里，换一台设备登录即可继续。"
+        description="学习记录保存在你自己的账号里，可在网页端（电脑/手机/平板浏览器）与移动端 App 之间自动同步；Windows 桌面端为纯本机离线版，不参与云端同步。"
       />
       {notice && (
         <div className="answer-panel" role="status">
@@ -187,7 +187,10 @@ export function AccountPage(): React.JSX.Element {
                   长期不使用的匿名身份会被清理。
                 </p>
               ) : (
-                <p>换设备时登录同一个账号，或用下方生成的恢复码，都能取回这里的学习记录。</p>
+                <p>
+                  可在其他浏览器或手机 App
+                  登录同一账号，或用下方恢复码取回学习记录（不含纯本机存储的 Windows 桌面端）。
+                </p>
               )}
             </div>
           </div>

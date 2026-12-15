@@ -20,6 +20,7 @@ import {
   TargetIcon,
   UserCircleIcon
 } from '@phosphor-icons/react'
+import { isEmptyDocumentBucket, type DocumentBuckets } from '@shared/contracts'
 import type { PlatformCapabilities } from '@shared/platform'
 
 export type IconComponent = ComponentType<{
@@ -83,14 +84,19 @@ export const groups: Array<{ label: string; items: NavItem[] }> = [
   }
 ]
 
-/** 按当前端能力过滤导航：移除缺能力的项，清空的组整组丢弃，保持原有顺序 */
+/** 按当前端能力与线上文档分桶状态过滤导航：移除缺能力项与 0 文档入口，清空的组整组丢弃 */
 export function filterNavGroups(
-  capabilities: PlatformCapabilities
+  capabilities: PlatformCapabilities,
+  documentBuckets?: DocumentBuckets
 ): Array<{ label: string; items: NavItem[] }> {
   return groups
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => !item.capability || capabilities[item.capability])
+      items: group.items.filter(
+        (item) =>
+          (!item.capability || capabilities[item.capability]) &&
+          !isEmptyDocumentBucket(item.path, documentBuckets)
+      )
     }))
     .filter((group) => group.items.length > 0)
 }

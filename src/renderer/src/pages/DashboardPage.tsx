@@ -321,6 +321,7 @@ function SubjectMastery({
 export function DashboardPage(): React.JSX.Element {
   const navigate = useNavigate()
   const data = useAppStore((state) => state.data)!
+  const docBuckets = data.runtime ? data.vault.documentBuckets : undefined
   const refresh = useAppStore((state) => state.refreshDashboard)
   const updateSettings = useAppStore((state) => state.updateSettings)
   const dashboard = data.dashboard
@@ -623,9 +624,9 @@ export function DashboardPage(): React.JSX.Element {
                       <Button
                         size="small"
                         appearance="primary"
-                        onClick={() => navigate(planItemRoute(nextItem))}
+                        onClick={() => navigate(planItemRoute(nextItem, docBuckets))}
                       >
-                        {planItemActionLabel(nextItem)}
+                        {planItemActionLabel(nextItem, docBuckets)}
                       </Button>
                     )}
                     <button

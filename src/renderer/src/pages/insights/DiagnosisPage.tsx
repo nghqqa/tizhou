@@ -34,7 +34,9 @@ export function DiagnosisPage(): React.JSX.Element {
   const navigate = useNavigate()
   const refreshDashboard = useAppStore((state) => state.refreshDashboard)
   const showToast = useAppStore((state) => state.showToast)
-  const ai = useAppStore((state) => state.data!.ai)
+  const appData = useAppStore((state) => state.data)!
+  const ai = appData.ai
+  const docBuckets = appData.runtime ? appData.vault.documentBuckets : undefined
   const [diagnosis, setDiagnosis] = useState<DiagnosisResult>()
   const [activePlan, setActivePlan] = useState<LearningPlan>()
   const [preview, setPreview] = useState<LearningPlan>()
@@ -459,9 +461,9 @@ export function DiagnosisPage(): React.JSX.Element {
                           <button
                             type="button"
                             className="mastery-action"
-                            onClick={() => navigate(planItemRoute(item))}
+                            onClick={() => navigate(planItemRoute(item, docBuckets))}
                           >
-                            {planItemActionLabel(item)} <ArrowRightIcon size={12} />
+                            {planItemActionLabel(item, docBuckets)} <ArrowRightIcon size={12} />
                           </button>
                         )}
                         {activePlan && (

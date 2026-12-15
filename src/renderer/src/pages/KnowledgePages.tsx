@@ -249,7 +249,7 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
           description={
             canBuildKnowledge
               ? '在知识库 Markdown frontmatter 中设置 subject 与 kind 后重新索引，或到知识构建导入本地资料。'
-              : '这个分类还没有文档。题舟桌面端导入知识库并发布后，文档会同步出现在这里。'
+              : '当前在线题库暂未收录此类文档，后续题库更新后会自动展示。如需导入个人 PDF 或 Markdown 资料，可在 Windows 桌面端的「知识库工坊」中本地使用。'
           }
           actionLabel={canBuildKnowledge ? '去知识构建导入' : undefined}
           onAction={canBuildKnowledge ? () => navigate('/knowledge-builder') : undefined}
@@ -507,7 +507,7 @@ export function PatternsPage(): React.JSX.Element {
           description={
             canBuildKnowledge
               ? '在 Markdown frontmatter 中设置 kind: pattern 后重新索引。'
-              : '题库里还没有规律文档。题舟桌面端导入知识库并发布后，会同步出现在这里。'
+              : '当前在线题库暂未收录规律文档，后续题库更新后会自动展示。如需沉淀个人错因与规律笔记，可在 Windows 桌面端本地管理。'
           }
         />
       ) : (

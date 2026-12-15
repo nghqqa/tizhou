@@ -45,7 +45,14 @@ import {
   writeStoredRegion
 } from '../../services/study-helpers'
 import { useAppStore } from '../../store'
-import { QUALITY_FILTER_CODEC, SHEET_MODE_CODEC, type ShenlunQualityFilter } from './constants'
+import {
+  SHENLUN_QUALITY_FILTER_KEY,
+  SHEET_MODE_CODEC,
+  createQualityFilterCodec,
+  defaultShenlunQualityFilter,
+  resolveInitialShenlunQualityFilter,
+  type ShenlunQualityFilter
+} from './constants'
 import { ShenlunEvaluationPanel } from './ShenlunEvaluationPanel'
 import { ShenlunFilterBar } from './ShenlunFilterBar'
 import { ShenlunHistoryPanel } from './ShenlunHistoryPanel'
@@ -81,10 +88,23 @@ export function ShenlunSolutionPage(): React.JSX.Element {
   })
   const [hasAnyPrompts, setHasAnyPrompts] = useState<boolean | null>(null)
   const [onlyUnattempted, setOnlyUnattempted] = useState(false)
+  const defaultQualityFilter = defaultShenlunQualityFilter(vault?.isBuiltin)
+  const qualityFilterCodec = useMemo(
+    () => createQualityFilterCodec(defaultQualityFilter),
+    [defaultQualityFilter]
+  )
+  const initialQualityFilter = useMemo(
+    () =>
+      resolveInitialShenlunQualityFilter(
+        typeof window !== 'undefined' ? window.localStorage : undefined,
+        vault?.isBuiltin
+      ),
+    [vault?.isBuiltin]
+  )
   const [qualityFilter, setQualityFilter] = useLocalStorageState<ShenlunQualityFilter>(
-    'tizhou:shenlun-quality-filter',
-    'all',
-    QUALITY_FILTER_CODEC
+    SHENLUN_QUALITY_FILTER_KEY,
+    initialQualityFilter,
+    qualityFilterCodec
   )
   const [officialTypography, setOfficialTypography] = useLocalStorageState<boolean>(
     'tizhou:shenlun-official-typography',

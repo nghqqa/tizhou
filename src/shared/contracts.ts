@@ -104,7 +104,7 @@ export interface VaultInfo {
   lastIndexedAt: string
   questionCount: number
   documentCount: number
-  /** 各知识路由分类的文档计数（由服务端只读题库按需填充，用于 0 文档入口标示「暂无」） */
+  /** 各知识路由分类的文档计数（由服务端只读题库按需填充，用于动态隐藏 0 文档入口及回退跳转） */
   documentBuckets?: Partial<
     Record<
       | '/knowledge/xingce'
@@ -526,8 +526,15 @@ export interface ConstructedAttemptRecord {
 
 export type PlanItemType = 'read_knowledge' | 'official_practice' | 'official_review' | 'ai_variant'
 
-/** 根据计划项类型推导默认跳转路由（route 字段优先） */
-export function planItemRoute(item: LearningPlanItem): string {
+export type DocumentBuckets = VaultInfo['documentBuckets']
+
+/** 判断指定路由对应的文档分类是否已由服务端明确报告为 0 篇 */
+export function isEmptyDocumentBucket(path: string, documentBuckets?: DocumentBuckets): boolean {
+  if (!documentBuckets) return false
+  return documentBuckets[path as keyof NonNullable<DocumentBuckets>] === 0
+}
+
+function resolvePlanItemRouteBase(item: LearningPlanItem): string {
   if (item.route) return item.route
   const catQuery =
     item.category && item.category !== '综合能力'
@@ -547,8 +554,31 @@ export function planItemRoute(item: LearningPlanItem): string {
   }
 }
 
+/** 根据计划项类型推导默认跳转路由（route 字段优先）；目标知识分类在线为空时回退到专项训练 */
+export function planItemRoute(item: LearningPlanItem, documentBuckets?: DocumentBuckets): string {
+  const baseRoute = resolvePlanItemRouteBase(item)
+  if (item.type === 'read_knowledge' && isEmptyDocumentBucket(baseRoute, documentBuckets)) {
+    const subjectParam = isShenlunCategoryName(item.category ?? '') ? '&subject=shenlun' : ''
+    const catQuery =
+      item.category && item.category !== '综合能力'
+        ? `&category=${encodeURIComponent(item.category)}`
+        : ''
+    return `/practice?mode=adaptive&count=10${subjectParam}${catQuery}`
+  }
+  return baseRoute
+}
+
 /** 计划项执行按钮文案 */
-export function planItemActionLabel(item: LearningPlanItem): string {
+export function planItemActionLabel(
+  item: LearningPlanItem,
+  documentBuckets?: DocumentBuckets
+): string {
+  if (
+    item.type === 'read_knowledge' &&
+    isEmptyDocumentBucket(resolvePlanItemRouteBase(item), documentBuckets)
+  ) {
+    return '去训练'
+  }
   switch (item.type) {
     case 'read_knowledge':
       return '去阅读'
