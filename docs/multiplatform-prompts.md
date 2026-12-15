@@ -257,6 +257,9 @@
 - Phase 4 衔接基线（壳形态）：移动端布局由 `<html data-shell="mobile|desktop">` 驱动，判定在 `services/shell-mode.ts` 的 `resolveShellMode`（非桌面端且视口 <900px）。Capacitor 端 `target === 'capacitor'`，会自动走移动壳与底部 5 Tab，不需要另写一套布局；样式只在 `styles/mobile*.css` 里，以 `:root[data-shell='mobile']` 开头。手机上 AI 助教的回车保持换行、发送只靠显式按钮，这是明确的产品决定，不要改成回车发送。
 - Phase 4 衔接基线（软键盘与安全区）：键盘占用的高度经 `services/viewport.ts` 由 visualViewport 写进 `--tz-keyboard-inset`，应用壳高度随之收缩；如果改用 `@capacitor/keyboard` 调整 WebView 高度，这个值会自然变成 0，两套机制不冲突。安全区靠 `env(safe-area-inset-*)`，状态栏样式是 `black-translucent`，WebView 必须铺到状态栏下方。
 - Phase 4 衔接基线（Service Worker）：`services/pwa.ts` 只在 `target === 'web'` 时注册 SW，Capacitor 壳里没有 SW，离线能力完全由 IndexedDB 的离线题包承担。断网冷启动的兜底屏在 `pages/me/OfflineBootScreen.tsx`，Capacitor 下断网同样会走到它。
+- Phase 4 衔接基线（跨源 CSP 与服务端 Host 白名单，**务必处理**）：
+  1. `vite.pwa.ts` 当前的 `CSP_FOR_WEB` 中 `connect-src` 只含 `'self' http://localhost:* http://127.0.0.1:*`、`img-src` 只含 `'self' data: blob:`。在 Capacitor App 指向外部后端（`VITE_API_BASE_URL` 为生产域名或局域网 IP）或分域名部署时，必须把 `VITE_API_BASE_URL` 的 origin 自动加入 `connect-src` 与 `img-src`（否则 App 内所有 API 请求、SSE 和题图都会被 CSP 拦掉）。
+  2. `src/server/http-server.ts` 的 `isRequestAllowed` 要求请求头 `Host` 必须在回环地址或 `TIZHOU_WEB_ORIGIN` 列表中。当 Capacitor WebView（Origin 为 `capacitor://localhost` / `https://localhost`）访问独立域名后端（如 `Host: api.tizhou.com`）或局域网 IP（如 `192.168.x.x:8787`）时，仅把 WebView Origin 配进 `TIZHOU_WEB_ORIGIN` 仍会被 `Host` 校验挡成 403——请补充显式配置（如 `TIZHOU_PUBLIC_HOSTS` 或服务端自身公开主机白名单）并与 CORS 规则联动测试。
 - Phase 4 衔接基线（导出）：网页端打印走 `services/web-export.ts` 的 `openPrintView`（新窗口），弹窗被拦截时回退为页内 `components/PrintPreviewOverlay.tsx`；Capacitor 下应改为 `Filesystem.writeFile` 加 `Share.share`，入口是 `pages/practice/QuestionLibraryView.tsx` 的 `exportLibrary` 与 `libraryExportChannel` 的能力位判断。
 - Phase 4 衔接基线（测试）：`npm run test:e2e:web` 用无头 Chromium 跑多视口冒烟（`e2e/web/`），依赖 `dist-web` 并校验产物新鲜度；桌面 E2E（`npm run test:e2e`）与它互相隔离。新增 Capacitor 桥接后要保证这两套仍然通过。
 
