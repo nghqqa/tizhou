@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import { DEFAULT_SERVER_PORT } from './src/server/config'
-import { rendererAliases, stripRedundantKatexFonts } from './vite.shared'
+import { rendererAliases, rendererDefine, stripRedundantKatexFonts } from './vite.shared'
 import webPwa from './vite.pwa'
 
 /**
@@ -17,6 +17,7 @@ export default defineConfig({
   base: './',
   // publicDir 指向 pwa/（manifest 与图标）：只在网页端构建拷进产物，不进 Electron 包
   publicDir: resolve('src/renderer/pwa'),
+  define: rendererDefine,
   plugins: [react(), stripRedundantKatexFonts(), webPwa()],
   resolve: {
     alias: rendererAliases

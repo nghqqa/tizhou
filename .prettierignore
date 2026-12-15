@@ -15,3 +15,5 @@ website/dist/
 dist-web/
 dist-server/
 server-data/
+android/
+ios/

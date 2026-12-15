@@ -1,4 +1,9 @@
 import type { PlatformCapabilities } from '@shared/platform'
+import {
+  createCapacitorAuthStorage,
+  getCapacitorPlatform,
+  isCapacitorNative
+} from '../platform/capacitor-bridge'
 import { ElectronTransport } from './electron-transport'
 import { createHttpTransport } from './http-transport'
 import type { WorkbenchTransport } from './types'
@@ -9,10 +14,20 @@ export function hasElectronBridge(): boolean {
   return typeof window !== 'undefined' && Boolean(window.workbench)
 }
 
-/** 渲染层唯一决定传输通道的入口：有桌面桥接走 IPC，否则走 HTTP 服务端，会话内仅创建一次 */
+/** 渲染层唯一决定传输通道的入口：有桌面桥接走 IPC，Capacitor 原生壳走持久化凭据 HTTP，其余走网页 HTTP，会话内仅创建一次 */
 export function getTransport(): WorkbenchTransport {
   if (transportSingleton === undefined) {
-    transportSingleton = hasElectronBridge() ? new ElectronTransport() : createHttpTransport()
+    if (hasElectronBridge()) {
+      transportSingleton = new ElectronTransport()
+    } else if (isCapacitorNative()) {
+      transportSingleton = createHttpTransport({
+        target: 'capacitor',
+        platform: getCapacitorPlatform(),
+        ...createCapacitorAuthStorage()
+      })
+    } else {
+      transportSingleton = createHttpTransport()
+    }
   }
   return transportSingleton
 }

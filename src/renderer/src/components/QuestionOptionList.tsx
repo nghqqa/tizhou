@@ -1,6 +1,8 @@
 import { useEffect, useRef, type MouseEvent, type PointerEvent } from 'react'
 import type { QuestionOption } from '@shared/contracts'
 import { useMobileShell } from '../hooks/useShellMode'
+import { triggerHaptic } from '../platform/capacitor-bridge'
+import { useAppStore } from '../store'
 import { OptionContent } from './OptionContent'
 
 export interface QuestionOptionListProps {
@@ -71,7 +73,9 @@ export function QuestionOptionList({
     // 长按已划除：拦掉紧随的 click，并在短窗口里拦截 contextmenu 的重复切换
     suppressClickKeysRef.current.add(key)
     longPressedAtRef.current.set(key, Date.now())
-    if (typeof navigator.vibrate === 'function') navigator.vibrate(10)
+    const hapticsEnabled = useAppStore.getState().data?.settings.hapticsEnabled ?? true
+    void triggerHaptic('selection', hapticsEnabled)
+    if (hapticsEnabled && typeof navigator.vibrate === 'function') navigator.vibrate(10)
     onToggleEliminate?.(key, { preventDefault() {} })
   }
 
@@ -101,6 +105,10 @@ export function QuestionOptionList({
     if (suppressClickKeysRef.current.has(key)) {
       suppressClickKeysRef.current.delete(key)
       return
+    }
+    if (!disabled && !graded) {
+      const hapticsEnabled = useAppStore.getState().data?.settings.hapticsEnabled ?? true
+      void triggerHaptic('selection', hapticsEnabled)
     }
     onSelect(key)
   }

@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
-import { rendererAliases, stripRedundantKatexFonts } from './vite.shared'
+import { rendererAliases, rendererDefine, stripRedundantKatexFonts } from './vite.shared'
 
 export default defineConfig({
   main: {
@@ -26,6 +26,7 @@ export default defineConfig({
   },
   renderer: {
     root: resolve('src/renderer'),
+    define: rendererDefine,
     plugins: [react(), stripRedundantKatexFonts()],
     resolve: {
       alias: rendererAliases

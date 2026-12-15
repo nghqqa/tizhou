@@ -63,6 +63,7 @@ import {
   writeLocalStorageJson
 } from '../../hooks/useLocalStorageState'
 import { useMobileShell } from '../../hooks/useShellMode'
+import { triggerHaptic } from '../../platform/capacitor-bridge'
 import { EssaySaveController, ExamAnswerSaveController } from '../../services/exam-essay-save'
 import { hasOpenModal } from '../../services/shortcuts'
 import { extractWordLimit } from '../../services/study-helpers'
@@ -513,6 +514,7 @@ export function ExamRunPage(): React.JSX.Element {
       setSaveBlocked(false)
       setConfirmOpen(false)
       setError('')
+      void triggerHaptic('submit', useAppStore.getState().data?.settings.hapticsEnabled ?? true)
       await invoke({ method: 'exam.finish', params: { examId: exam.id, uncertainIds } })
       removeLocalStorage(`${EXAM_UNCERTAIN_PREFIX}${exam.id}`)
       await refresh()

@@ -23,6 +23,7 @@ describe('resolveServerConfig', () => {
       host: '127.0.0.1',
       port: 8787,
       allowedOrigins: [],
+      publicHosts: [],
       aiPolicy: { mode: 'byok', guestDailyLimit: 5, userDailyLimit: 30 },
       auth: {
         sessionTtlDays: undefined,
@@ -53,7 +54,9 @@ describe('resolveServerConfig', () => {
       [SERVER_ENV.attemptRateLimit]: '5',
       [SERVER_ENV.maxOpenUsers]: '16',
       [SERVER_ENV.trustProxy]: '1',
-      [SERVER_ENV.webOrigins]: 'https://app.example.com, https://www.example.com',
+      [SERVER_ENV.webOrigins]:
+        'https://app.example.com, https://www.example.com, capacitor://localhost',
+      [SERVER_ENV.publicHosts]: 'api.tizhou.example.com, 192.168.1.10:8787',
       TIZHOU_AI_MODE: 'managed',
       TIZHOU_AI_GUEST_DAILY_LIMIT: '1',
       TIZHOU_AI_PLATFORM_BASE_URL: 'https://platform.example.com/v1',
@@ -65,7 +68,12 @@ describe('resolveServerConfig', () => {
       host: '0.0.0.0',
       // 命令行 --port 优先于 TIZHOU_PORT
       port: 9100,
-      allowedOrigins: ['https://app.example.com', 'https://www.example.com'],
+      allowedOrigins: [
+        'https://app.example.com',
+        'https://www.example.com',
+        'capacitor://localhost'
+      ],
+      publicHosts: ['api.tizhou.example.com', '192.168.1.10:8787'],
       aiPolicy: { mode: 'managed', guestDailyLimit: 1 },
       auth: {
         sessionTtlDays: 7,
@@ -79,6 +87,15 @@ describe('resolveServerConfig', () => {
       }
     })
     expect(resolveServerConfig({}, { [SERVER_ENV.trustProxy]: '0' }).auth.trustProxy).toBe(false)
+    expect(resolveServerConfig({ 'public-hosts': 'API.Example.com:8787' }, {}).publicHosts).toEqual(
+      ['api.example.com:8787']
+    )
+    expect(() =>
+      resolveServerConfig({}, { [SERVER_ENV.publicHosts]: 'https://api.example.com' })
+    ).toThrow(SERVER_ENV.publicHosts)
+    expect(() => resolveServerConfig({}, { [SERVER_ENV.publicHosts]: '*.example.com' })).toThrow(
+      SERVER_ENV.publicHosts
+    )
   })
 
   it('不合法的数值与开关拒绝启动，并指出是哪个变量', () => {

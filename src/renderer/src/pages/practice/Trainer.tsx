@@ -52,6 +52,7 @@ import {
   useLocalStorageState
 } from '../../hooks/useLocalStorageState'
 import { useMobileShell } from '../../hooks/useShellMode'
+import { triggerHaptic } from '../../platform/capacitor-bridge'
 import { streamAiAsk } from '../../services/ai-stream'
 import { hasPreviousScreen } from '../../services/navigation'
 import { hasOpenModal } from '../../services/shortcuts'
@@ -676,6 +677,7 @@ export function Trainer({
     }
     const submittedQuestionId = current.id
     const submittedSessionId = session?.id ?? ''
+    void triggerHaptic('submit', useAppStore.getState().data?.settings.hapticsEnabled ?? true)
     setLoading(true)
     setError('')
     window.clearTimeout(rapidAdvanceTimerRef.current)

@@ -117,8 +117,10 @@ export interface WorkbenchServerOptions {
   host?: string
   /** 网页端静态产物目录；undefined 表示不托管静态站点 */
   staticDir?: string
-  /** 允许跨域访问的来源；缺省只允许同源 */
+  /** 允许跨域访问的来源；缺省只允许同源与默认 Capacitor WebView 来源 */
   allowedOrigins?: string[]
+  /** 允许作为 Host 头访问服务端的公开主机白名单（如 api.tizhou.com 或 192.168.1.5:8787） */
+  publicHosts?: string[]
   heartbeatMs?: number
   maxBodyBytes?: number
   log?: (line: string) => void
@@ -160,6 +162,13 @@ function readServerVersion(): string {
 /** 本机回环主机名（任意端口）：开发、验证与 Vite 开发代理都以这些主机名访问服务端 */
 const LOOPBACK_HOST_PATTERN = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/
 
+/** Capacitor 原生 App WebView 的默认来源（iOS: capacitor://localhost，Android: https://localhost / http://localhost） */
+export const DEFAULT_CAPACITOR_ORIGINS = [
+  'capacitor://localhost',
+  'https://localhost',
+  'http://localhost'
+] as const
+
 function originHostOf(origin: string): string | undefined {
   try {
     return new URL(origin).host.toLowerCase()
@@ -170,16 +179,21 @@ function originHostOf(origin: string): string | undefined {
 
 /**
  * 请求是否来自允许的站点。这两道检查挡住的是「用户浏览器里别的网页向服务端发请求」：
- * 1. Host 必须是本机回环地址或跨域白名单里的主机。只看 Origin 挡不住 DNS 重绑定：
- *    攻击者的域名解析到本机之后，页面对自己域名下请求既是「同源」又带着合法 Origin；
+ * 1. Host 必须是本机回环地址、显式公开主机白名单（TIZHOU_PUBLIC_HOSTS）或跨域白名单里的主机。
+ *    只看 Origin 挡不住 DNS 重绑定：攻击者的域名解析到本机之后，页面对自己域名下请求既是「同源」又带着合法 Origin；
  * 2. 浏览器带 Origin 的请求，来源必须与 Host 一致（同源）或明确在跨域白名单里（跨站请求伪造）。
  * 不带 Origin 的请求（curl、同源页面的图片加载）只受第 1 条约束。
  */
-function isRequestAllowed(req: IncomingMessage, allowedOrigins: readonly string[]): boolean {
+function isRequestAllowed(
+  req: IncomingMessage,
+  allowedOrigins: readonly string[],
+  publicHosts: readonly string[]
+): boolean {
   const host = String(req.headers.host ?? '').toLowerCase()
   if (!host) return false
   if (
     !LOOPBACK_HOST_PATTERN.test(host) &&
+    !publicHosts.includes(host) &&
     !allowedOrigins.some((origin) => originHostOf(origin) === host)
   )
     return false
@@ -205,8 +219,13 @@ function corsHeaders(
   }
 }
 
-function assertRequestAllowed(req: IncomingMessage, allowedOrigins: readonly string[]): void {
-  if (!isRequestAllowed(req, allowedOrigins)) throw new RpcError(403, '请求来源不被允许')
+function assertRequestAllowed(
+  req: IncomingMessage,
+  allowedOrigins: readonly string[],
+  publicHosts: readonly string[]
+): void {
+  if (!isRequestAllowed(req, allowedOrigins, publicHosts))
+    throw new RpcError(403, '请求来源不被允许')
 }
 
 function readClientId(req: IncomingMessage): string | undefined {
@@ -421,7 +440,14 @@ export async function createWorkbenchServer(
     )
     const assetsRoot = join(bankDir, ASSETS_DIR_NAME)
     const staticSite = options.staticDir ? new StaticSite(options.staticDir) : undefined
-    const allowedOrigins = options.allowedOrigins ?? []
+    const allowedOrigins = [
+      ...new Set([...DEFAULT_CAPACITOR_ORIGINS, ...(options.allowedOrigins ?? [])])
+    ]
+    const publicHosts = [
+      ...new Set(
+        (options.publicHosts ?? []).map((entry) => entry.trim().toLowerCase()).filter(Boolean)
+      )
+    ]
     const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
     const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
     const version = readServerVersion()
@@ -758,7 +784,7 @@ export async function createWorkbenchServer(
         staticSite.serve(req, res, pathname, STATIC_SECURITY_HEADERS)
         return
       }
-      assertRequestAllowed(req, allowedOrigins)
+      assertRequestAllowed(req, allowedOrigins, publicHosts)
       const cors = corsHeaders(req, allowedOrigins)
       if (method === 'OPTIONS') {
         // 预检：只有白名单里的来源能拿到 CORS 头；其余来源在上一行已经被 403 拒绝

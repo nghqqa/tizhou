@@ -22,7 +22,11 @@ import { QuestionEditDialog } from '../../components/QuestionEditDialog'
 import { EmptyState, ErrorState, LoadingState, Section } from '../../components/ui'
 import { useMobileShell } from '../../hooks/useShellMode'
 import { useImeSearchInput } from '../../services/search-input'
-import { exportQuestionLibraryOnWeb, libraryExportChannel } from '../../services/web-export'
+import {
+  exportQuestionLibraryOnCapacitor,
+  exportQuestionLibraryOnWeb,
+  libraryExportChannel
+} from '../../services/web-export'
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
 import type { Category } from './constants'
@@ -179,13 +183,17 @@ export function QuestionLibraryView({
       pdfLayout
     }
     try {
-      // 桌面端有原生存盘对话框，沿用主进程写盘的 RPC；网页端在浏览器侧生成下载或打印视图
-      if (libraryExportChannel(capabilities) === 'desktop-rpc') {
+      // 桌面端走主进程写盘 RPC；Capacitor App 写 Cache 并唤起系统分享；网页端走下载或打印视图
+      const channel = libraryExportChannel(capabilities)
+      if (channel === 'desktop-rpc') {
         const target = await invoke<string | undefined>({
           method: 'questions.library.export',
           params: exportParams
         })
         if (target) showToast(`已导出：${target}`)
+      } else if (channel === 'capacitor-share') {
+        const shared = await exportQuestionLibraryOnCapacitor(exportParams)
+        if (shared.shared) showToast(`已调起分享：${shared.fileName}`)
       } else {
         // 移动端把被拦的 HTML 交给页内打印预览层；桌面端不传回调，维持「提示放行弹窗」
         const result = await exportQuestionLibraryOnWeb(

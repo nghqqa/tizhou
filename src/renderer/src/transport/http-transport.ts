@@ -5,7 +5,7 @@ import type {
   AppUpdateStatus,
   WorkbenchRequest
 } from '@shared/contracts'
-import { getDefaultCapabilities } from '@shared/platform'
+import { getDefaultCapabilities, type PlatformCapabilities } from '@shared/platform'
 import type {
   AccountClient,
   OfflinePackClient,
@@ -77,6 +77,10 @@ export interface EventSourceLike {
 export type EventSourceFactory = (url: string, init?: EventSourceInit) => EventSourceLike
 
 export interface HttpTransportOptions {
+  /** 运行目标：默认 web，Capacitor 原生壳下传入 capacitor */
+  target?: 'web' | 'capacitor'
+  /** 平台名称：默认 web，Capacitor 原生壳下为 android / ios */
+  platform?: string
   /** 服务端地址；缺省读 VITE_API_BASE_URL，空串表示同源 */
   apiBaseUrl?: string
   /** 读取令牌；缺省读 localStorage（部分浏览器隐私模式会抛错，须吞掉） */
@@ -209,8 +213,8 @@ export function setAssetUrlOverride(override: AssetUrlOverride | undefined): voi
 
 /** 网页端传输通道：RPC 走 POST /api/rpc，流式与设置变更事件走共享 SSE 连接，账号与会话走 /api/auth/* */
 export class HttpTransport implements WorkbenchTransport {
-  readonly platform = 'web'
-  readonly capabilities = getDefaultCapabilities('web')
+  readonly platform: string
+  readonly capabilities: PlatformCapabilities
   readonly account: AccountClient
   readonly offlinePacks: OfflinePackClient
 
@@ -248,6 +252,9 @@ export class HttpTransport implements WorkbenchTransport {
   private readonly sessionListeners: Array<Listener<SessionChangeEvent>> = []
 
   constructor(options: HttpTransportOptions = {}) {
+    const target = options.target ?? 'web'
+    this.platform = options.platform ?? (target === 'capacitor' ? 'capacitor' : 'web')
+    this.capabilities = getDefaultCapabilities(target)
     this.baseUrl =
       options.apiBaseUrl !== undefined ? normalizeBaseUrl(options.apiBaseUrl) : defaultBaseUrl()
     this.clientId = options.clientId ?? makeClientId()

@@ -10,6 +10,7 @@
     "types": ["node", "electron-vite/node"]
   },
   "include": [
+    "capacitor.config.ts",
     "electron.vite.config.ts",
     "vite.shared.ts",
     "vite.web.config.ts",

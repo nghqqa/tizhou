@@ -13,8 +13,48 @@ import type { Plugin } from 'vite'
 // 桌面端 CSP 会拦下这两者，web 构建时精确替换为放宽后的版本，替换不到直接抛错让构建失败
 const CSP_ORIGINAL =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
-const CSP_FOR_WEB =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-src 'self' blob:; connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
+
+/** 从 VITE_API_BASE_URL 提取可加入 CSP 的 http(s) origin；相对路径或非法值返回 undefined */
+export function resolveApiOrigin(apiBaseUrl?: string): string | undefined {
+  const trimmed = apiBaseUrl?.trim()
+  if (!trimmed) return undefined
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
+    return parsed.origin
+  } catch {
+    return undefined
+  }
+}
+
+/** 构造网页端 / Capacitor App 的 CSP：
+ *  1. 放宽 img-src（blob: 离线题图）与 frame-src（blob: 打印预览）；
+ *  2. 若配置了外部 VITE_API_BASE_URL，自动把该后端 origin 加入 img-src 与 connect-src，
+ *     避免 App 或分域名部署时 API / SSE / 题图被 CSP 拦截 */
+export function buildWebCsp(apiBaseUrl?: string): string {
+  const apiOrigin = resolveApiOrigin(apiBaseUrl)
+  const imgSources = ["'self'", 'data:', 'blob:']
+  const connectSources = [
+    "'self'",
+    'http://localhost:*',
+    'http://127.0.0.1:*',
+    'ws://localhost:*',
+    'ws://127.0.0.1:*'
+  ]
+  if (apiOrigin) {
+    if (!imgSources.includes(apiOrigin)) imgSources.push(apiOrigin)
+    if (!connectSources.includes(apiOrigin)) connectSources.push(apiOrigin)
+  }
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    `img-src ${imgSources.join(' ')}`,
+    "font-src 'self' data:",
+    "frame-src 'self' blob:",
+    `connect-src ${connectSources.join(' ')}`
+  ].join('; ')
+}
 
 /** 参与网页端源码哈希的目录与根目录文件：内容变化即换 SW 版本，按内容而非 mtime，
  *  git checkout / 重新克隆不会造成误报 */
@@ -53,18 +93,23 @@ export function computeWebSourceHash(): string {
 
 /** 注入 PWA 元数据并放宽 CSP：manifest / apple 触屏图标 / favicon / iOS 站点行为 /
  *  一深一浅两条 theme-color（运行时由 services/theme-color.ts 再按当前主题改写） */
-function transformWebIndexHtml(html: string): string {
+function transformWebIndexHtml(html: string, apiBaseUrl?: string): string {
   if (!html.includes(CSP_ORIGINAL)) {
     throw new Error(
-      'index.html 里的 CSP 与 vite.pwa.ts 期望的原文不一致：请同步更新 CSP_ORIGINAL/CSP_FOR_WEB，避免 CSP 放宽静默失效'
+      'index.html 里的 CSP 与 vite.pwa.ts 期望的原文不一致：请同步更新 CSP_ORIGINAL/buildWebCsp，避免 CSP 放宽静默失效'
     )
   }
-  return html.replace(CSP_ORIGINAL, CSP_FOR_WEB)
+  return html.replace(CSP_ORIGINAL, buildWebCsp(apiBaseUrl))
 }
 
 export default function webPwa(): Plugin {
+  let apiBaseUrl: string | undefined = process.env.VITE_API_BASE_URL
   return {
     name: 'tizhou-web-pwa',
+    configResolved(config) {
+      const fromViteEnv = (config.env as Record<string, string | undefined>).VITE_API_BASE_URL
+      apiBaseUrl = fromViteEnv ?? process.env.VITE_API_BASE_URL
+    },
     transformIndexHtml(html) {
       const tags = [
         {
@@ -117,7 +162,7 @@ export default function webPwa(): Plugin {
           injectTo: 'head' as const
         }
       ]
-      return { html: transformWebIndexHtml(html), tags }
+      return { html: transformWebIndexHtml(html, apiBaseUrl), tags }
     },
     generateBundle(_options, bundle) {
       // 预缓存清单：入口页、manifest、本次产物的全部 js/css 与图标（publicDir 的文件不进 bundle，从磁盘列）

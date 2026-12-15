@@ -6,12 +6,14 @@ import {
   CaretRightIcon,
   CloudCheckIcon,
   CloudSlashIcon,
+  InfoIcon,
   MoonIcon,
   SunIcon,
   UserCircleIcon
 } from '@phosphor-icons/react'
 import { PageHeader, Section } from '../../components/ui'
 import { useResolvedTheme } from '../../hooks/useResolvedTheme'
+import { getAppVersion } from '../../platform/capacitor-bridge'
 import { useAuthStore } from '../../services/auth-store'
 import type { OfflineSnapshot } from '../../services/offline-store'
 import { getOfflineStore, startOfflineStore } from '../../services/offline-store-client'
@@ -115,6 +117,17 @@ export function MePage(): React.JSX.Element {
             <strong>{isDark ? '切换到浅色模式' : '切换到深色模式'}</strong>
           </span>
         </button>
+      </Section>
+
+      <Section title="关于与隐私" className="me-group">
+        <Link to="/about" className="me-item" data-testid="me-about-privacy">
+          <InfoIcon size={20} aria-hidden />
+          <span className="me-item-text">
+            <strong>关于与隐私</strong>
+            <small>版本 v{getAppVersion()} · 隐私政策与账号说明</small>
+          </span>
+          <CaretRightIcon size={16} className="me-chevron" aria-hidden />
+        </Link>
       </Section>
     </div>
   )

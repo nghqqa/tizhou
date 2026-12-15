@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultPracticeCount: 10,
   defaultExamMinutes: 120,
   reduceMotion: false,
+  hapticsEnabled: true,
   autoBackup: true,
   backupRetention: 12,
   autoCheckUpdates: true,

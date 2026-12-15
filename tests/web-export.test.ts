@@ -50,8 +50,8 @@ describe('导出通道随能力位分流', () => {
     expect(libraryExportChannel(getDefaultCapabilities('web'))).toBe('web-browser')
   })
 
-  it('App 端与网页端共用服务端能力，导出通道一致', () => {
-    expect(libraryExportChannel(getDefaultCapabilities('capacitor'))).toBe('web-browser')
+  it('App 端走 Capacitor 原生分享面板', () => {
+    expect(libraryExportChannel(getDefaultCapabilities('capacitor'))).toBe('capacitor-share')
   })
 })
 

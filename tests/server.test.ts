@@ -144,6 +144,7 @@ describe('Node 服务端', () => {
       freshDataDir?: boolean
       staticDir?: string | null
       allowedOrigins?: string[]
+      publicHosts?: string[]
       maxBodyBytes?: number
       bankDir?: string
     } = {}
@@ -162,6 +163,7 @@ describe('Node 服务端', () => {
       maxBodyBytes: options.maxBodyBytes,
       staticDir: options.staticDir === null ? undefined : (options.staticDir ?? staticDir),
       allowedOrigins: options.allowedOrigins ?? [],
+      publicHosts: options.publicHosts ?? [],
       log: () => {},
       // 每个用户首次访问时装配一套替身；测试里同一个访客只对应最近装配的那一套
       createServices: (database) => {
@@ -891,6 +893,61 @@ describe('Node 服务端', () => {
       })
       expect(denied.status).toBe(403)
       expect(denied.headers.get('access-control-allow-origin')).toBeNull()
+    })
+
+    it('Capacitor WebView 默认放行且配合 TIZHOU_PUBLIC_HOSTS 支持独立域名/局域网后端访问与 SSE CORS', async () => {
+      const { handle } = await startServer({
+        freshDataDir: true,
+        publicHosts: ['api.tizhou.example.com', '192.168.1.10:8787']
+      })
+      const guest = await createGuest(handle.origin)
+      const json = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${guest.token}`
+      }
+      const body = JSON.stringify({ method: 'dashboard.get' })
+
+      // iOS Capacitor (capacitor://localhost) 访问独立域名后端
+      const iosRpc = await rawRequest(handle.origin, {
+        method: 'POST',
+        headers: { ...json, Host: 'api.tizhou.example.com', Origin: 'capacitor://localhost' },
+        body
+      })
+      expect(iosRpc.status).toBe(200)
+      expect(iosRpc.headers['access-control-allow-origin']).toBe('capacitor://localhost')
+
+      // Android Capacitor (https://localhost) 访问局域网 IP 后端
+      const androidRpc = await rawRequest(handle.origin, {
+        method: 'POST',
+        headers: { ...json, Host: '192.168.1.10:8787', Origin: 'https://localhost' },
+        body
+      })
+      expect(androidRpc.status).toBe(200)
+      expect(androidRpc.headers['access-control-allow-origin']).toBe('https://localhost')
+
+      // 未列入 publicHosts 的 Host 即使带着合法 Capacitor Origin 仍被 403 拒绝
+      const unknownHost = await rawRequest(handle.origin, {
+        method: 'POST',
+        headers: { ...json, Host: 'evil.example.com', Origin: 'capacitor://localhost' },
+        body
+      })
+      expect(unknownHost.status).toBe(403)
+
+      // SSE 跨源票据换取与建连响应带 CORS 头
+      const ticketResp = await rawRequest(handle.origin, {
+        path: '/api/events/ticket',
+        method: 'POST',
+        headers: {
+          ...json,
+          Host: 'api.tizhou.example.com',
+          Origin: 'capacitor://localhost',
+          'X-Tizhou-Client-Id': 'cap-client-1'
+        }
+      })
+      expect(ticketResp.status).toBe(200)
+      expect(ticketResp.headers['access-control-allow-origin']).toBe('capacitor://localhost')
+      const ticket = (JSON.parse(ticketResp.body) as { ticket: string }).ticket
+      expect(ticket).toBeTruthy()
     })
   })
 

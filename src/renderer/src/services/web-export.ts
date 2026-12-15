@@ -7,18 +7,23 @@ import {
 } from '@shared/library-export'
 import type { PlatformCapabilities } from '@shared/platform'
 import { invoke } from '../api'
+import { shareTextFile, type ShareTextFileResult } from '../platform/capacitor-bridge'
 import { getTransport } from '../transport'
 
 /** 网页端题单导出的三种结果：文件已下载、打印视图已打开、打印窗口被浏览器拦截 */
 export type WebLibraryExportResult =
   { kind: 'downloaded'; fileName: string } | { kind: 'print-view' } | { kind: 'print-blocked' }
 
-/** 导出通道决策：有原生存盘对话框（桌面端）走主进程 RPC 直接写文件；
- *  网页端没有该能力，走浏览器下载或打印视图。抽成纯函数便于单测覆盖两端能力位差异 */
+/** 导出通道决策：
+ *  - 桌面端有原生存盘对话框：走主进程 RPC 直接写文件；
+ *  - Capacitor 原生 App 端：写 Cache 后调起系统分享面板；
+ *  - 网页端：走浏览器下载或打印视图。抽成纯函数便于单测覆盖三端差异 */
 export function libraryExportChannel(
-  capabilities: Pick<PlatformCapabilities, 'localFileDialog'>
-): 'desktop-rpc' | 'web-browser' {
-  return capabilities.localFileDialog ? 'desktop-rpc' : 'web-browser'
+  capabilities: Pick<PlatformCapabilities, 'localFileDialog' | 'target'>
+): 'desktop-rpc' | 'capacitor-share' | 'web-browser' {
+  if (capabilities.localFileDialog) return 'desktop-rpc'
+  if (capabilities.target === 'capacitor') return 'capacitor-share'
+  return 'web-browser'
 }
 
 /** 网页端各格式的导出产物：md / html 是浏览器下载，pdf 是新窗口打印视图，
@@ -165,4 +170,43 @@ export async function exportQuestionLibraryOnWeb(
     downloadTextFile(fileName, renderQuestionLibraryMarkdown(items, params))
   }
   return { kind: 'downloaded', fileName }
+}
+
+/** Capacitor 原生 App 端题单导出：渲染 Markdown / HTML / A4 排版打印页后写入 Cache 并拉起系统分享面板 */
+export async function exportQuestionLibraryOnCapacitor(
+  params: QuestionLibraryExportParams
+): Promise<ShareTextFileResult> {
+  const items = await invoke<QuestionLibraryItem[]>({
+    method: 'questions.library',
+    params: {
+      tab: params.tab,
+      category: params.category,
+      wrongCause: params.wrongCause,
+      query: params.query,
+      minWrongCount: params.minWrongCount,
+      limit: 500
+    }
+  })
+  if (!items.length) {
+    throw new Error('当前筛选下没有可导出的题目')
+  }
+  const rawName = libraryExportFileName(params)
+  let fileName = rawName
+  let content: string
+  if (params.format === 'pdf') {
+    // 移动端 WebView 无 printToPDF 命令：导出为 A4 排版 HTML，可直接发给微信 / GoodNotes / 浏览器打印
+    fileName = rawName.replace(/\.pdf$/i, '-a4.html')
+    content = renderQuestionLibraryPdfHtml(items, params, {
+      resolveAssetUrl: resolveExportAssetUrl
+    })
+  } else if (params.format === 'html') {
+    content = renderQuestionLibraryHtml(items, params, new Date(), resolveExportAssetUrl)
+  } else {
+    content = renderQuestionLibraryMarkdown(items, params)
+  }
+  return shareTextFile({
+    fileName,
+    content,
+    title: '题舟题单导出'
+  })
 }

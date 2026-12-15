@@ -11,6 +11,8 @@ import { MarkdownContent } from '../../components/MarkdownContent'
 import { QuestionOptionList } from '../../components/QuestionOptionList'
 import { QuestionTopBar } from '../../components/QuestionTopBar'
 import { useMobileShell } from '../../hooks/useShellMode'
+import { getSharedNetworkBridge, triggerHaptic } from '../../platform/capacitor-bridge'
+import { useOnlineStatus } from '../../services/online-status'
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
 import { getOfflineStore } from '../../services/offline-store-client'
@@ -46,6 +48,7 @@ export function OfflinePractice(props: {
   // 题包里的图要先从 IndexedDB 读回内存，题目里的图片地址才解析得到本地缓存；读回前不渲染题目
   const [assetsReady, setAssetsReady] = useState(() => getOfflineStore() === undefined)
   const mobile = useMobileShell()
+  const online = useOnlineStatus()
   const shownAt = useRef(Date.now())
 
   useEffect(() => {
@@ -81,6 +84,8 @@ export function OfflinePractice(props: {
 
   async function submit(): Promise<void> {
     if (!question || revealed || recording) return
+    const hapticsEnabled = useAppStore.getState().data?.settings.hapticsEnabled ?? true
+    void triggerHaptic('submit', hapticsEnabled)
     const correct = isAnswerCorrect(question.answer, selected, { requireNonEmpty: true })
     const durationSeconds = Math.max(1, Math.round((Date.now() - shownAt.current) / 1000))
     setRecording(true)
@@ -97,7 +102,8 @@ export function OfflinePractice(props: {
       const store = getOfflineStore()
       // 有离线存储就入队（由它决定立刻回传还是等联网）；没有存储且在线时直接提交
       if (store) await store.enqueueAttempt(attempt)
-      else if (navigator.onLine) await invoke({ method: 'attempt.submit', params: attempt })
+      else if (getSharedNetworkBridge().isOnline())
+        await invoke({ method: 'attempt.submit', params: attempt })
       else throw new Error('当前浏览器不支持离线存储，断网时无法记录作答')
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : '这条作答没能记录')
@@ -257,7 +263,7 @@ export function OfflinePractice(props: {
           )}
         </>
       )}
-      {getCapabilities().offlinePacks && !navigator.onLine && (
+      {getCapabilities().offlinePacks && !online && (
         <p className="account-hint">当前处于离线状态：作答已记在本机，联网后自动同步。</p>
       )}
       {mobile && (

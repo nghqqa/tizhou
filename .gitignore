@@ -61,3 +61,19 @@ website/dist/
 dist-web/
 dist-server/
 server-data/
+
+# Capacitor 原生移动端：签名密钥、证书与本地构建产物绝不入库
+*.keystore
+*.jks
+*.mobileprovision
+*.cer
+*.p8
+key.properties
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/release/
+ios/App/Pods/
+ios/App/build/
+ios/DerivedData/

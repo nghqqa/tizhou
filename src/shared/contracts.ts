@@ -927,6 +927,8 @@ export interface AppSettings {
   defaultPracticeCount: number
   defaultExamMinutes: number
   reduceMotion: boolean
+  /** 答题点击选项与交卷时触发触觉轻震动（App / 移动端生效，默认开启） */
+  hapticsEnabled: boolean
   autoBackup: boolean
   backupRetention: number
   autoCheckUpdates: boolean

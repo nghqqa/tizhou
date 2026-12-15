@@ -80,6 +80,10 @@ export function saveAppSettings(db: DatabaseSync, patch: Partial<AppSettings>): 
     typeof settings.autoCheckUpdates === 'boolean'
       ? settings.autoCheckUpdates
       : DEFAULT_SETTINGS.autoCheckUpdates
+  settings.hapticsEnabled =
+    typeof settings.hapticsEnabled === 'boolean'
+      ? settings.hapticsEnabled
+      : DEFAULT_SETTINGS.hapticsEnabled
   settings.skippedUpdateVersion =
     typeof settings.skippedUpdateVersion === 'string'
       ? settings.skippedUpdateVersion.trim().replace(/^v/i, '').slice(0, 32)

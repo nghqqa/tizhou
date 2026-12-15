@@ -21,6 +21,10 @@
     "preview": "electron-vite preview",
     "package": "npm run build && electron-builder --win nsis",
     "build:web": "vite build --config vite.web.config.ts",
+    "build:app": "npm run build:web && npm run cap:sync",
+    "cap:sync": "cap sync",
+    "cap:android": "cap open android",
+    "cap:ios": "cap open ios",
     "build:server": "vite build --config vite.server.config.ts",
     "dev:web": "vite --config vite.web.config.ts",
     "dev:server": "node scripts/dev-server.mjs",
@@ -42,10 +46,22 @@
     "website:stats:ui": "node scripts/website-stats.mjs --ui"
   },
   "dependencies": {
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/haptics": "^9.0.0",
+    "@capacitor/keyboard": "^9.0.0",
+    "@capacitor/network": "^9.0.2",
+    "@capacitor/preferences": "^9.0.2",
+    "@capacitor/share": "^9.0.2",
+    "@capacitor/status-bar": "^9.0.2",
     "electron-updater": "^6.8.9",
     "gray-matter": "4.0.3"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/ios": "^9.2.0",
     "@fluentui/react-components": "9.74.6",
     "@phosphor-icons/react": "2.1.10",
     "@types/node": "26.2.0",

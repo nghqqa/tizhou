@@ -23,8 +23,11 @@ export const SERVER_ENV = {
   dataDir: 'TIZHOU_DATA_DIR',
   bankDir: 'TIZHOU_BANK_DIR',
   staticDir: 'TIZHOU_STATIC_DIR',
-  /** 允许跨域访问服务端的网页来源，逗号分隔；不设置时只允许同源（开发代理与单端口部署都是同源） */
+  /** 允许跨域访问服务端的网页来源，逗号分隔；不设置时只允许同源与默认 Capacitor WebView 来源 */
   webOrigins: 'TIZHOU_WEB_ORIGIN',
+  /** 允许作为请求 Host 头访问服务端的公开主机名（可选带端口），逗号分隔；
+   *  用于独立域名后端（api.tizhou.com）或局域网 IP（192.168.1.5:8787）接收 Capacitor App / 跨域请求 */
+  publicHosts: 'TIZHOU_PUBLIC_HOSTS',
   sessionTtlDays: 'TIZHOU_SESSION_TTL_DAYS',
   guestTtlDays: 'TIZHOU_GUEST_TTL_DAYS',
   recoveryCodeTtlDays: 'TIZHOU_RECOVERY_CODE_TTL_DAYS',
@@ -44,8 +47,10 @@ export interface ServerConfig {
   bankDir: string
   /** 网页端静态产物目录；undefined 表示不托管静态站点（纯接口模式） */
   staticDir: string | undefined
-  /** 允许跨域访问的来源列表（形如 https://tizhou.example.com），不含通配符 */
+  /** 允许跨域访问的来源列表（形如 https://tizhou.example.com 或 capacitor://localhost），不含通配符 */
   allowedOrigins: string[]
+  /** 允许作为 Host 头访问服务端的公开主机白名单（形如 api.tizhou.com 或 192.168.1.5:8787），不含协议与通配符 */
+  publicHosts: string[]
   /** AI 策略（TIZHOU_AI_MODE 与 TIZHOU_AI_PLATFORM_*） */
   aiPolicy: AiPolicyConfig
   /** 账号、会话与限流参数；未设置的项为 undefined，由服务端取默认值 */
@@ -73,13 +78,66 @@ function parseOrigins(raw: string | undefined): string[] {
       } catch {
         throw new Error(`${SERVER_ENV.webOrigins} 里存在非法来源：${origin}`)
       }
-      // 只接受「协议 + 主机 + 端口」的纯来源：带路径或通配符的写法永远比对不上，等于静默失效，直接拒绝
-      if (!/^https?:$/.test(parsed.protocol) || parsed.origin !== origin)
+      // 放行 http(s) 与 capacitor 自定义 scheme；只接受「协议 + 主机 + 可选端口」的纯来源，拒绝路径与通配符
+      const isHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      const isCapacitor = parsed.protocol === 'capacitor:'
+      const validHttp = isHttp && parsed.origin === origin
+      const validCapacitor =
+        isCapacitor &&
+        parsed.host.length > 0 &&
+        !parsed.username &&
+        !parsed.password &&
+        (parsed.pathname === '' || parsed.pathname === '/') &&
+        !parsed.search &&
+        !parsed.hash &&
+        `${parsed.protocol}//${parsed.host}` === origin
+      if (!validHttp && !validCapacitor)
         throw new Error(
-          `${SERVER_ENV.webOrigins} 里的来源必须形如 https://tizhou.example.com（不含路径、斜杠或通配符）：${origin}`
+          `${SERVER_ENV.webOrigins} 里的来源必须形如 https://tizhou.example.com 或 capacitor://localhost（不含路径、斜杠或通配符）：${origin}`
         )
       return origin
     })
+}
+
+function parsePublicHosts(raw: string | undefined): string[] {
+  if (!raw) return []
+  const hosts = raw
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0)
+    .map((entry) => {
+      if (entry.includes('://') || entry.includes('/') || entry.includes('*') || /\s/.test(entry)) {
+        throw new Error(
+          `${SERVER_ENV.publicHosts} 里的主机必须形如 api.tizhou.com 或 192.168.1.5:8787（不含协议、路径或通配符）：${entry}`
+        )
+      }
+      let parsed: URL
+      try {
+        parsed = new URL(`http://${entry}`)
+      } catch {
+        throw new Error(`${SERVER_ENV.publicHosts} 里存在非法主机：${entry}`)
+      }
+      const normalizedWithDefaultPort = parsed.port
+        ? parsed.host.toLowerCase()
+        : parsed.hostname.toLowerCase()
+      const explicitPort80 =
+        entry.endsWith(':80') && parsed.hostname.toLowerCase() + ':80' === entry
+      if (
+        !parsed.hostname ||
+        parsed.username ||
+        parsed.password ||
+        parsed.pathname !== '/' ||
+        parsed.search ||
+        parsed.hash ||
+        (normalizedWithDefaultPort !== entry && !explicitPort80)
+      ) {
+        throw new Error(
+          `${SERVER_ENV.publicHosts} 里的主机必须形如 api.tizhou.com 或 192.168.1.5:8787（不含协议、路径或通配符）：${entry}`
+        )
+      }
+      return entry
+    })
+  return [...new Set(hosts)]
 }
 
 function positiveNumber(env: NodeJS.ProcessEnv, name: string, integer = false): number | undefined {
@@ -143,6 +201,7 @@ export function resolveServerConfig(
     bankDir: resolve(flagString(flags, 'bank') ?? env[SERVER_ENV.bankDir] ?? DEFAULT_BANK_DIR),
     staticDir: staticDir === undefined ? undefined : resolve(staticDir),
     allowedOrigins: parseOrigins(flagString(flags, 'origins') ?? env[SERVER_ENV.webOrigins]),
+    publicHosts: parsePublicHosts(flagString(flags, 'public-hosts') ?? env[SERVER_ENV.publicHosts]),
     aiPolicy: resolveAiPolicy(env),
     auth: parseAuthOptions(env)
   }

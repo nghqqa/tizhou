@@ -28,11 +28,16 @@ import { useAuthStore } from './services/auth-store'
 import { invoke } from './api'
 import { filterNavGroups } from './nav-items'
 import { hasOpenModal, isEditableTarget, isMacPlatform } from './services/shortcuts'
-import { noteLocationVisited } from './services/navigation'
+import { hasPreviousScreen, noteLocationVisited } from './services/navigation'
 import { resolveActiveTab } from './services/shell-mode'
 import { applyThemeColor } from './services/theme-color'
 import { getUpdateReminderState, normalizeVersionTag } from './services/update-reminder'
 import { installKeyboardInset } from './services/viewport'
+import {
+  installHardwareBackButton,
+  registerBackCloseHandler,
+  syncStatusBarTheme
+} from './platform/capacitor-bridge'
 import { getCapabilities, getTransport } from './transport'
 import { LoadingState } from './components/ui'
 import { CommandPalette } from './components/CommandPalette'
@@ -106,6 +111,9 @@ const AccountPage = lazy(() =>
 )
 const MePage = lazy(() =>
   import('./pages/me/MePage').then((module) => ({ default: module.MePage }))
+)
+const AboutPage = lazy(() =>
+  import('./pages/me/AboutPage').then((module) => ({ default: module.AboutPage }))
 )
 function AppShell(): React.JSX.Element {
   const {
@@ -336,6 +344,56 @@ function AppShell(): React.JSX.Element {
       window.clearInterval(poll)
     }
   }
+
+  const pathnameRef = useRef(location.pathname)
+  pathnameRef.current = location.pathname
+  const shellModalsRef = useRef({
+    paletteOpen: false,
+    shortcutHelpOpen: false,
+    warmupOpen: false,
+    updateDialogOpen: false
+  })
+  shellModalsRef.current = {
+    paletteOpen,
+    shortcutHelpOpen,
+    warmupOpen,
+    updateDialogOpen: updateDialog.open
+  }
+
+  // Capacitor 原生外壳：拦截 Android 硬件返回键（先关弹窗 -> 再路由回退 -> 根 Tab 双击退出）
+  useEffect(() => {
+    const unregisterModalCloser = registerBackCloseHandler(() => {
+      const state = shellModalsRef.current
+      if (state.updateDialogOpen) {
+        setUpdateDialog((prev) => ({ ...prev, open: false }))
+        return true
+      }
+      if (state.warmupOpen) {
+        setWarmupOpen(false)
+        return true
+      }
+      if (state.shortcutHelpOpen) {
+        setShortcutHelpOpen(false)
+        return true
+      }
+      if (state.paletteOpen) {
+        setPaletteOpen(false)
+        return true
+      }
+      return false
+    })
+    const uninstallBack = installHardwareBackButton({
+      getPathname: () => pathnameRef.current,
+      canNavigateBack: hasPreviousScreen,
+      navigateBack: () => navigate(-1),
+      navigateRoot: () => navigate('/', { replace: true }),
+      showToast
+    })
+    return () => {
+      uninstallBack()
+      unregisterModalCloser()
+    }
+  }, [navigate, showToast])
 
   useEffect(() => {
     void initialize()
@@ -664,6 +722,7 @@ function AppShell(): React.JSX.Element {
               />
               {/* 「我的」是底部 Tab 的聚合页：侧栏形态下所有入口都在侧栏里，深链过来就回首页 */}
               <Route path="/me" element={mobileShell ? <MePage /> : <Navigate to="/" replace />} />
+              <Route path="/about" element={<AboutPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </RouteErrorBoundary>
@@ -847,6 +906,7 @@ export function App(): React.JSX.Element {
     document.documentElement.dataset.theme = isDark ? 'dark' : 'light'
     document.documentElement.dataset.reduceMotion = settings?.reduceMotion ? 'true' : 'false'
     applyThemeColor(isDark)
+    void syncStatusBarTheme(isDark)
   }, [isDark, settings?.reduceMotion])
   return (
     <FluentProvider theme={theme} className="app-provider">

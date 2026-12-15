@@ -24,6 +24,7 @@ import {
   Section,
   Stat
 } from '../../components/ui'
+import { shareTextFile } from '../../platform/capacitor-bridge'
 import { downloadTextFile } from '../../services/web-export'
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
@@ -41,14 +42,30 @@ export function ReportsPage(): React.JSX.Element {
   const [error, setError] = useState('')
 
   async function exportMarkdown(): Promise<void> {
-    // 网页端没有写盘 RPC：用页面已加载的报告在浏览器侧生成 Markdown 下载
+    // 网页端与 App 端没有写盘 RPC：App 调起系统分享，网页端浏览器下载
     if (!capabilities.localFileDialog) {
       if (!report) {
         showToast('报告尚未加载完成')
         return
       }
       const fileName = reportFileName(range)
-      downloadTextFile(fileName, renderReportMarkdown(report))
+      const content = renderReportMarkdown(report)
+      if (capabilities.target === 'capacitor') {
+        try {
+          const result = await shareTextFile({
+            fileName,
+            content,
+            title: '题舟学习报告'
+          })
+          if (result.shared) showToast(`已调起分享：${result.fileName}`)
+        } catch (cause) {
+          const msg = `分享失败：${cause instanceof Error ? cause.message : '未知错误'}`
+          setError(msg)
+          showToast(msg)
+        }
+        return
+      }
+      downloadTextFile(fileName, content)
       showToast(`已导出：${fileName}`)
       return
     }

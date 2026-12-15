@@ -15,15 +15,17 @@ const USAGE = [
   '  --data <目录>       服务端数据目录（账号库、用户学习库），默认 server-data',
   '  --web <目录>        网页端静态产物目录（dist-web），存在时单端口托管；传空字符串可关闭',
   '  --origins <来源>    允许跨域访问的网页来源，逗号分隔（形如 https://tizhou.example.com）；',
-  '                      不指定时只接受本机回环主机名上的同源请求。对外部署时必须把网页端',
-  '                      与接口各自的来源都列进来：服务端只响应这些主机名与 127.0.0.1 / localhost',
+  '                      服务端默认放行 Capacitor 移动壳来源（capacitor://localhost、https://localhost、http://localhost）',
+  '  --public-hosts <主机> 允许作为 Host 头访问服务端的公开主机白名单，逗号分隔',
+  '                      （形如 api.tizhou.com 或 192.168.1.5:8787）；App 或分域名访问外部后端时必须设置',
   '  --help              显示本说明',
   '',
   '配置来自环境变量与启动目录下的 .env（已在环境里设置的优先）。完整清单见仓库根目录的 .env.example，常用项：',
   '  TIZHOU_SECRET_KEY           加密用户 API Key 的主密钥，对外部署时必须设置',
   '  TIZHOU_AI_MODE              byok（用户自带 Key）| managed（平台统一提供）| hybrid（优先自带，否则平台）',
   '  TIZHOU_AI_PLATFORM_*        平台模型的服务类型、接口地址、模型名与 Key（managed / hybrid 需要）',
-  '  TIZHOU_WEB_ORIGIN           允许跨域的网页来源，逗号分隔'
+  '  TIZHOU_WEB_ORIGIN           允许跨域的网页来源，逗号分隔',
+  '  TIZHOU_PUBLIC_HOSTS         允许访问的服务端公开 Host 白名单，逗号分隔'
 ].join('\n')
 
 /** 命令行入口：启动服务端并挂起直到进程收到中断信号，返回进程退出码 */
@@ -46,6 +48,7 @@ export async function runServerCli(
         data: 'string',
         web: 'string',
         origins: 'string',
+        'public-hosts': 'string',
         help: 'boolean'
       },
       // --web "" 是「关闭静态托管」的约定写法
@@ -72,6 +75,7 @@ export async function runServerCli(
       dataDir: config.dataDir,
       staticDir,
       allowedOrigins: config.allowedOrigins,
+      publicHosts: config.publicHosts,
       aiPolicy: config.aiPolicy,
       auth: config.auth,
       log

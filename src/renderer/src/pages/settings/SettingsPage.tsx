@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Button, Field, Input, Select, Switch } from '@fluentui/react-components'
 import type {
   AppSettings,
@@ -13,6 +14,7 @@ import { invoke } from '../../api'
 import { RegionCascadePicker } from '../../components/RegionCascadePicker'
 import { ConfirmDialog, ErrorState, PageHeader, Section } from '../../components/ui'
 import { useAppStore } from '../../store'
+import { getAppVersion } from '../../platform/capacitor-bridge'
 import { getCapabilities } from '../../transport'
 import { useMobileShell } from '../../hooks/useShellMode'
 import { BackupMigrationSection } from './BackupMigrationSection'
@@ -598,6 +600,18 @@ export function SettingsPage(): React.JSX.Element {
               onChange={(_, value) => setSettings({ ...settings, reduceMotion: value.checked })}
             />
           </div>
+          {capabilities.target !== 'desktop' && (
+            <div className="data-row">
+              <div>
+                <strong>答题触觉反馈</strong>
+                <span>点选选项与交卷时提供轻微震动反馈（移动 App 生效）</span>
+              </div>
+              <Switch
+                checked={settings.hapticsEnabled ?? true}
+                onChange={(_, value) => setSettings({ ...settings, hapticsEnabled: value.checked })}
+              />
+            </div>
+          )}
           {desktopFileDialog && (
             <div className="data-row">
               <div>
@@ -726,6 +740,13 @@ B. 选项二
           >
             清空学习数据
           </Button>
+        </Section>
+        <Section title="关于与隐私" description={`当前版本 v${getAppVersion()}`}>
+          <div className="button-row">
+            <Link to="/about">
+              <Button appearance="secondary">查看隐私政策与应用信息</Button>
+            </Link>
+          </div>
         </Section>
       </div>
       <ConfirmDialog
