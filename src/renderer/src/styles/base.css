@@ -306,6 +306,21 @@ a {
   color: var(--tz-vermillion);
   font-weight: 600;
 }
+.nav-item.is-empty-bucket {
+  color: var(--tz-ink-3);
+}
+.nav-empty-tag {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--tz-surface-2);
+  border: 1px solid var(--tz-border);
+  color: var(--tz-ink-3);
+  font-style: normal;
+  font-size: 11px;
+  line-height: 1.4;
+  flex: none;
+}
 
 /* 知识库摘要 */
 .sidebar-footer {

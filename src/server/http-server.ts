@@ -67,8 +67,8 @@ const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
 const DEFAULT_HEARTBEAT_MS = 15_000
 /** 单条 SSE 连接待写缓冲上限：客户端长时间不读时直接断开，由客户端重连 */
 const MAX_SSE_BUFFER_BYTES = 4 * 1024 * 1024
-/** 附件缓存一天并配合 ETag 协商：题库重新发布后最晚一天内看到新图 */
-const ASSET_CACHE_CONTROL = 'public, max-age=86400'
+/** 附件文件名按内容哈希生成，可长期强缓存并标记 immutable */
+const ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 /** 无账号记录对应的学习库文件至少留存这么久才清理：给「刚建文件、账号还在写入」留出宽限 */
 const ORPHAN_DATABASE_GRACE_MS = 24 * 60 * 60 * 1000
 /** 例行维护间隔：票据与限流计数收敛、闲置访客与无主学习库清理 */
@@ -440,6 +440,29 @@ export async function createWorkbenchServer(
       60_000
     )
     const assetsRoot = join(bankDir, ASSETS_DIR_NAME)
+    const catalogDocumentBuckets: NonNullable<VaultInfo['documentBuckets']> = {
+      '/knowledge/xingce': 0,
+      '/thinking/xingce': 0,
+      '/knowledge/shenlun': 0,
+      '/thinking/shenlun': 0,
+      '/patterns': 0
+    }
+    for (const row of catalogDb
+      .prepare('SELECT subject, kind, COUNT(*) AS cnt FROM documents GROUP BY subject, kind')
+      .all() as Array<{ subject: string; kind: string; cnt: number }>) {
+      const cnt = Number(row.cnt) || 0
+      if (row.kind === 'pattern') {
+        catalogDocumentBuckets['/patterns'] = (catalogDocumentBuckets['/patterns'] ?? 0) + cnt
+      } else if (row.subject === 'xingce' && row.kind === 'knowledge') {
+        catalogDocumentBuckets['/knowledge/xingce'] = cnt
+      } else if (row.subject === 'xingce' && row.kind === 'method') {
+        catalogDocumentBuckets['/thinking/xingce'] = cnt
+      } else if (row.subject === 'shenlun' && row.kind === 'knowledge') {
+        catalogDocumentBuckets['/knowledge/shenlun'] = cnt
+      } else if (row.subject === 'shenlun' && row.kind === 'method') {
+        catalogDocumentBuckets['/thinking/shenlun'] = cnt
+      }
+    }
     const staticSite = options.staticDir ? new StaticSite(options.staticDir) : undefined
     const allowedOrigins = [
       ...new Set([...DEFAULT_CAPACITOR_ORIGINS, ...(options.allowedOrigins ?? [])])
@@ -591,13 +614,16 @@ export async function createWorkbenchServer(
           },
           {
             // 网页端 bootstrap：不重新解析题库（题库是只读产物），只汇报该用户的工作台数据、设置与运行时标记
-            bootstrap: (): BootstrapData => ({
-              dashboard: workspace.database.getDashboard(),
-              settings: workspace.database.getAppSettings(),
-              vault: workspace.database.getActiveVault() ?? fallbackVaultInfo(catalog),
-              ai: workspace.ai.getConfig(),
-              runtime: { ...runtime, ai: aiPolicy.viewFor(session.identity, workspace.database) }
-            })
+            bootstrap: (): BootstrapData => {
+              const baseVault = workspace.database.getActiveVault() ?? fallbackVaultInfo(catalog)
+              return {
+                dashboard: workspace.database.getDashboard(),
+                settings: workspace.database.getAppSettings(),
+                vault: { ...baseVault, documentBuckets: catalogDocumentBuckets },
+                ai: workspace.ai.getConfig(),
+                runtime: { ...runtime, ai: aiPolicy.viewFor(session.identity, workspace.database) }
+              }
+            }
           }
         )
         const result = await handlers[request.method]!(request.params as never)
@@ -956,5 +982,6 @@ function errorMessage(error: unknown): string {
 }
 
 function sendFailed(res: ServerResponse, error: RpcError, cors: Record<string, string>): void {
-  sendJson(res, error.status, { ok: false, error: error.message, code: error.code }, cors)
+  const headers = error.status === 429 ? { ...cors, 'Retry-After': '60' } : cors
+  sendJson(res, error.status, { ok: false, error: error.message, code: error.code }, headers)
 }

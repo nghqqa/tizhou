@@ -1,13 +1,20 @@
-# 题舟官网 Nginx 站点配置模板
+# 题舟官网 + 网页端反代 Nginx 站点配置模板
 # 用法（Debian/Ubuntu）：
 #   cp nginx.conf.example /etc/nginx/sites-available/tizhou-website
 #   ln -s /etc/nginx/sites-available/tizhou-website /etc/nginx/sites-enabled/
 #   nginx -t && systemctl reload nginx
-# HTTPS：certbot --nginx -d tizhou.nghqqa.cn 会自动改写本文件并配置 80 跳转 443
+# HTTPS：certbot --nginx -d tizhou.nghqqa.cn 会自动补齐证书路径与 80 -> 443 跳转
 
 server {
     listen 80;
     listen [::]:80;
+    # HTTPS 启用后取消下方注释并配置证书：
+    # listen 443 ssl http2;
+    # listen [::]:443 ssl http2;
+    # ssl_certificate /etc/letsencrypt/live/tizhou.nghqqa.cn/fullchain.pem;
+    # ssl_certificate_key /etc/letsencrypt/live/tizhou.nghqqa.cn/privkey.pem;
+    # ssl_protocols TLSv1.2 TLSv1.3; # 若宿主机 OpenSSL 仅支持 1.2，则设为 TLSv1.2
+    # ssl_ciphers HIGH:!aNULL:!MD5;
     server_name _; # 绑定域名后改为 tizhou.nghqqa.cn
 
     root /var/www/tizhou-website;
@@ -16,21 +23,29 @@ server {
     # 独立访问日志，供 npm run website:stats 统计首页访问量与下载转化率
     access_log /var/log/nginx/tizhou-website.access.log main;
 
-    # gzip 压缩
+    # gzip 压缩（必须同时包含 text/javascript 与 application/javascript，覆盖 Node 服务端与静态站）
     gzip on;
+    gzip_vary on;
     gzip_comp_level 5;
     gzip_min_length 512;
-    gzip_types text/plain text/css application/javascript application/json image/svg+xml;
+    gzip_types text/plain text/css text/javascript application/javascript application/json application/manifest+json image/svg+xml;
 
     server_tokens off;
 
-    # 基础安全响应头
+    # 基础安全与传输加固响应头（HTTPS 场景启用 HSTS）
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 
-    # 带哈希指纹的构建产物：强缓存（子块使用 add_header 时需重复安全响应头，避免 Nginx 丢弃继承头）
+    # 可选：若站长使用自建隐私友好统计脚本（如 Umami / pulse.js），可通过 sub_filter 注入，
+    # 与前端仓库解耦；仓库内静态代码本身不含第三方埋点。
+
+    # 带哈希指纹的官网构建产物：强缓存（子块使用 add_header 时需重复安全响应头，避免 Nginx 丢弃继承头）
     location /assets/ {
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
@@ -39,6 +54,8 @@ server {
 
     # 入口文档不缓存，保证发版即生效
     location = /index.html {
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
@@ -56,7 +73,63 @@ server {
     # 自动生成的 /go/* 302 跳转片段（deploy.sh 每次发布自动更新并 reload）
     include /etc/nginx/snippets/tizhou-redirects.conf;
 
-    # 私有流量与下载率可视化看板（?key= 密钥鉴权，关闭 access_log 防止密钥入日志或自增访问）
+    # ── Android 预览版 APK 等自托管直链下载（独立于官网目录，原子发版不被清空） ──
+    location ^~ /downloads/ {
+        alias /var/www/tizhou-downloads/;
+        types {
+            application/vnd.android.package-archive apk;
+        }
+        default_type application/octet-stream;
+        add_header Content-Disposition "attachment" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Cache-Control "public, max-age=3600" always;
+        autoindex off;
+    }
+
+    # ── 题舟在线网页端（/app/）与后端接口（/api/）反向代理 ──
+    # 后端 tizhou-server 需配置 TIZHOU_TRUST_PROXY=1、TIZHOU_PUBLIC_HOSTS=tizhou.nghqqa.cn、
+    # TIZHOU_WEB_ORIGIN=https://tizhou.nghqqa.cn，确保限流按真实客户端 IP 独立计数。
+    location = /app {
+        return 301 /app/;
+    }
+
+    location ^~ /app/ {
+        proxy_pass http://127.0.0.1:8787/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+
+    # 题库静态图片附件（内容哈希，启用 proxy_buffering 提升并发吞吐）
+    location ^~ /api/assets {
+        proxy_pass http://127.0.0.1:8787/api/assets;
+        proxy_http_version 1.1;
+        proxy_buffering on;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 30s;
+    }
+
+    # RPC、鉴权与 SSE 事件流（必须关闭 proxy_buffering 保证流式输出实时到达）
+    location ^~ /api/ {
+        proxy_pass http://127.0.0.1:8787/api/;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+    }
+
+    # 私有流量与下载率可视化看板（可选，需部署 tizhou-stats 服务）
     location ^~ /stats {
         access_log off;
         proxy_pass http://127.0.0.1:8782;
@@ -68,15 +141,8 @@ server {
         proxy_read_timeout 30s;
     }
 
-    # 单页站点回退
+    # 官网单页站点回退
     location / {
         try_files $uri $uri/ /index.html;
     }
-
-    # ── 预留：安装包直链镜像（服务器带宽充足时启用） ──
-    # 在官网 release.ts 中把 selfHosted.enabled 改为 true 后取消注释：
-    #location /downloads/ {
-    #    alias /var/www/tizhou-downloads/;
-    #    add_header Cache-Control "public, max-age=86400";
-    #}
 }

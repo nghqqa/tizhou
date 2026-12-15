@@ -6,10 +6,10 @@
   --bg-alt: #f5f1e8;
   --card: #ffffff;
   --ink: #1b1917;
-  --muted: #6b675f;
-  --faint: #8a8578;
-  --accent: #d65f35;
-  --accent-dark: #b84e29;
+  --muted: #5d5951;
+  --faint: #736e62;
+  --accent: #bf5029;
+  --accent-dark: #9f3f1d;
   --accent-weak: #f9ece4;
   --border: #e6e0d2;
   --green: #2f4f43;
@@ -184,6 +184,7 @@ code {
   font-family: inherit;
   font-weight: 600;
   font-size: 16px;
+  white-space: nowrap;
   border: 1px solid transparent;
   cursor: pointer;
   transition:
@@ -226,7 +227,29 @@ code {
 .btn-sub {
   font-size: 12px;
   font-weight: 400;
-  opacity: 0.78;
+  opacity: 0.88;
+  white-space: normal;
+  text-align: center;
+}
+
+.mobile-menu-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+}
+
+.mobile-nav-drawer {
+  display: none;
 }
 
 /* ── Hero 首屏 ────────────────────────────── */
@@ -1066,6 +1089,53 @@ code {
 @media (max-width: 1020px) {
   .site-nav {
     display: none;
+  }
+
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
+
+  .mobile-nav-drawer {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 20px 16px;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    box-shadow: 0 12px 28px rgba(27, 25, 23, 0.08);
+  }
+
+  .mobile-nav-drawer a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 8px;
+    border-radius: var(--radius-small);
+    color: var(--ink);
+    text-decoration: none;
+    font-size: 15px;
+    font-weight: 500;
+  }
+
+  .mobile-nav-drawer a:hover,
+  .mobile-nav-drawer a[aria-current='page'] {
+    background: var(--bg-alt);
+    color: var(--accent-dark);
+  }
+
+  .mobile-nav-extra {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin-top: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .mobile-nav-extra a {
+    min-height: 36px;
+    font-size: 13.5px;
+    color: var(--muted);
   }
 }
 

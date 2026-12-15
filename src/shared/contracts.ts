@@ -104,6 +104,17 @@ export interface VaultInfo {
   lastIndexedAt: string
   questionCount: number
   documentCount: number
+  /** 各知识路由分类的文档计数（由服务端只读题库按需填充，用于 0 文档入口标示「暂无」） */
+  documentBuckets?: Partial<
+    Record<
+      | '/knowledge/xingce'
+      | '/thinking/xingce'
+      | '/knowledge/shenlun'
+      | '/thinking/shenlun'
+      | '/patterns',
+      number
+    >
+  >
   warnings: string[]
   isBuiltin: boolean
 }

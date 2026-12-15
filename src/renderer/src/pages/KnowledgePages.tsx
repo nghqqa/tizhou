@@ -215,7 +215,11 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
       <PageHeader
         eyebrow="知识 · 知识与方法"
         title={title}
-        description="直接读取当前 Markdown 知识库，保留标题、列表、表格与公式结构。"
+        description={
+          canBuildKnowledge
+            ? '直接读取当前 Markdown 知识库，保留标题、列表、表格与公式结构。'
+            : '按分类浏览当前在线题库收录的知识与方法文档，支持全文搜索与闪卡自测。'
+        }
         actions={
           <>
             <Button

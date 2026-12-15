@@ -230,6 +230,8 @@ export class HttpTransport implements WorkbenchTransport {
   private readonly setToken: (token: Token) => void
   private readonly getIdentity: () => AuthIdentity | null | Promise<AuthIdentity | null>
   private readonly setIdentity: (identity: AuthIdentity | null) => void
+  private readonly usesDefaultStorage: boolean
+  private readonly onWindowStorage?: (event: StorageEvent) => void
 
   /** undefined 表示还没从存储读取，null 表示确认没有令牌 */
   private token: Token = undefined
@@ -237,6 +239,8 @@ export class HttpTransport implements WorkbenchTransport {
   private sessionLoaded: Promise<void> | null = null
   /** 正在进行的访客会话创建：并发请求共用同一个，不会建出一堆访客 */
   private guestCreation: Promise<string> | null = null
+  /** 已在本标签页确认失效或主动退出的旧令牌：避免在只读存储/滞后读取时把旧令牌当成新会话重新采纳 */
+  private readonly rejectedTokens = new Set<string>()
 
   private source: EventSourceLike | null = null
   private channelOpen = false
@@ -271,6 +275,24 @@ export class HttpTransport implements WorkbenchTransport {
     this.setToken = options.setToken ?? defaultWriteToken
     this.getIdentity = options.getIdentity ?? defaultReadIdentity
     this.setIdentity = options.setIdentity ?? defaultWriteIdentity
+    this.usesDefaultStorage = options.getToken === undefined && options.setToken === undefined
+    if (
+      this.usesDefaultStorage &&
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function'
+    ) {
+      this.onWindowStorage = (event: StorageEvent) => {
+        if (
+          event.key !== null &&
+          event.key !== AUTH_TOKEN_STORAGE_KEY &&
+          event.key !== AUTH_IDENTITY_STORAGE_KEY
+        ) {
+          return
+        }
+        void this.syncFromStorage()
+      }
+      window.addEventListener('storage', this.onWindowStorage)
+    }
 
     this.account = {
       me: async () => {
@@ -291,7 +313,7 @@ export class HttpTransport implements WorkbenchTransport {
           // 令牌本来就已失效：会话早没了，退出照样算成功
           if (!(error instanceof TransportError) || error.kind !== 'unauthorized') throw error
         }
-        this.forgetSession()
+        await this.forgetSession()
         this.emitSession('sign-out')
         // 退出后界面仍需要一个可用会话：紧接着就是一个全新的访客身份
         await this.ensureToken()
@@ -303,7 +325,7 @@ export class HttpTransport implements WorkbenchTransport {
           token,
           body: password ? { password } : {}
         })
-        this.forgetSession()
+        await this.forgetSession()
         this.emitSession('account-deleted')
         await this.ensureToken()
       },
@@ -449,35 +471,76 @@ export class HttpTransport implements WorkbenchTransport {
     return this.guestCreation
   }
 
+  private async readStoredSession(): Promise<{ token: Token; identity: AuthIdentity | null }> {
+    try {
+      const [token, identity] = await Promise.all([
+        this.getToken(),
+        Promise.resolve().then(() => this.getIdentity())
+      ])
+      return { token: token ?? null, identity: isAuthIdentity(identity) ? identity : null }
+    } catch {
+      return { token: null, identity: null }
+    }
+  }
+
+  /** 与共享存储同步（多标签页场景）：若其他标签页已切换登录/退出，采纳最新令牌并通知界面 */
+  private async syncFromStorage(): Promise<boolean> {
+    await this.loadStoredSession()
+    const stored = await this.readStoredSession()
+    const tokenChanged = stored.token !== this.token
+    const identityChanged =
+      (stored.identity?.userId ?? null) !== (this.identity?.userId ?? null) ||
+      (stored.identity?.kind ?? null) !== (this.identity?.kind ?? null)
+    if (!tokenChanged && !identityChanged) return false
+    const previousIdentity = this.identity
+    this.token = stored.token
+    this.identity = stored.identity
+    if (tokenChanged) this.closeChannel()
+    const reason: SessionChangeReason = !stored.token
+      ? previousIdentity?.kind === 'user'
+        ? 'sign-out'
+        : 'guest-created'
+      : stored.identity?.kind === 'user'
+        ? 'sign-in'
+        : 'guest-created'
+    this.emitSession(reason)
+    return true
+  }
+
   /** 第一次用到会话时从存储读取令牌与身份；读取失败按「没有会话」处理 */
   private async loadStoredSession(): Promise<void> {
     if (this.sessionLoaded) return this.sessionLoaded
     this.sessionLoaded = (async () => {
-      try {
-        const [token, identity] = await Promise.all([
-          this.getToken(),
-          Promise.resolve().then(() => this.getIdentity())
-        ])
-        this.token = token ?? null
-        this.identity = identity
-      } catch {
-        this.token = null
-        this.identity = null
-      }
+      const stored = await this.readStoredSession()
+      this.token = stored.token
+      this.identity = stored.identity
     })()
     return this.sessionLoaded
   }
 
   private async createGuestSession(): Promise<string> {
+    const beforeStored = await this.readStoredSession()
     const session = (await this.requestJson(AUTH_PATH.guest, {
       method: 'POST',
       body: {}
     })) as unknown as AuthSessionResponse
     if (typeof session.token !== 'string' || !session.token)
       throw new TransportError('服务端没有返回访客会话', 'protocol')
-    // 等待期间别的请求已经换好了会话（注册、登录或恢复码认领的响应先到）：以它为准，
-    // 晚到的访客会话不能把刚拿到的账号令牌覆盖掉
+    // 等待期间本标签页或其他标签页已经换好了会话（注册、登录或恢复码认领的响应先到）：
+    // 以最新会话为准，晚到的访客会话绝不能把刚拿到的账号令牌覆盖掉
     if (this.token) return this.token
+    const afterStored = await this.readStoredSession()
+    if (
+      afterStored.token &&
+      afterStored.token !== beforeStored.token &&
+      !this.rejectedTokens.has(afterStored.token)
+    ) {
+      this.token = afterStored.token
+      this.identity = afterStored.identity
+      this.closeChannel()
+      this.emitSession(afterStored.identity?.kind === 'user' ? 'sign-in' : 'guest-created')
+      return afterStored.token
+    }
     this.adoptSession(session, 'guest-created')
     return session.token
   }
@@ -500,6 +563,7 @@ export class HttpTransport implements WorkbenchTransport {
 
   /** 换用一个新的会话：保存令牌与身份，断开绑定在旧会话上的 SSE 连接，通知界面 */
   private adoptSession(session: AuthSessionResponse, reason: SessionChangeReason): void {
+    this.rejectedTokens.delete(session.token)
     this.token = session.token
     this.setToken(session.token)
     this.rememberIdentity(session.identity)
@@ -513,20 +577,52 @@ export class HttpTransport implements WorkbenchTransport {
   }
 
   /** 丢掉当前会话（退出、注销、令牌失效）：清掉本机保存的令牌与身份，断开绑定在它上面的连接。
+   *  若传入 expectedToken，则只在共享存储里的令牌仍等于它时才删，防止多标签页下误删另一标签页刚写入的登录令牌。
    *  不发事件：发什么事件由调用方决定 */
-  private forgetSession(): void {
+  private async forgetSession(expectedToken?: string): Promise<boolean> {
+    if (expectedToken !== undefined) {
+      this.rejectedTokens.add(expectedToken)
+      const stored = await this.readStoredSession()
+      if (
+        stored.token &&
+        stored.token !== expectedToken &&
+        !this.rejectedTokens.has(stored.token)
+      ) {
+        // 另一标签页已经写入了新令牌：采纳新会话，不抹掉共享存储
+        this.token = stored.token
+        this.identity = stored.identity
+        this.closeChannel()
+        this.emitSession(stored.identity?.kind === 'user' ? 'sign-in' : 'guest-created')
+        return false
+      }
+    } else if (this.token) {
+      this.rejectedTokens.add(this.token)
+    }
     this.token = null
     this.setToken(null)
     this.rememberIdentity(null)
     this.closeChannel()
+    return true
   }
 
-  /** 令牌已失效：丢掉旧会话并换一个新会话。之前是登录用户时提醒界面「登录已失效，请重新登录」 */
+  /** 令牌已失效：先检查本标签页与共享存储是否已换新会话；确认确实失效才清理并换新会话。
+   *  之前是登录用户时提醒界面「登录已失效，请重新登录」 */
   private async renewSession(staleToken: string): Promise<string> {
-    // 等待期间别的请求已经换过会话了，直接用它
+    this.rejectedTokens.add(staleToken)
+    // 1. 本标签页内已有并发请求换过会话，直接用它
     if (this.token !== staleToken) return this.ensureToken()
+    // 2. 重读共享存储：另一标签页可能已完成登录/注册或续期，直接采纳新令牌
+    const stored = await this.readStoredSession()
+    if (stored.token && stored.token !== staleToken && !this.rejectedTokens.has(stored.token)) {
+      this.token = stored.token
+      this.identity = stored.identity
+      this.closeChannel()
+      this.emitSession(stored.identity?.kind === 'user' ? 'sign-in' : 'guest-created')
+      return stored.token
+    }
     const wasSignedIn = this.identity?.kind === 'user'
-    this.forgetSession()
+    const cleared = await this.forgetSession(staleToken)
+    if (!cleared && this.token) return this.token
     const fresh = await this.ensureToken()
     if (wasSignedIn) this.emitSession('expired')
     return fresh

@@ -66,6 +66,8 @@ export interface BuildBankReport {
   questions: number
   /** 跨题源精确去重后移除的重复题数（优先保留带分组/材料/详尽解析的版本，绝不拆分完整题组） */
   deduplicatedQuestions: number
+  /** 同题干同选项但答案不一致、按安全策略保留未去重的冲突簇数 */
+  answerConflictClusters: number
   /** 高置信度自动补回句首缺失填空横线的题数 */
   repairedLeadingBlanks: number
   documents: number
@@ -182,8 +184,31 @@ interface CatalogCleanupRow {
   stem: string
   material: string | null
   options_json: string | null
+  answer_json: string | null
   explanation: string | null
   group_id: string | null
+}
+
+function normalizeAnswerKey(answerJson: string | null): string {
+  if (!answerJson) return ''
+  try {
+    const parsed: unknown = JSON.parse(answerJson)
+    if (Array.isArray(parsed)) {
+      return parsed
+        .map((item) =>
+          String(item ?? '')
+            .replace(/\s+/g, '')
+            .toUpperCase()
+        )
+        .filter(Boolean)
+        .sort()
+        .join('|')
+    }
+    if (typeof parsed === 'string') return parsed.replace(/\s+/g, '').toUpperCase()
+    return ''
+  } catch {
+    return answerJson.replace(/\s+/g, '').toUpperCase()
+  }
 }
 
 function sourceQualityRank(source: string | null): number {
@@ -210,7 +235,12 @@ function normalizeQuestionSignature(row: CatalogCleanupRow): string {
       optsNorm = ''
     }
   }
-  return `${stemNorm}|${optsNorm}`
+  // 申论或无选项主观题：必须把给定材料纳入签名，避免不同材料下的相似设问被误合并
+  if (row.subject === 'shenlun' || optsNorm === '') {
+    const materialNorm = (row.material ?? '').replace(/\s+/g, '')
+    return `${row.subject}|${materialNorm}|${stemNorm}|${optsNorm}`
+  }
+  return `${row.subject}|${stemNorm}|${optsNorm}`
 }
 
 function scoreCanonicalCandidate(row: CatalogCleanupRow): number {
@@ -231,10 +261,11 @@ function scoreCanonicalCandidate(row: CatalogCleanupRow): number {
 function sanitizeAndDeduplicateCatalog(db: DatabaseSync): {
   repairedLeadingBlanks: number
   deduplicatedQuestions: number
+  answerConflictClusters: number
 } {
   const rows = db
     .prepare(
-      'SELECT id, subject, source, stem, material, options_json, explanation, group_id FROM questions ORDER BY id'
+      'SELECT id, subject, source, stem, material, options_json, answer_json, explanation, group_id FROM questions ORDER BY id'
     )
     .all() as unknown as CatalogCleanupRow[]
 
@@ -271,9 +302,19 @@ function sanitizeAndDeduplicateCatalog(db: DatabaseSync): {
   }
 
   const idsToDelete = new Set<string>()
-  // 2a. 先删除独立重复题（无 group_id）：若簇内存在更优版本（含带 group_id 的版本），删除其余独立副本
-  for (const cluster of bySignature.values()) {
+  const conflictedSignatures = new Set<string>()
+  let answerConflictClusters = 0
+  // 2a. 先删除独立重复题（无 group_id）：答案冲突的簇一律保留不去重；其余优先保留高分版本
+  for (const [sig, cluster] of bySignature.entries()) {
     if (cluster.length <= 1) continue
+    const distinctAnswers = new Set(
+      cluster.map((row) => normalizeAnswerKey(row.answer_json)).filter(Boolean)
+    )
+    if (distinctAnswers.size > 1) {
+      conflictedSignatures.add(sig)
+      answerConflictClusters += 1
+      continue
+    }
     const sorted = [...cluster].sort((a, b) => {
       const diff = scoreCanonicalCandidate(b) - scoreCanonicalCandidate(a)
       return diff !== 0 ? diff : a.id.localeCompare(b.id)
@@ -287,10 +328,10 @@ function sanitizeAndDeduplicateCatalog(db: DatabaseSync): {
     }
   }
 
-  // 2b. 再做整组去重：只有当整个 group_id 的全部成员都能在另一个更高分的 group_id 中找到完全重复题时，才整组移除
+  // 2b. 再做整组去重：只有当整个 group_id 的全部成员都能在另一个更高分的 group_id 中找到无答案冲突的完全重复题时，才整组移除
   const sigToGroups = new Map<string, Set<string>>()
   for (const [sig, cluster] of bySignature.entries()) {
-    if (cluster.length <= 1) continue
+    if (cluster.length <= 1 || conflictedSignatures.has(sig)) continue
     for (const row of cluster) {
       if (!row.group_id) continue
       const set = sigToGroups.get(sig) ?? new Set<string>()
@@ -351,7 +392,11 @@ function sanitizeAndDeduplicateCatalog(db: DatabaseSync): {
     for (const id of idsToDelete) del.run(id)
   }
 
-  return { repairedLeadingBlanks, deduplicatedQuestions: idsToDelete.size }
+  return {
+    repairedLeadingBlanks,
+    deduplicatedQuestions: idsToDelete.size,
+    answerConflictClusters
+  }
 }
 
 /**
@@ -370,6 +415,7 @@ function publishCatalog(params: {
   questions: number
   documents: number
   deduplicatedQuestions: number
+  answerConflictClusters: number
   repairedLeadingBlanks: number
 } {
   const db = openDatabase(params.buildPath)
@@ -415,7 +461,11 @@ function publishCatalog(params: {
       }
     })
 
-    let cleanupStats = { repairedLeadingBlanks: 0, deduplicatedQuestions: 0 }
+    let cleanupStats = {
+      repairedLeadingBlanks: 0,
+      deduplicatedQuestions: 0,
+      answerConflictClusters: 0
+    }
     runInTransaction(db, () => {
       cleanupStats = sanitizeAndDeduplicateCatalog(db)
       db.exec(
@@ -446,6 +496,7 @@ function publishCatalog(params: {
       questions: count('questions'),
       documents: count('documents'),
       deduplicatedQuestions: cleanupStats.deduplicatedQuestions,
+      answerConflictClusters: cleanupStats.answerConflictClusters,
       repairedLeadingBlanks: cleanupStats.repairedLeadingBlanks
     }
   } finally {
@@ -721,6 +772,7 @@ export function buildBank(options: BuildBankOptions): BuildBankReport {
       vaultName: basename(realRoot),
       questions: published.questions,
       deduplicatedQuestions: published.deduplicatedQuestions,
+      answerConflictClusters: published.answerConflictClusters,
       repairedLeadingBlanks: published.repairedLeadingBlanks,
       documents: published.documents,
       indexSkipped: indexResult.skipped,
@@ -766,7 +818,7 @@ export function formatBuildReport(report: BuildBankReport): string {
   const lines = [
     '题舟题库发布完成',
     `  发布 ID      ${report.bankId}`,
-    `  题目         ${numberFormat.format(report.questions)}（去重移除 ${numberFormat.format(report.deduplicatedQuestions)}，补回句首横线 ${numberFormat.format(report.repairedLeadingBlanks)}）`,
+    `  题目         ${numberFormat.format(report.questions)}（去重移除 ${numberFormat.format(report.deduplicatedQuestions)}，答案冲突保留 ${numberFormat.format(report.answerConflictClusters)} 组，补回句首横线 ${numberFormat.format(report.repairedLeadingBlanks)}）`,
     `  文档         ${numberFormat.format(report.documents)}`,
     `  索引跳过     ${numberFormat.format(report.indexSkipped)} 个文件（告警 ${numberFormat.format(report.indexWarnings.length)} 条）`,
     `  图片引用     ${numberFormat.format(report.assetReferences)} 处`,

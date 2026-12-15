@@ -37,11 +37,10 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const names = await caches.keys()
-      await Promise.all(
-        names
-          .filter((name) => name.startsWith('tz-precache-') && name !== CACHE_NAME)
-          .map((name) => caches.delete(name))
-      )
+      const stale = names.filter((name) => name.startsWith('tz-precache-') && name !== CACHE_NAME)
+      // 保留最近 1 个上一版本的缓存，让点击更新横幅「稍后」继续做题的旧页面仍能命中上一版懒加载分包
+      const toDelete = stale.length > 1 ? stale.slice(0, stale.length - 1) : []
+      await Promise.all(toDelete.map((name) => caches.delete(name)))
       await self.clients.claim()
     })()
   )
@@ -77,6 +76,13 @@ async function cacheFirst(request) {
   return response
 }
 
+/** 历史版本分包回退：先查保留的上一版预缓存，未命中再走网络（绝不缓存 404 或错误响应） */
+async function matchPreviousAssetOrNetwork(request) {
+  const cached = await caches.match(request)
+  if (cached) return cached
+  return fetch(request)
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request
   // 只接管同源、GET 且落在 scope 内的请求；其余交还给浏览器默认行为
@@ -85,12 +91,18 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
   if (!request.url.startsWith(SCOPE)) return
   // /api/* 永远走网络：接口与静态产物同源，绝不能被缓存拦下
-  if (url.pathname.startsWith(new URL(SCOPE).pathname + 'api/')) return
+  const scopePath = new URL(SCOPE).pathname
+  if (url.pathname.startsWith(scopePath + 'api/')) return
   if (request.mode === 'navigate') {
     event.respondWith(navigateNetworkFirst(request))
     return
   }
   if (PRECACHE_PATHS.has(url.pathname)) {
     event.respondWith(cacheFirst(request))
+    return
+  }
+  // 仍在运行旧版入口页的标签页懒加载上一版哈希分包时，从保留的上一版缓存兜底
+  if (url.pathname.startsWith(scopePath + 'assets/')) {
+    event.respondWith(matchPreviousAssetOrNetwork(request))
   }
 })

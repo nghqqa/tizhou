@@ -26,6 +26,7 @@ import {
 import { computeExamCountdown } from '../services/study-helpers'
 import { useAuthStore } from '../services/auth-store'
 import { useAppStore } from '../store'
+import { getCapabilities } from '../transport'
 import {
   planItemActionLabel,
   planItemRoute,
@@ -226,7 +227,7 @@ function SubjectMastery({
             <button type="button" className="mastery-action" onClick={() => navigate('/diagnosis')}>
               能力诊断 <ArrowRightIcon size={12} aria-hidden />
             </button>
-          ) : (
+          ) : getCapabilities().knowledgeBuilder ? (
             <button
               type="button"
               className="mastery-action"
@@ -234,7 +235,7 @@ function SubjectMastery({
             >
               前往知识库工坊 <ArrowRightIcon size={12} aria-hidden />
             </button>
-          )}
+          ) : null}
         </div>
       </Section>
     )
@@ -635,14 +636,20 @@ export function DashboardPage(): React.JSX.Element {
             })()
           ) : isEmptyBank ? (
             <div className="empty-compact">
-              <span>导入题库后可在此续练模考或学习计划</span>
-              <button
-                type="button"
-                className="mastery-action"
-                onClick={() => navigate('/knowledge-builder')}
-              >
-                导入题库 <ArrowRightIcon size={12} aria-hidden />
-              </button>
+              <span>
+                {getCapabilities().knowledgeBuilder
+                  ? '导入题库后可在此续练模考或学习计划'
+                  : '当前题库暂无可用题目，请稍后刷新或联系管理员发布题库'}
+              </span>
+              {getCapabilities().knowledgeBuilder && (
+                <button
+                  type="button"
+                  className="mastery-action"
+                  onClick={() => navigate('/knowledge-builder')}
+                >
+                  导入题库 <ArrowRightIcon size={12} aria-hidden />
+                </button>
+              )}
             </div>
           ) : (
             <div className="empty-compact">
@@ -686,14 +693,20 @@ export function DashboardPage(): React.JSX.Element {
             </ul>
           ) : isEmptyBank ? (
             <div className="empty-compact">
-              <span>导入题库并作答后，这里会记录你的错题和笔记</span>
-              <button
-                type="button"
-                className="mastery-action"
-                onClick={() => navigate('/knowledge-builder')}
-              >
-                导入题库 <ArrowRightIcon size={12} aria-hidden />
-              </button>
+              <span>
+                {getCapabilities().knowledgeBuilder
+                  ? '导入题库并作答后，这里会记录你的错题和笔记'
+                  : '题库就绪并作答后，这里会记录你的错题和笔记'}
+              </span>
+              {getCapabilities().knowledgeBuilder && (
+                <button
+                  type="button"
+                  className="mastery-action"
+                  onClick={() => navigate('/knowledge-builder')}
+                >
+                  导入题库 <ArrowRightIcon size={12} aria-hidden />
+                </button>
+              )}
             </div>
           ) : (
             <div className="empty-compact">

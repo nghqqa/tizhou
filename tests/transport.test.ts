@@ -606,6 +606,75 @@ describe('HttpTransport.account（账号与云同步）', () => {
     })
   })
 
+  it('多标签页下另一标签页已登录时：旧标签页收到 401 会采纳共享存储中的账号令牌，绝不删令牌或重建孤立访客', async () => {
+    let sharedToken: string | null = 'guest-token'
+    let sharedIdentity: AuthIdentity | null = GUEST_IDENTITY
+    let guestCreatedCount = 0
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const respond = (body: unknown): MinimalResponse => ({ status: 200, json: async () => body })
+      if (url.endsWith(AUTH_PATH.guest)) {
+        guestCreatedCount += 1
+        return respond(guestSession(`new-guest-${guestCreatedCount}`))
+      }
+      if (url.endsWith(AUTH_PATH.login)) {
+        return respond({
+          ok: true,
+          token: 'user-token',
+          expiresAt: '2027-01-01T00:00:00.000Z',
+          identity: USER_IDENTITY,
+          merged: true
+        })
+      }
+      const authHeader = new Headers(init?.headers).get('Authorization')
+      if (authHeader === 'Bearer user-token') {
+        return respond({ ok: true, result: { ok: true } })
+      }
+      return {
+        status: 401,
+        json: async () => ({ ok: false, error: '未登录或登录已过期', code: 'unauthorized' })
+      }
+    })
+
+    const sharedStorageOpts = {
+      getToken: () => sharedToken,
+      setToken: (token: string | null | undefined) => {
+        sharedToken = token ?? null
+      },
+      getIdentity: () => sharedIdentity,
+      setIdentity: (identity: AuthIdentity | null) => {
+        sharedIdentity = identity
+      }
+    }
+
+    const tabA = makeHttpTransport(fetchMock, sharedStorageOpts)
+    await tabA.account!.login('alice@example.com', 'correct-horse-battery')
+    expect(sharedToken).toBe('user-token')
+
+    // 模拟 Tab B 在 Tab A 登录前就已缓存旧 guest-token，发请求拿 401 后走 renewSession
+    let firstRead = true
+    const tabB = makeHttpTransport(fetchMock, {
+      ...sharedStorageOpts,
+      getToken: () => {
+        if (firstRead) {
+          firstRead = false
+          return 'guest-token'
+        }
+        return sharedToken
+      }
+    })
+    const events: Array<{ reason: string; identity: AuthIdentity | null }> = []
+    tabB.account!.onSessionChanged((event) => events.push(event))
+
+    const result = await tabB.invoke<{ ok: boolean }>({ method: 'dashboard.get' })
+    expect(result).toEqual({ ok: true })
+    expect(sharedToken).toBe('user-token')
+    expect(sharedIdentity).toEqual(USER_IDENTITY)
+    expect(guestCreatedCount).toBe(0)
+    expect(events.at(-1)).toEqual({ reason: 'sign-in', identity: USER_IDENTITY })
+  })
+
   it('长期登录令牌绝不放进地址栏：换票据走 Bearer 头，SSE 地址里只有 clientId 与一次性票据', async () => {
     const fetchMock = makeRoutingFetch()
     const sources: FakeEventSource[] = []

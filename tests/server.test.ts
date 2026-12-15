@@ -591,7 +591,7 @@ describe('Node 服务端', () => {
       const response = await fetch(url)
       expect(response.status).toBe(200)
       expect(response.headers.get('content-type')).toBe('image/png')
-      expect(response.headers.get('cache-control')).toBe('public, max-age=86400')
+      expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
       expect(response.headers.get('x-content-type-options')).toBe('nosniff')
       const etag = response.headers.get('etag')
       expect(etag).toMatch(/^"[0-9a-f]{64}"$/)

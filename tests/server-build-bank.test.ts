@@ -515,4 +515,104 @@ describe('server:build-bank（题库发布管线）', () => {
       db.close()
     }
   })
+
+  it('去重时保留答案冲突簇且申论按给定材料区分，绝不误并不同答案或不同材料的题目', () => {
+    for (const [suffix, answer] of [
+      ['1', 'A'],
+      ['2', 'D']
+    ] as const) {
+      fixture.write(
+        `xingce/conflict-${suffix}.md`,
+        [
+          '---',
+          `id: q-conflict-${suffix}`,
+          'subject: xingce',
+          'category: 常识判断',
+          'type: single',
+          `answer: ${answer}`,
+          '---',
+          '关于脊髓刺激脉冲在临床康复中应用的说法，下列哪项表述最准确且符合现行规范：',
+          '',
+          '- A. 选项甲表述',
+          '- B. 选项乙表述',
+          '- C. 选项丙表述',
+          '- D. 选项丁表述',
+          '',
+          '### 解析',
+          `来源 ${suffix} 给出答案 ${answer}。`
+        ].join('\n')
+      )
+    }
+    const writeShenlun = (
+      file: string,
+      id: string,
+      material: string,
+      reference: string,
+      explanation: string
+    ): void => {
+      fixture.write(
+        file,
+        [
+          '---',
+          'kind: question',
+          `id: ${id}`,
+          'subject: shenlun',
+          'category: 归纳概括',
+          'type: essay',
+          `material: "${material}"`,
+          `answer: [${reference}]`,
+          '---',
+          '# 题目',
+          '请根据给定材料，全面概括当前基层治理数字化转型过程中面临的主要问题（不超过 250 字）。',
+          '',
+          '## 解析',
+          explanation
+        ].join('\n')
+      )
+    }
+    writeShenlun(
+      'shenlun/s-1.md',
+      'q-sl-1',
+      '材料甲：某县推进智慧农业与政务平台整合的具体案例。',
+      '1. 数据孤岛现象突出；2. 基层重复填报负担重。',
+      '短解析。'
+    )
+    writeShenlun(
+      'shenlun/s-1-dup.md',
+      'q-sl-1-dup',
+      '材料甲：某县推进智慧农业与政务平台整合的具体案例。',
+      '1. 数据孤岛现象突出；2. 基层重复填报负担重。',
+      '更详尽的申论审题思路与踩分要点解析一二三四五六七八九十。'
+    )
+    writeShenlun(
+      'shenlun/s-2.md',
+      'q-sl-2',
+      '材料乙：某市老旧小区加装电梯与社区网格化治理调研。',
+      '1. 利益诉求多元协调难；2. 后期运维资金机制缺失。',
+      '材料乙对应解析。'
+    )
+
+    const report = buildBank({ vaultPath: fixture.root, outDir })
+    expect(report.answerConflictClusters).toBe(1)
+    expect(report.deduplicatedQuestions).toBe(1)
+
+    const db = new DatabaseSync(join(outDir, 'catalog.sqlite'), { readOnly: true })
+    try {
+      const conflictCount = (
+        db.prepare("SELECT COUNT(*) AS c FROM questions WHERE id LIKE '%:q-conflict-%'").get() as {
+          c: number
+        }
+      ).c
+      expect(conflictCount).toBe(2)
+
+      const shenlunCount = (
+        db.prepare("SELECT COUNT(*) AS c FROM questions WHERE id LIKE '%:q-sl-%'").get() as {
+          c: number
+        }
+      ).c
+      expect(shenlunCount).toBe(2)
+    } finally {
+      db.close()
+    }
+  })
 })

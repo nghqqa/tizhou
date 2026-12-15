@@ -367,6 +367,7 @@ function FlowTabs({ onZoom }: { onZoom: (zoom: ZoomState) => void }): React.JSX.
 export function App(): React.JSX.Element {
   const [zoom, setZoom] = useState<ZoomState | null>(null)
   const [copiedCmd, setCopiedCmd] = useState(false)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [route, setRoute] = useState(() => resolveRouteFromHash(window.location.hash))
   const view = route.view
   const [sourceTag] = useState<string>(() => readTrafficSourceTag())
@@ -538,8 +539,95 @@ export function App(): React.JSX.Element {
             <a href={release.webApp.url} className="btn btn-primary btn-small">
               {release.webApp.label}
             </a>
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              aria-label={mobileMenuOpen ? '收起导航菜单' : '展开导航菜单'}
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+            >
+              <span aria-hidden="true">{mobileMenuOpen ? '✕' : '☰'}</span>
+            </button>
           </div>
         </div>
+        {mobileMenuOpen && (
+          <nav className="mobile-nav-drawer" aria-label="移动端页面导航">
+            <a
+              href="#flow"
+              onClick={() => {
+                setMobileMenuOpen(false)
+                if (view !== 'home') backToHome('#flow')
+              }}
+            >
+              核心流程
+            </a>
+            <a
+              href="#why"
+              onClick={() => {
+                setMobileMenuOpen(false)
+                if (view !== 'home') backToHome('#why')
+              }}
+            >
+              为什么用题舟
+            </a>
+            <a
+              href="#start"
+              onClick={() => {
+                setMobileMenuOpen(false)
+                if (view !== 'home') backToHome('#start')
+              }}
+            >
+              快速上手
+            </a>
+            <a
+              href="#faq"
+              onClick={() => {
+                setMobileMenuOpen(false)
+                if (view !== 'home') backToHome('#faq')
+              }}
+            >
+              常见问题
+            </a>
+            <a
+              href="#guide"
+              aria-current={view === 'guide' ? 'page' : undefined}
+              onClick={(e) => {
+                e.preventDefault()
+                setMobileMenuOpen(false)
+                openGuide()
+              }}
+            >
+              用户手册
+            </a>
+            <a
+              href="#changelog"
+              aria-current={view === 'changelog' ? 'page' : undefined}
+              onClick={(e) => {
+                e.preventDefault()
+                setMobileMenuOpen(false)
+                openChangelog()
+              }}
+            >
+              更新日志
+            </a>
+            <div className="mobile-nav-extra">
+              <a
+                href="#download"
+                onClick={(e) => {
+                  setMobileMenuOpen(false)
+                  if (view !== 'home') {
+                    e.preventDefault()
+                    backToHome('#download')
+                  }
+                }}
+              >
+                下载桌面版 v{release.version}
+              </a>
+              <a href="https://github.com/nghqqa/tizhou">GitHub 仓库</a>
+              <a href="https://cnb.cool/nghqqa/tizhou">CNB 镜像</a>
+            </div>
+          </nav>
+        )}
       </header>
 
       <main id="top">

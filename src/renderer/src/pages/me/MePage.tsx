@@ -19,6 +19,7 @@ import type { OfflineSnapshot } from '../../services/offline-store'
 import { getOfflineStore, startOfflineStore } from '../../services/offline-store-client'
 import { useOnlineStatus } from '../../services/online-status'
 import { buildMeGroups } from '../../services/shell-mode'
+import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
 
 /** 离线存储的状态：题包与待同步条数。只在支持离线题包的端上订阅 */
@@ -57,6 +58,8 @@ export function MePage(): React.JSX.Element {
   const online = useOnlineStatus()
   const offline = useOfflineSnapshot()
   const { isDark, toggleTheme } = useResolvedTheme()
+  const appData = useAppStore((state) => state.data)
+  const docBuckets = appData?.runtime ? appData.vault.documentBuckets : undefined
 
   return (
     <div className="page me-page" data-testid="me-page">
@@ -96,12 +99,25 @@ export function MePage(): React.JSX.Element {
           <nav className="me-list" aria-label={group.label}>
             {group.items.map((item) => {
               const Icon = item.icon
+              const isEmptyBucket = Boolean(
+                docBuckets && docBuckets[item.path as keyof typeof docBuckets] === 0
+              )
               return (
-                <Link key={item.path} to={item.path} className="me-item">
+                <Link
+                  key={item.path}
+                  to={item.path}
+                  className={`me-item${isEmptyBucket ? ' is-empty-bucket' : ''}`}
+                  title={isEmptyBucket ? '当前在线题库暂未收录此类文档' : undefined}
+                >
                   <Icon size={20} aria-hidden />
                   <span className="me-item-text">
                     <strong>{item.label}</strong>
                   </span>
+                  {isEmptyBucket && (
+                    <em className="nav-empty-tag" aria-hidden="true">
+                      暂无
+                    </em>
+                  )}
                   <CaretRightIcon size={16} className="me-chevron" aria-hidden />
                 </Link>
               )
