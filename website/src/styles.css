@@ -152,7 +152,18 @@ code {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 12px;
+}
+
+.inline-link {
+  color: var(--accent-dark);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.inline-link:hover {
+  color: var(--accent);
 }
 
 .btn-small {
@@ -1064,7 +1075,8 @@ code {
     flex-direction: column;
   }
 
-  .header-links .header-link {
+  .header-links .header-link,
+  .header-links .header-download-btn {
     display: none;
   }
 

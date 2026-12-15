@@ -106,7 +106,7 @@ const FLOWS: FlowTab[] = [
   }
 ]
 
-const HERO_CHIPS = ['本地 SQLite + Markdown 双存储', 'PDF OCR 一键建库', '日常刷题完全离线']
+const HERO_CHIPS = ['网页端免安装直刷', '本地 SQLite + Markdown 双存储', 'PDF OCR 一键建库']
 
 const WHY: Array<{ icon: string; title: string; lead: string; text: string }> = [
   {
@@ -171,12 +171,16 @@ const FRIEND_LINKS: FriendLink[] = [
 
 const FAQ = [
   {
+    q: '网页端和 Windows 桌面端有什么区别？',
+    a: '网页端（点击页面顶部「在线刷题」即可进入）无需安装，手机、iPad 和电脑浏览器打开就能刷题、模考、复习错题，并支持账号跨设备同步、恢复码换机与离线题包，每位用户的学习数据独立分库隔离。Windows 桌面端适合本地完全离线备考，并内置知识库工坊用于导入你自己的 PDF 或 Markdown 题本。'
+  },
+  {
     q: 'SmartScreen 提示「未知发布者」，能安装吗？',
     a: '可以。点击「更多信息 → 仍要运行」即可。题舟是个人维护的开源项目，暂未购买商业代码签名证书；安装包在发布页附带 SHA256SUMS.txt，可自行校验哈希。'
   },
   {
     q: '题库从哪里来？软件自带题目吗？',
-    a: '题舟因版权原因不分发任何题目内容，安装包内置的示例库仅用于体验功能。正式备考有三种导入渠道：自己的题本 PDF 直导（扫描件走本地 OCR）、Markdown 题库目录直连、社区公开题库的格式转换（权利状态需自行评估）。'
+    a: 'Windows 桌面端开源安装包内置示例库用于体验功能，正式备考支持导入你自己的题本 PDF（扫描件走本地 OCR）或直连 Markdown 题库目录。本站部署的在线网页端（/app/）已挂载只读题库供直接刷题与体验，打开浏览器即可使用。'
   },
   {
     q: '必须配置 AI 模型吗？',
@@ -517,7 +521,7 @@ export function App(): React.JSX.Element {
             </a>
             <a
               href="#download"
-              className="btn btn-primary btn-small"
+              className="btn btn-ghost btn-small header-download-btn"
               onClick={(e) => {
                 if (view !== 'home') {
                   e.preventDefault()
@@ -525,7 +529,10 @@ export function App(): React.JSX.Element {
                 }
               }}
             >
-              下载 v{release.version}
+              桌面版 v{release.version}
+            </a>
+            <a href={release.webApp.url} className="btn btn-primary btn-small">
+              {release.webApp.label}
             </a>
           </div>
         </div>
@@ -546,15 +553,14 @@ export function App(): React.JSX.Element {
             <section className="hero" id="download">
               <div className="container hero-inner">
                 <div className="hero-copy">
-                  <p className="eyebrow">本地优先 · 开源 · MIT 协议</p>
+                  <p className="eyebrow">网页端即开即用 · Windows 本地离线 · MIT 开源</p>
                   <h1>
                     题舟 <span className="latin">Tizhou</span>
                   </h1>
-                  <p className="hero-tag">数据存你自己的电脑，题库由你自己导入。</p>
+                  <p className="hero-tag">打开网页就能刷题，桌面端数据全存本机。</p>
                   <p className="hero-desc">
-                    本地优先的开源考公学习工作台：PDF
-                    题本一键建库，训练、模考、错题复习、学习报告完整闭环。
-                    无广告、无会员、无遥测，日常刷题完全离线。
+                    开源考公学习工作台：网页端支持手机、平板与电脑浏览器即开即刷并云端同步； Windows
+                    桌面端支持 PDF 题本一键建库与完全离线备考，无广告、无会员、无遥测。
                   </p>
                   <ul className="hero-chips" aria-label="关键能力">
                     {HERO_CHIPS.map((chip) => (
@@ -562,21 +568,22 @@ export function App(): React.JSX.Element {
                     ))}
                   </ul>
                   <div className="dl-buttons">
-                    <a className="btn btn-primary" href={downloadCnbHref}>
-                      国内高速下载 v{release.version}
+                    <a className="btn btn-primary" href={release.webApp.url}>
+                      立即在线刷题
                       <span className="btn-sub">
-                        直接下载 {release.asset.name} · {release.asset.sizeHint}
+                        手机 / iPad / 电脑浏览器免安装直用 · 支持离线题包
                       </span>
                     </a>
-                    <a className="btn btn-ghost" href={downloadGithubHref}>
-                      GitHub Releases
-                      <span className="btn-sub">国际网络适用</span>
+                    <a className="btn btn-ghost" href={downloadCnbHref}>
+                      下载 Windows 桌面版 v{release.version}
+                      <span className="btn-sub">国内高速直链 · {release.asset.sizeHint}</span>
                     </a>
                   </div>
                   <p className="hero-meta">
-                    全量文件与 <a href={checksumCnbHref}>{release.asset.checksumFile}（国内源）</a>{' '}
-                    / <a href={checksumGithubHref}>GitHub 源</a> 同步公开，v{release.version} ·{' '}
-                    {release.platform} · {release.license} ·{' '}
+                    其他下载：<a href={downloadGithubHref}>GitHub Releases（国际源）</a> ·{' '}
+                    <a href={checksumCnbHref}>{release.asset.checksumFile}（国内源）</a> /{' '}
+                    <a href={checksumGithubHref}>GitHub 校验</a> · {release.platform} ·{' '}
+                    {release.license} ·{' '}
                     <a
                       href="#changelog"
                       onClick={(e) => {
@@ -682,7 +689,11 @@ export function App(): React.JSX.Element {
               <div className="container">
                 <h2>3 分钟上手</h2>
                 <p className="section-desc">
-                  装好即用：内置示例库无需任何配置。正式备考约 10 分钟完成题本导入。
+                  想立刻开始刷题可直接进入{' '}
+                  <a className="inline-link" href={release.webApp.url}>
+                    题舟网页端（免安装）
+                  </a>
+                  ；需要本地离线备考或导入个人 PDF 题本，按下方步骤安装 Windows 桌面端。
                 </p>
                 <div className="steps">
                   <div className="step">
@@ -766,6 +777,7 @@ export function App(): React.JSX.Element {
             </div>
           </div>
           <nav className="footer-links" aria-label="项目链接">
+            <a href={release.webApp.url}>在线刷题（网页端）</a>
             <a href="https://github.com/nghqqa/tizhou">GitHub 仓库</a>
             <a href="https://cnb.cool/nghqqa/tizhou">CNB 镜像</a>
             <a href={releasesCnbHref}>Releases（含校验文件）</a>

@@ -5,6 +5,10 @@ export const release = {
   platform: 'Windows 10/11 64 位',
   license: 'MIT 开源',
   siteUrl: 'https://tizhou.nghqqa.cn',
+  webApp: {
+    url: '/app/',
+    label: '在线刷题'
+  },
   asset: {
     name: 'tizhou-setup-1.0.61.exe',
     sizeHint: '约 97 MB',
