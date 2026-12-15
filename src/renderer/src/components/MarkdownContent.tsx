@@ -7,6 +7,7 @@ import type { Schema } from 'hast-util-sanitize'
 import remarkGfm from 'remark-gfm'
 import type { PluggableList } from 'unified'
 import { invoke } from '../api'
+import { isFormulaAssetPath, normalizeQuestionMarkdown } from '@shared/question-markdown'
 import { getOfflineStore } from '../services/offline-store-client'
 import { getCapabilities, getTransport } from '../transport'
 
@@ -14,11 +15,16 @@ import { getCapabilities, getTransport } from '../transport'
 // 重渲染时整树重建，图片随之重新走 IPC 加载，表现为点击后闪“正在读取图片”。
 const REMARK_PLUGINS = [remarkGfm]
 // 结构解析还原的统计表是带合并单元格的 HTML（rowspan/colspan），GFM 管道表格表达不了；
-// rehype-raw 渲染原始 HTML，rehype-sanitize 白名单放行表格属性并拦截导入文件中的恶意标记。
+// rehype-raw 渲染原始 HTML，rehype-sanitize 白名单放行表格属性与填空横线并拦截导入文件中的恶意标记。
 const SANITIZE_SCHEMA: Schema = {
   ...defaultSchema,
   attributes: {
     ...defaultSchema.attributes,
+    span: [
+      ...(defaultSchema.attributes?.span ?? []),
+      ['className', 'tz-blank', 'tz-blank--sm', 'tz-blank--md', 'tz-blank--lg'],
+      'ariaLabel'
+    ],
     td: [...(defaultSchema.attributes?.td ?? []), 'colspan', 'rowspan'],
     th: [...(defaultSchema.attributes?.th ?? []), 'colspan', 'rowspan']
   }
@@ -59,10 +65,19 @@ function HttpAssetImage(props: {
   // 远程取不到时改用的本地缓存地址（离线题包存在 IndexedDB 里的图）
   const [fallback, setFallback] = useState<{ src: string; url: string } | null>(null)
   const { src, alt, sourceFilePath } = props
+  const formulaClass = isFormulaAssetPath(src) ? 'tz-formula-img' : undefined
   if (!src) return <span className="muted">正在读取图片：{alt || '未命名图片'}</span>
   if (failure?.src === src) return <span className="muted">图片不可用：{alt || src}</span>
   if (src.startsWith('data:image/')) {
-    return <img src={src} alt={alt ?? ''} loading="lazy" onError={() => setFailure({ src })} />
+    return (
+      <img
+        className={formulaClass}
+        src={src}
+        alt={alt ?? ''}
+        loading="lazy"
+        onError={() => setFailure({ src })}
+      />
+    )
   }
   if (!sourceFilePath || /^[a-z][a-z0-9+.-]*:/i.test(src)) {
     return <span className="muted">图片不可用：{alt || src}</span>
@@ -71,6 +86,7 @@ function HttpAssetImage(props: {
   const imageUrl = fallback?.src === src ? fallback.url : remoteUrl
   return (
     <img
+      className={formulaClass}
       src={imageUrl}
       alt={alt ?? ''}
       loading="lazy"
@@ -127,7 +143,14 @@ function VaultDataUrlImage(props: {
   }, [props.src, props.sourceFilePath, cacheKey])
   if (failed) return <span className="muted">图片不可用：{props.alt || props.src}</span>
   if (!resolved) return <span className="muted">正在读取图片：{props.alt || '未命名图片'}</span>
-  return <img src={resolved} alt={props.alt ?? ''} loading="lazy" />
+  return (
+    <img
+      className={isFormulaAssetPath(props.src) ? 'tz-formula-img' : undefined}
+      src={resolved}
+      alt={props.alt ?? ''}
+      loading="lazy"
+    />
+  )
 }
 
 export function MarkdownContent(props: {
@@ -135,6 +158,7 @@ export function MarkdownContent(props: {
   sourceFilePath?: string
   className?: string
 }): React.JSX.Element {
+  const normalizedContent = useMemo(() => normalizeQuestionMarkdown(props.content), [props.content])
   const components = useMemo(
     () => ({
       img: ({ src, alt }: { src?: string; alt?: string }) => (
@@ -150,7 +174,7 @@ export function MarkdownContent(props: {
         rehypePlugins={REHYPE_PLUGINS}
         components={components}
       >
-        {props.content}
+        {normalizedContent}
       </ReactMarkdown>
     </div>
   )

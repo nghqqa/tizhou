@@ -189,6 +189,33 @@
   object-fit: contain;
   border-radius: var(--tz-radius);
 }
+/* 数量关系 / 资料分析里的行内数学公式小图（formula-*.png）：保持行内自然排版，不强制换行居中 */
+.markdown img.tz-formula-img {
+  display: inline-block;
+  vertical-align: middle;
+  margin: 0 2px;
+  max-height: 2.35em;
+  width: auto;
+  border-radius: 2px;
+}
+:root:not([data-theme='light']) .markdown img.tz-formula-img {
+  filter: invert(0.88) hue-rotate(180deg);
+}
+/* 选词填空与语句填入的清晰横线（统一还原 \u00A0 隐形空格与 ___ 下划线） */
+.markdown .tz-blank {
+  display: inline-block;
+  min-width: 3.4em;
+  height: 1.05em;
+  margin: 0 0.25em;
+  vertical-align: -0.18em;
+  border-bottom: 1.5px solid var(--tz-ink);
+}
+.markdown .tz-blank.tz-blank--md {
+  min-width: 4.8em;
+}
+.markdown .tz-blank.tz-blank--lg {
+  min-width: 7.5em;
+}
 .markdown blockquote {
   margin: 12px 0;
   padding: 8px 16px;

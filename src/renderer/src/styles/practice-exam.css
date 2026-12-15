@@ -255,7 +255,7 @@
   max-width: none;
 }
 .option-content .option-image img,
-.option-button .markdown img {
+.option-button .markdown img:not(.tz-formula-img) {
   max-width: 260px;
   max-height: 220px;
   margin: 6px 0;

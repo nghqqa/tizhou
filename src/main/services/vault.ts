@@ -828,6 +828,7 @@ export class VaultService {
         '.png': 'image/png',
         '.jpg': 'image/jpeg',
         '.jpeg': 'image/jpeg',
+        '.jfif': 'image/jpeg',
         '.gif': 'image/gif',
         '.webp': 'image/webp'
       }[extname(file).toLowerCase()] ?? ''

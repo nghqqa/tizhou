@@ -64,6 +64,10 @@ export interface BuildBankReport {
   bankId: string
   vaultName: string
   questions: number
+  /** 跨题源精确去重后移除的重复题数（优先保留带分组/材料/详尽解析的版本，绝不拆分完整题组） */
+  deduplicatedQuestions: number
+  /** 高置信度自动补回句首缺失填空横线的题数 */
+  repairedLeadingBlanks: number
   documents: number
   /** 索引阶段被跳过或解析失败的 Markdown 文件数 */
   indexSkipped: number
@@ -165,17 +169,209 @@ function listUserTables(db: DatabaseSync): string[] {
   ).map((row) => row.name)
 }
 
+const ASKS_UNDERLINE_RE =
+  /(?:划横线|画横线|划线部分|画线部分|横线处|横线上|填入横线|填入划线|依次填入|画横线处|划横线处)/
+const HAS_VISIBLE_BLANK_RE =
+  /_{2,}|<u[\s>]|——|（\s*）|\(\s*\)|【\s*】|!\[|[\u00A0\u3000]{3,}|[\u00A0\u3000] [\u00A0\u3000]/i
+const LEADING_PUNCT_BLANK_RE = /^[，。、；：]/
+
+interface CatalogCleanupRow {
+  id: string
+  subject: string
+  source: string | null
+  stem: string
+  material: string | null
+  options_json: string | null
+  explanation: string | null
+  group_id: string | null
+}
+
+function sourceQualityRank(source: string | null): number {
+  const s = source ?? ''
+  if (s.startsWith('本地资料/OpenExam')) return 50
+  if (s.startsWith('开源真题/xingcezhenti')) return 30
+  if (s.startsWith('开源真题/kaogong-shuati')) return 20
+  if (s.startsWith('本地资料/kaogong-bank')) return 10
+  return 0
+}
+
+function normalizeQuestionSignature(row: CatalogCleanupRow): string {
+  const stemNorm = row.stem.replace(/\s+/g, '')
+  let optsNorm = ''
+  if (row.options_json) {
+    try {
+      const parsed = JSON.parse(row.options_json) as Array<{ text?: string; content?: string }>
+      if (Array.isArray(parsed)) {
+        optsNorm = parsed
+          .map((o) => String(o?.text ?? o?.content ?? '').replace(/\s+/g, ''))
+          .join('|')
+      }
+    } catch {
+      optsNorm = ''
+    }
+  }
+  return `${stemNorm}|${optsNorm}`
+}
+
+function scoreCanonicalCandidate(row: CatalogCleanupRow): number {
+  let score = 0
+  if (row.group_id) score += 10000
+  if (row.material && row.material.trim().length > 0) score += 1000
+  if (/!\[/.test(`${row.stem}\n${row.options_json ?? ''}\n${row.explanation ?? ''}`)) score += 200
+  score += sourceQualityRank(row.source)
+  score += Math.min((row.explanation ?? '').length, 5000) / 1000
+  return score
+}
+
+/**
+ * 发布期题库清洗：
+ * 1. 高置信度修补句首缺失横线（行测题干要求填入划线、整题无其他空白、且题干直接以 `，` / `。` 开头）；
+ * 2. 题组安全的跨题源精确去重：同题优先保留带 group_id / 材料 / 详尽解析的版本，绝不拆分不完整的资料分析题组。
+ */
+function sanitizeAndDeduplicateCatalog(db: DatabaseSync): {
+  repairedLeadingBlanks: number
+  deduplicatedQuestions: number
+} {
+  const rows = db
+    .prepare(
+      'SELECT id, subject, source, stem, material, options_json, explanation, group_id FROM questions ORDER BY id'
+    )
+    .all() as unknown as CatalogCleanupRow[]
+
+  // 1. 高置信度句首缺空修补
+  let repairedLeadingBlanks = 0
+  const updateStem = db.prepare('UPDATE questions SET stem = ? WHERE id = ?')
+  for (const row of rows) {
+    if (row.subject === 'shenlun') continue
+    const trimmed = row.stem.trimStart()
+    if (!LEADING_PUNCT_BLANK_RE.test(trimmed)) continue
+    if (!ASKS_UNDERLINE_RE.test(row.stem)) continue
+    const combined = `${row.stem}\n${row.material ?? ''}`
+    if (HAS_VISIBLE_BLANK_RE.test(combined)) continue
+    const repaired = `________${trimmed}`
+    updateStem.run(repaired, row.id)
+    row.stem = repaired
+    repairedLeadingBlanks += 1
+  }
+
+  // 2. 题组安全的跨题源精确去重
+  const bySignature = new Map<string, CatalogCleanupRow[]>()
+  const groupMembers = new Map<string, CatalogCleanupRow[]>()
+  for (const row of rows) {
+    if (row.group_id) {
+      const members = groupMembers.get(row.group_id) ?? []
+      members.push(row)
+      groupMembers.set(row.group_id, members)
+    }
+    const sig = normalizeQuestionSignature(row)
+    if (sig.length <= 20) continue
+    const list = bySignature.get(sig) ?? []
+    list.push(row)
+    bySignature.set(sig, list)
+  }
+
+  const idsToDelete = new Set<string>()
+  // 2a. 先删除独立重复题（无 group_id）：若簇内存在更优版本（含带 group_id 的版本），删除其余独立副本
+  for (const cluster of bySignature.values()) {
+    if (cluster.length <= 1) continue
+    const sorted = [...cluster].sort((a, b) => {
+      const diff = scoreCanonicalCandidate(b) - scoreCanonicalCandidate(a)
+      return diff !== 0 ? diff : a.id.localeCompare(b.id)
+    })
+    const keeper = sorted[0]!
+    for (const candidate of sorted.slice(1)) {
+      if (candidate.id === keeper.id) continue
+      if (!candidate.group_id) {
+        idsToDelete.add(candidate.id)
+      }
+    }
+  }
+
+  // 2b. 再做整组去重：只有当整个 group_id 的全部成员都能在另一个更高分的 group_id 中找到完全重复题时，才整组移除
+  const sigToGroups = new Map<string, Set<string>>()
+  for (const [sig, cluster] of bySignature.entries()) {
+    if (cluster.length <= 1) continue
+    for (const row of cluster) {
+      if (!row.group_id) continue
+      const set = sigToGroups.get(sig) ?? new Set<string>()
+      set.add(row.group_id)
+      sigToGroups.set(sig, set)
+    }
+  }
+
+  const groupRank = new Map<string, number>()
+  for (const [gid, members] of groupMembers.entries()) {
+    const totalScore =
+      members.length * 100000 + members.reduce((acc, m) => acc + scoreCanonicalCandidate(m), 0)
+    groupRank.set(gid, totalScore)
+  }
+
+  const deletedGroups = new Set<string>()
+  const sortedGroupIds = [...groupMembers.keys()].sort((a, b) => {
+    const diff = (groupRank.get(a) ?? 0) - (groupRank.get(b) ?? 0)
+    return diff !== 0 ? diff : b.localeCompare(a)
+  })
+  for (const gid of sortedGroupIds) {
+    const members = groupMembers.get(gid) ?? []
+    if (members.length === 0) continue
+    // 找同时覆盖本组所有成员题目的候选优胜组
+    let coveringGroups: Set<string> | null = null
+    for (const member of members) {
+      const sig = normalizeQuestionSignature(member)
+      const groupsWithSig = sigToGroups.get(sig)
+      if (!groupsWithSig || groupsWithSig.size <= 1) {
+        coveringGroups = null
+        break
+      }
+      const next = new Set<string>()
+      for (const other of groupsWithSig) {
+        if (other === gid || deletedGroups.has(other)) continue
+        const otherRank = groupRank.get(other) ?? 0
+        const selfRank = groupRank.get(gid) ?? 0
+        const isStrictlyBetter =
+          otherRank > selfRank || (otherRank === selfRank && other.localeCompare(gid) < 0)
+        if (isStrictlyBetter && (coveringGroups === null || coveringGroups.has(other))) {
+          next.add(other)
+        }
+      }
+      if (next.size === 0) {
+        coveringGroups = null
+        break
+      }
+      coveringGroups = next
+    }
+    if (coveringGroups && coveringGroups.size > 0) {
+      deletedGroups.add(gid)
+      for (const member of members) idsToDelete.add(member.id)
+    }
+  }
+
+  if (idsToDelete.size > 0) {
+    const del = db.prepare('DELETE FROM questions WHERE id = ?')
+    for (const id of idsToDelete) del.run(id)
+  }
+
+  return { repairedLeadingBlanks, deduplicatedQuestions: idsToDelete.size }
+}
+
 /**
  * 把 VaultService 的索引结果整理成可发布的只读题库：
  * 1. 文件路径与题库路径去掉构建机目录信息；2. 题库 ID 换成稳定的发布 ID；
- * 3. 裁掉全部用户表（作答、错题、凭据等），只保留 CATALOG_TABLES；4. 写入内容指纹与发布信息。
+ * 3. 裁掉全部用户表（作答、错题、凭据等），只保留 CATALOG_TABLES；4. 清洗缺空与跨源重复题；
+ * 5. 写入内容指纹与发布信息。
  */
 function publishCatalog(params: {
   buildPath: string
   realRoot: string
   bankId: string
   builtAt: string
-}): { fingerprint: string; questions: number; documents: number } {
+}): {
+  fingerprint: string
+  questions: number
+  documents: number
+  deduplicatedQuestions: number
+  repairedLeadingBlanks: number
+} {
   const db = openDatabase(params.buildPath)
   try {
     // 改写题库 ID 要同时动主键与外键，先关外键，改完用 foreign_key_check 兜底
@@ -219,6 +415,14 @@ function publishCatalog(params: {
       }
     })
 
+    let cleanupStats = { repairedLeadingBlanks: 0, deduplicatedQuestions: 0 }
+    runInTransaction(db, () => {
+      cleanupStats = sanitizeAndDeduplicateCatalog(db)
+      db.exec(
+        'UPDATE vault_registry SET question_count = (SELECT COUNT(*) FROM questions), document_count = (SELECT COUNT(*) FROM documents)'
+      )
+    })
+
     if (db.prepare('PRAGMA foreign_key_check').all().length > 0)
       throw new Error('题库归一化后外键校验未通过，已中止发布')
     const fingerprint = computeBankFingerprint(db, parseVersion)
@@ -237,7 +441,13 @@ function publishCatalog(params: {
       Number(
         (db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count
       )
-    return { fingerprint, questions: count('questions'), documents: count('documents') }
+    return {
+      fingerprint,
+      questions: count('questions'),
+      documents: count('documents'),
+      deduplicatedQuestions: cleanupStats.deduplicatedQuestions,
+      repairedLeadingBlanks: cleanupStats.repairedLeadingBlanks
+    }
   } finally {
     db.close()
   }
@@ -510,6 +720,8 @@ export function buildBank(options: BuildBankOptions): BuildBankReport {
       bankId,
       vaultName: basename(realRoot),
       questions: published.questions,
+      deduplicatedQuestions: published.deduplicatedQuestions,
+      repairedLeadingBlanks: published.repairedLeadingBlanks,
       documents: published.documents,
       indexSkipped: indexResult.skipped,
       indexWarnings: indexResult.warnings,
@@ -554,7 +766,7 @@ export function formatBuildReport(report: BuildBankReport): string {
   const lines = [
     '题舟题库发布完成',
     `  发布 ID      ${report.bankId}`,
-    `  题目         ${numberFormat.format(report.questions)}`,
+    `  题目         ${numberFormat.format(report.questions)}（去重移除 ${numberFormat.format(report.deduplicatedQuestions)}，补回句首横线 ${numberFormat.format(report.repairedLeadingBlanks)}）`,
     `  文档         ${numberFormat.format(report.documents)}`,
     `  索引跳过     ${numberFormat.format(report.indexSkipped)} 个文件（告警 ${numberFormat.format(report.indexWarnings.length)} 条）`,
     `  图片引用     ${numberFormat.format(report.assetReferences)} 处`,

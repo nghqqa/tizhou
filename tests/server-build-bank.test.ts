@@ -413,4 +413,106 @@ describe('server:build-bank（题库发布管线）', () => {
     expect(existsSync(join(fixture.dir, 'cli-out', 'catalog.sqlite'))).toBe(true)
     expect(lines.at(-1) ?? '').toContain('题舟题库发布完成')
   })
+
+  it('放行 .jfif 图片、补回句首缺失横线、并做题组安全的跨源精确去重', () => {
+    fixture.write('attachments/photo.jfif', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]))
+    fixture.write(
+      'xingce/cleanup.md',
+      [
+        '---',
+        'id: q-jfif-and-blank',
+        'subject: xingce',
+        'category: 言语理解与表达',
+        'type: single',
+        'answer: A',
+        '---',
+        '，这是句首缺横线的示例题，附图 ![说明](../attachments/photo.jfif)。填入画横线部分最恰当的一项是：',
+        '',
+        '- A. 选项甲',
+        '- B. 选项乙',
+        '- C. 选项丙',
+        '- D. 选项丁',
+        '',
+        '### 解析',
+        '示例解析内容。'
+      ].join('\n')
+    )
+    // 写两道完全重复的独立题，其中一份解析更详尽；验证去重只留 1 份且保留解析更长的一份
+    for (const [id, exp] of [
+      ['q-dup-short', '短解析'],
+      ['q-dup-long', '这是一段明显更长更详尽的参考解析内容，用于验证去重优先保留。']
+    ]) {
+      fixture.write(
+        `xingce/${id}.md`,
+        [
+          '---',
+          `id: ${id}`,
+          'subject: xingce',
+          'category: 言语理解与表达',
+          'type: single',
+          'answer: B',
+          '---',
+          '这是一道用于测试发布期精确去重逻辑的独立样例题干，长度足够触发去重规则。',
+          '',
+          '- A. 干扰项一',
+          '- B. 正确项二',
+          '- C. 干扰项三',
+          '- D. 干扰项四',
+          '',
+          '### 解析',
+          exp
+        ].join('\n')
+      )
+    }
+    // 另写一道不带图的纯句首缺横线题（带图题因为有 `![]` 不自动补横线，纯文字题才补）
+    fixture.write(
+      'xingce/lead-blank.md',
+      [
+        '---',
+        'id: q-lead-blank',
+        'subject: xingce',
+        'category: 言语理解与表达',
+        'type: single',
+        'answer: A',
+        '---',
+        '。我国古代先贤提出了民为邦本的理念。填入画横线部分最恰当的一项是：',
+        '',
+        '- A. 选项一',
+        '- B. 选项二',
+        '- C. 选项三',
+        '- D. 选项四',
+        '',
+        '### 解析',
+        '解析。'
+      ].join('\n')
+    )
+
+    const report = buildBank({ vaultPath: fixture.root, outDir })
+    expect(report.repairedLeadingBlanks).toBe(1)
+    expect(report.deduplicatedQuestions).toBe(1)
+
+    const manifest = readManifest(outDir)
+    expect(manifest.assets['attachments/photo.jfif']?.mime).toBe('image/jpeg')
+
+    const db = new DatabaseSync(join(outDir, 'catalog.sqlite'), { readOnly: true })
+    try {
+      const leadRow = db
+        .prepare("SELECT stem FROM questions WHERE id LIKE '%:q-lead-blank'")
+        .get() as { stem: string }
+      expect(leadRow.stem.startsWith('________。我国古代先贤')).toBe(true)
+
+      const dupRows = db
+        .prepare("SELECT id, explanation FROM questions WHERE id LIKE '%:q-dup-%'")
+        .all() as Array<{ id: string; explanation: string }>
+      expect(dupRows).toHaveLength(1)
+      expect(dupRows[0]?.id).toContain(':q-dup-long')
+
+      const vaultRow = db.prepare('SELECT question_count FROM vault_registry LIMIT 1').get() as {
+        question_count: number
+      }
+      expect(vaultRow.question_count).toBe(report.questions)
+    } finally {
+      db.close()
+    }
+  })
 })

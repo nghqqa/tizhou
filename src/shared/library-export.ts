@@ -1,5 +1,6 @@
 import type { QuestionLibraryExportParams, QuestionLibraryItem } from './contracts'
 import { localDateString } from './datetime'
+import { isFormulaAssetPath, renderBlanksInEscapedPlainText } from './question-markdown'
 
 const TAB_LABELS: Record<QuestionLibraryExportParams['tab'], string> = {
   wrong: '错题本',
@@ -312,9 +313,17 @@ function renderSafePdfRichText(
   let lastIdx = 0
   let match: RegExpExecArray | null
 
+  const pushPlain = (segment: string): void => {
+    const html = segment
+      .split(/\r?\n/)
+      .map((line) => renderBlanksInEscapedPlainText(escapeHtml(line)))
+      .join('<br>')
+    parts.push(html)
+  }
+
   while ((match = imgRe.exec(text)) !== null) {
     if (match.index > lastIdx) {
-      parts.push(escapeHtml(text.slice(lastIdx, match.index)).replace(/\r?\n/g, '<br>'))
+      pushPlain(text.slice(lastIdx, match.index))
     }
     const alt = match[1] ?? ''
     const assetPath = (match[2] ?? '')
@@ -327,7 +336,8 @@ function renderSafePdfRichText(
         ? resolveAssetUrl(sourceFilePath, assetPath)
         : null
     if (resolved && isEmbeddableImageUrl(resolved)) {
-      parts.push(`<img class="pdf-img" src="${escapeHtml(resolved)}" alt="${escapeHtml(alt)}" />`)
+      const cls = isFormulaAssetPath(assetPath) ? 'pdf-img pdf-formula-img' : 'pdf-img'
+      parts.push(`<img class="${cls}" src="${escapeHtml(resolved)}" alt="${escapeHtml(alt)}" />`)
     } else {
       parts.push(`<span class="img-placeholder">[附图：${escapeHtml(alt || assetPath)}]</span>`)
     }
@@ -335,7 +345,7 @@ function renderSafePdfRichText(
   }
 
   if (lastIdx < text.length) {
-    parts.push(escapeHtml(text.slice(lastIdx)).replace(/\r?\n/g, '<br>'))
+    pushPlain(text.slice(lastIdx))
   }
   return parts.join('')
 }
@@ -564,6 +574,22 @@ export function renderQuestionLibraryPdfHtml(
       margin: 6px 0;
       object-fit: contain;
     }
+    .pdf-img.pdf-formula-img {
+      display: inline-block;
+      vertical-align: middle;
+      margin: 0 2px;
+      max-height: 2.1em;
+    }
+    .pdf-blank {
+      display: inline-block;
+      min-width: 3.2em;
+      height: 1em;
+      margin: 0 0.2em;
+      vertical-align: -0.15em;
+      border-bottom: 1px solid #1c1917;
+    }
+    .pdf-blank.tz-blank--md { min-width: 4.5em; }
+    .pdf-blank.tz-blank--lg { min-width: 6.8em; }
     .pdf-opt-img { max-height: 92px; }
     .img-placeholder { color: #78716c; font-size: 9pt; }
     .answer {
