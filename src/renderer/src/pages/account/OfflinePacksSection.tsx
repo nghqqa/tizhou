@@ -137,7 +137,7 @@ export function OfflinePacksSection(): React.JSX.Element | null {
   const pending = snapshot?.pendingCount ?? 0
 
   return (
-    <section className="section">
+    <section className="section" id="offline-packs">
       <div className="section-heading">
         <div>
           <h2>离线题包</h2>

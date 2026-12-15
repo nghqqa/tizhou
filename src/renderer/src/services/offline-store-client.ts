@@ -19,7 +19,9 @@ export function startOfflineStore(): Promise<OfflineStore | undefined> {
         const created = new OfflineStore({
           storage: openIndexedDbStorage(),
           // 回传走传输层本身：它抛出的错误带 kind，离线存储据此决定重试还是放弃
-          send: (request) => getTransport().invoke(request)
+          send: (request) => getTransport().invoke(request),
+          // 联网状态必须接上：断网时题干与选项里的图片才改用本地缓存，界面也才显示得出「离线」
+          isOnline: () => navigator.onLine
         })
         created.start(transport)
         // 先碰一次存储：IndexedDB 打不开（被禁用、隐私模式）会在这里暴露

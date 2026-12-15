@@ -1,11 +1,14 @@
 import { create } from 'zustand'
 import type { AppSettings, BootstrapData } from '@shared/contracts'
 import { invoke } from './api'
+import { TransportError } from './transport/http-transport'
 
 interface AppState {
   data?: BootstrapData
   loading: boolean
   error?: string
+  /** 初始化失败是因为连不上服务器：网页端此时仍可打开已缓存的离线题包 */
+  offline: boolean
   toast?: string
   zenMode: boolean
   isFullscreen: boolean
@@ -26,15 +29,21 @@ let toastTimer: ReturnType<typeof setTimeout> | undefined
 
 export const useAppStore = create<AppState>((set, get) => ({
   loading: true,
+  offline: false,
   zenMode: false,
   isFullscreen: false,
   async initialize() {
     set({ loading: true, error: undefined })
     try {
       const data = await invoke<BootstrapData>({ method: 'bootstrap' })
-      set({ data, loading: false })
+      set({ data, loading: false, offline: false })
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : '应用初始化失败', loading: false })
+      set({
+        error: error instanceof Error ? error.message : '应用初始化失败',
+        loading: false,
+        // 只有网络没通才算离线；服务端报错时照旧显示失败页
+        offline: error instanceof TransportError && error.kind === 'network'
+      })
     }
   },
   async refreshDashboard() {

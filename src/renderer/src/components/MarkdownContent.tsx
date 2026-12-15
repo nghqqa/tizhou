@@ -7,6 +7,7 @@ import type { Schema } from 'hast-util-sanitize'
 import remarkGfm from 'remark-gfm'
 import type { PluggableList } from 'unified'
 import { invoke } from '../api'
+import { getOfflineStore } from '../services/offline-store-client'
 import { getCapabilities, getTransport } from '../transport'
 
 // 插件与组件映射必须是稳定引用：内联字面量会让 react-markdown 在每次父组件
@@ -55,6 +56,8 @@ function HttpAssetImage(props: {
 }): React.JSX.Element {
   // 只记录加载失败的 src：换图后自动脱离旧错误态，不残留
   const [failure, setFailure] = useState<{ src: string } | null>(null)
+  // 远程取不到时改用的本地缓存地址（离线题包存在 IndexedDB 里的图）
+  const [fallback, setFallback] = useState<{ src: string; url: string } | null>(null)
   const { src, alt, sourceFilePath } = props
   if (!src) return <span className="muted">正在读取图片：{alt || '未命名图片'}</span>
   if (failure?.src === src) return <span className="muted">图片不可用：{alt || src}</span>
@@ -64,12 +67,19 @@ function HttpAssetImage(props: {
   if (!sourceFilePath || /^[a-z][a-z0-9+.-]*:/i.test(src)) {
     return <span className="muted">图片不可用：{alt || src}</span>
   }
+  const remoteUrl = getTransport().resolveAssetUrl(sourceFilePath, src)
+  const imageUrl = fallback?.src === src ? fallback.url : remoteUrl
   return (
     <img
-      src={getTransport().resolveAssetUrl(sourceFilePath, src)}
+      src={imageUrl}
       alt={alt ?? ''}
       loading="lazy"
-      onError={() => setFailure({ src })}
+      onError={() => {
+        // 断网时传输层已经直接给了本地地址；这里兜住「浏览器报告在线但远程其实取不到」的情况
+        const cached = getOfflineStore()?.cachedAssetUrl(remoteUrl, true)
+        if (cached && cached !== imageUrl) setFallback({ src, url: cached })
+        else setFailure({ src })
+      }}
     />
   )
 }

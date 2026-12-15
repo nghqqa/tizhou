@@ -59,6 +59,16 @@ export function downloadTextFile(
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
+/** 把 HTML 写成 Blob 供页内 iframe 预览：打印弹窗被浏览器拦截时的兜底通道。
+ *  地址用完必须调 revokePrintPreviewUrl 回收，否则 Blob 一直占着内存 */
+export function createPrintPreviewUrl(html: string): string {
+  return URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }))
+}
+
+export function revokePrintPreviewUrl(url: string): void {
+  URL.revokeObjectURL(url)
+}
+
 /** 打印视图就绪的轮询间隔与上限：文档 complete 且附图全部加载完才唤起打印 */
 const PRINT_READY_POLL_MS = 80
 const PRINT_READY_TIMEOUT_MS = 20_000
@@ -114,9 +124,12 @@ function resolveExportAssetUrl(sourceFilePath: string, assetPath: string): strin
 }
 
 /** 网页端题单导出：数据取自白名单内的 questions.library（limit 放宽到 500），
- *  在浏览器侧渲染内容并触发下载或打印视图，不依赖桌面专属的写盘 RPC */
+ *  在浏览器侧渲染内容并触发下载或打印视图，不依赖桌面专属的写盘 RPC。
+ *  onBlocked：打印弹窗被浏览器拦截时的回调（拿到已生成的 HTML，供页内打印预览复用），
+ *  桌面端不传则维持「只提示用户放行弹窗」的原行为 */
 export async function exportQuestionLibraryOnWeb(
-  params: QuestionLibraryExportParams
+  params: QuestionLibraryExportParams,
+  onBlocked?: (html: string) => void
 ): Promise<WebLibraryExportResult> {
   const items = await invoke<QuestionLibraryItem[]>({
     method: 'questions.library',
@@ -134,9 +147,11 @@ export async function exportQuestionLibraryOnWeb(
     throw new Error('当前筛选下没有可导出的题目')
   }
   if (webExportOutcomeKind(params.format) === 'print-view') {
-    const opened = openPrintView(
-      renderQuestionLibraryPdfHtml(items, params, { resolveAssetUrl: resolveExportAssetUrl })
-    )
+    const html = renderQuestionLibraryPdfHtml(items, params, {
+      resolveAssetUrl: resolveExportAssetUrl
+    })
+    const opened = openPrintView(html)
+    if (!opened) onBlocked?.(html)
     return opened ? { kind: 'print-view' } : { kind: 'print-blocked' }
   }
   const fileName = libraryExportFileName(params)

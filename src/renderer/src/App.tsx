@@ -28,14 +28,22 @@ import { useAuthStore } from './services/auth-store'
 import { invoke } from './api'
 import { filterNavGroups } from './nav-items'
 import { hasOpenModal, isEditableTarget, isMacPlatform } from './services/shortcuts'
+import { resolveActiveTab } from './services/shell-mode'
+import { applyThemeColor } from './services/theme-color'
 import { getUpdateReminderState, normalizeVersionTag } from './services/update-reminder'
+import { installKeyboardInset } from './services/viewport'
 import { getCapabilities, getTransport } from './transport'
 import { LoadingState } from './components/ui'
 import { CommandPalette } from './components/CommandPalette'
 import { MarkdownContent } from './components/MarkdownContent'
+import { OfflineBanner } from './components/OfflineBanner'
 import { RouteErrorBoundary } from './components/RouteErrorBoundary'
 import { ShortcutHelpDialog } from './components/ShortcutHelpDialog'
 import { SpeedCalcWarmupDialog } from './components/SpeedCalcWarmupDialog'
+import { TabBar } from './components/TabBar'
+import { useResolvedTheme } from './hooks/useResolvedTheme'
+import { useShellMode, useSyncShellMode } from './hooks/useShellMode'
+import { OfflineBootScreen } from './pages/me/OfflineBootScreen'
 
 const DashboardPage = lazy(() =>
   import('./pages/DashboardPage').then((module) => ({ default: module.DashboardPage }))
@@ -95,11 +103,15 @@ const SettingsPage = lazy(() =>
 const AccountPage = lazy(() =>
   import('./pages/account/AccountPage').then((module) => ({ default: module.AccountPage }))
 )
+const MePage = lazy(() =>
+  import('./pages/me/MePage').then((module) => ({ default: module.MePage }))
+)
 function AppShell(): React.JSX.Element {
   const {
     data,
     loading,
     error,
+    offline,
     toast,
     zenMode,
     isFullscreen,
@@ -131,16 +143,10 @@ function AppShell(): React.JSX.Element {
   const isMac = isMacPlatform()
   const capabilities = getCapabilities()
   const navGroups = filterNavGroups(capabilities)
-  const isDark =
-    data?.settings.theme === 'light'
-      ? false
-      : data?.settings.theme === 'system'
-        ? window.matchMedia('(prefers-color-scheme: dark)').matches
-        : true
-
-  const toggleTheme = (): void => {
-    void updateSettings({ theme: isDark ? 'light' : 'dark' })
-  }
+  // 底部 Tab 的移动壳只在网页端与 App 端的窄视口出现；桌面端无论多窄都是侧栏形态
+  const mobileShell = useShellMode() === 'mobile'
+  const activeTab = resolveActiveTab(location.pathname)
+  const { isDark, toggleTheme } = useResolvedTheme()
 
   useEffect(() => {
     if (!capabilities.nativeFullscreen) return () => {}
@@ -367,6 +373,14 @@ function AppShell(): React.JSX.Element {
     )
   }
   if (!data) {
+    // 网页端断网冷启动：工作台拿不到，但离线题包在本机，直接摆出来让人能继续练
+    if (offline && capabilities.offlinePacks) {
+      return (
+        <div className="app-shell is-offline">
+          <OfflineBootScreen onRetry={() => void initialize()} />
+        </div>
+      )
+    }
     return (
       <div className="boot-screen">
         <MessageBar intent="error">
@@ -507,12 +521,15 @@ function AppShell(): React.JSX.Element {
               onClick={() => setZenMode(false)}
             >
               <ArrowsInSimpleIcon size={13} aria-hidden />
-              <span>退出专注 ({isMac ? '⌥Z' : 'Alt+Z'})</span>
+              <span>
+                退出专注 <kbd className="shortcut-kbd">({isMac ? '⌥Z' : 'Alt+Z'})</kbd>
+              </span>
             </button>
           </div>
         </div>
       )}
       <main className="workspace" id="main-content">
+        <OfflineBanner />
         {error && (
           <div className="global-message">
             <MessageBar intent="error">
@@ -642,6 +659,8 @@ function AppShell(): React.JSX.Element {
                 path="/account"
                 element={capabilities.accountSync ? <AccountPage /> : <Navigate to="/" replace />}
               />
+              {/* 「我的」是底部 Tab 的聚合页：侧栏形态下所有入口都在侧栏里，深链过来就回首页 */}
+              <Route path="/me" element={mobileShell ? <MePage /> : <Navigate to="/" replace />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </RouteErrorBoundary>
@@ -652,6 +671,7 @@ function AppShell(): React.JSX.Element {
           </div>
         )}
       </main>
+      {mobileShell && <TabBar activeTab={activeTab} />}
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
@@ -808,24 +828,22 @@ function StatusIndicator({ builtin }: { builtin: boolean }): React.JSX.Element {
 export function App(): React.JSX.Element {
   const settings = useAppStore((state) => state.data?.settings)
   const syncSettings = useAppStore((state) => state.syncSettings)
-  const [systemDark, setSystemDark] = useState(
-    () => window.matchMedia('(prefers-color-scheme: dark)').matches
-  )
-  useEffect(() => {
-    const media = window.matchMedia('(prefers-color-scheme: dark)')
-    const update = (event: MediaQueryListEvent): void => setSystemDark(event.matches)
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [])
+  const { isDark } = useResolvedTheme()
+  // 壳形态写进 <html data-shell>，移动端的样式都挂在它上面
+  useSyncShellMode()
   useEffect(() => {
     return getTransport().onSettingsUpdated(syncSettings)
   }, [syncSettings])
-  const isDark =
-    settings?.theme === 'light' ? false : settings?.theme === 'system' ? systemDark : true
+  // 网页端与 App 端：软键盘弹出时把应用壳的高度减去键盘占用的高度（桌面端没有软键盘）
+  useEffect(() => {
+    if (getCapabilities().target === 'desktop') return () => {}
+    return installKeyboardInset()
+  }, [])
   const theme = useMemo(() => (isDark ? darkTheme : lightTheme), [isDark])
   useEffect(() => {
     document.documentElement.dataset.theme = isDark ? 'dark' : 'light'
     document.documentElement.dataset.reduceMotion = settings?.reduceMotion ? 'true' : 'false'
+    applyThemeColor(isDark)
   }, [isDark, settings?.reduceMotion])
   return (
     <FluentProvider theme={theme} className="app-provider">

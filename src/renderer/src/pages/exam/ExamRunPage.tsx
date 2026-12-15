@@ -10,7 +10,9 @@ import {
   ClockIcon,
   ColumnsIcon,
   FlagIcon,
-  PaintBrushIcon
+  PaintBrushIcon,
+  SquaresFourIcon,
+  TableIcon
 } from '@phosphor-icons/react'
 import type { ExamSession, Question } from '@shared/contracts'
 import { formatShenlunMaterialParagraphs, splitShenlunMaterialBlocks } from '@shared/shenlun'
@@ -26,8 +28,10 @@ import {
   suggestedModuleSeconds
 } from '@shared/study-constants'
 import { formatDate, invoke } from '../../api'
+import { BottomSheet } from '../../components/BottomSheet'
 import { HighlightableMaterial } from '../../components/HighlightableMaterial'
 import { MarkdownContent } from '../../components/MarkdownContent'
+import { MobileMaterialSheet } from '../../components/MobileMaterialSheet'
 import {
   QuestionNavigatorGrid,
   buildOrderedModuleIndices
@@ -54,6 +58,7 @@ import {
   useLocalStorageState,
   writeLocalStorageJson
 } from '../../hooks/useLocalStorageState'
+import { useMobileShell } from '../../hooks/useShellMode'
 import { EssaySaveController, ExamAnswerSaveController } from '../../services/exam-essay-save'
 import { hasOpenModal } from '../../services/shortcuts'
 import { extractWordLimit } from '../../services/study-helpers'
@@ -85,6 +90,7 @@ export function ExamRunPage(): React.JSX.Element {
   const refresh = useAppStore((state) => state.refreshDashboard)
   const zenMode = useAppStore((state) => state.zenMode)
   const toggleZenMode = useAppStore((state) => state.toggleZenMode)
+  const mobile = useMobileShell()
   const [exam, setExam] = useState<ExamSession>()
   const [questions, setQuestions] = useState<Question[]>([])
   const [index, setIndex] = useState(0)
@@ -93,6 +99,8 @@ export function ExamRunPage(): React.JSX.Element {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [finishing, setFinishing] = useState(false)
   const [showScratchpad, setShowScratchpad] = useState(false)
+  const [materialOpen, setMaterialOpen] = useState(false)
+  const [sheetOpen, setSheetOpen] = useState(false)
   const [saveStatus, setSaveStatus] = useState<'idle' | 'dirty' | 'saving' | 'saved' | 'error'>(
     'idle'
   )
@@ -574,6 +582,16 @@ export function ExamRunPage(): React.JSX.Element {
     setShenlunMaterialTab('all')
   }, [current?.id])
 
+  // 换到不同材料组时自动收起材料抽屉；同一材料内切小问（材料相同）不收起，保持阅读位置
+  const prevMaterialQuestionRef = useRef<Question | undefined>(undefined)
+  useEffect(() => {
+    const prevQuestion = prevMaterialQuestionRef.current
+    if (prevQuestion && current && !isSameExamMaterialGroup(prevQuestion, current)) {
+      setMaterialOpen(false)
+    }
+    prevMaterialQuestionRef.current = current
+  }, [current?.id])
+
   useEffect(() => {
     setCardAlertDismissed(false)
   }, [exam?.id])
@@ -631,11 +649,66 @@ export function ExamRunPage(): React.JSX.Element {
       if (isSameExamMaterialGroup(current, q)) siblingIndices.push(qIdx)
     })
   }
-  const useSplit = Boolean(current.material && materialSplit)
+  // mobile 没有左右分栏：长材料统一收进吸顶材料抽屉
+  const useSplit = Boolean(!mobile && current.material && materialSplit)
   const examMaterialKey =
     siblingIndices.length > 1
       ? `exam-${exam.id}-mat-${questions[siblingIndices[0]!]!.id}`
       : `exam-${exam.id}-q-${current.id}`
+
+  // 申论给定资料分块与同材料「第 N 问」切换条：桌面嵌在材料头部，mobile 挪进吸顶材料抽屉的栏右侧
+  const shenlunBlocks =
+    exam.subject === 'shenlun' && current.material
+      ? splitShenlunMaterialBlocks(current.material)
+      : []
+  const shenlunActiveBlock =
+    typeof shenlunMaterialTab === 'number' && shenlunBlocks[shenlunMaterialTab]
+      ? shenlunBlocks[shenlunMaterialTab]!
+      : null
+  const shenlunDisplayedMaterial = formatShenlunMaterialParagraphs(
+    shenlunActiveBlock ? shenlunActiveBlock.raw : (current.material ?? '')
+  )
+  const xingceSiblingTabs =
+    siblingIndices.length > 1 ? (
+      <div className="material-sibling-tabs">
+        {siblingIndices.map((qIdx, order) => {
+          const sib = questions[qIdx]!
+          const hasAns = (exam.answers[sib.id]?.answer ?? []).some((v) => v.trim())
+          return (
+            <button
+              key={sib.id}
+              type="button"
+              className={`material-sibling-tab${qIdx === index ? ' is-active' : ''}${hasAns ? ' is-correct' : ''}`}
+              onClick={() => setIndex(qIdx)}
+            >
+              第 {order + 1} 问
+            </button>
+          )
+        })}
+      </div>
+    ) : null
+  const shenlunBlockTabs =
+    shenlunBlocks.length >= 2 ? (
+      <div className="material-sibling-tabs">
+        <button
+          type="button"
+          className={`material-sibling-tab${shenlunMaterialTab === 'all' ? ' is-active' : ''}`}
+          onClick={() => setShenlunMaterialTab('all')}
+        >
+          全部({shenlunBlocks.length})
+        </button>
+        {shenlunBlocks.map((blk, bIdx) => (
+          <button
+            key={`${blk.title}-${bIdx}`}
+            type="button"
+            className={`material-sibling-tab${shenlunMaterialTab === bIdx ? ' is-active' : ''}`}
+            onClick={() => setShenlunMaterialTab(bIdx)}
+          >
+            {blk.title}
+          </button>
+        ))}
+      </div>
+    ) : null
 
   const activeModuleName = normalizeXingceModule(current.category)
   const activeModuleGroup = moduleGroups.find((g) => g.moduleName === activeModuleName)
@@ -670,89 +743,188 @@ export function ExamRunPage(): React.JSX.Element {
   return (
     <div className="page">
       <div className="exam-zen-hide">
+        {/* mobile 下页头只留标题：描述文案在 390px 宽会挤占倒计时条上方的纵向空间 */}
         <PageHeader
           eyebrow="训练 · 模考进行中"
           title={title}
-          description={`开始于 ${formatDate(exam.startedAt)}，答案会自动保存。`}
+          description={
+            mobile ? undefined : `开始于 ${formatDate(exam.startedAt)}，答案会自动保存。`
+          }
         />
       </div>
-      <div className="exam-sticky-bar">
-        <div className="exam-sticky-left">
-          <span className={`pill ${seconds < 300 ? 'negative' : ''}`}>
-            <ClockIcon /> {timeText}
-          </span>
-          {exam.subject === 'xingce' && (
-            <span
-              className={`pill ${activeModuleOvertime ? 'warning' : ''}`}
-              title={`「${activeModuleName}」建议配速约 ${Math.round(activeModuleSuggestedSeconds / 60)} 分钟`}
-            >
-              {activeModuleName} {Math.floor(activeModuleSpentSeconds / 60)}/
-              {Math.round(activeModuleSuggestedSeconds / 60)}分
+      {mobile ? (
+        <div className="exam-sticky-bar" data-testid="exam-topbar">
+          <div className="exam-topbar-row">
+            <span className={`pill exam-topbar-clock${seconds < 300 ? ' negative' : ''}`}>
+              <ClockIcon /> {timeText}
             </span>
-          )}
-          <span
-            className="muted"
-            title={
-              showAnswerPosition
-                ? '顺位为个人作答顺序中的位置，卷面第 N 题为试卷原始题号'
-                : undefined
-            }
-          >
-            {showAnswerPosition
-              ? `${answerPositionLabel} · 已答 ${answered} 题`
-              : `第 ${index + 1} / ${questions.length} 题 · 已答 ${answered} 题`}
-          </span>
+            <div className="exam-topbar-actions">
+              <Button
+                size="small"
+                appearance={showScratchpad ? 'secondary' : 'outline'}
+                icon={<PaintBrushIcon />}
+                aria-label="草稿纸"
+                title="打开/收起考场草稿纸 (S / Alt+D)"
+                onClick={() => setShowScratchpad((value) => !value)}
+              />
+              <Button
+                appearance="primary"
+                data-testid="exam-submit"
+                onClick={() => setConfirmOpen(true)}
+              >
+                交卷
+              </Button>
+            </div>
+          </div>
+          <div className="exam-topbar-info">
+            {exam.subject === 'xingce' && (
+              <span
+                className={`pill ${activeModuleOvertime ? 'warning' : ''}`}
+                title={`「${activeModuleName}」建议配速约 ${Math.round(activeModuleSuggestedSeconds / 60)} 分钟`}
+              >
+                {activeModuleName} {Math.floor(activeModuleSpentSeconds / 60)}/
+                {Math.round(activeModuleSuggestedSeconds / 60)}分
+              </span>
+            )}
+            <span
+              className="muted"
+              title={
+                showAnswerPosition
+                  ? '顺位为个人作答顺序中的位置，卷面第 N 题为试卷原始题号'
+                  : undefined
+              }
+            >
+              {showAnswerPosition
+                ? `${answerPositionLabel} · 已答 ${answered} 题`
+                : `第 ${index + 1} / ${questions.length} 题 · 已答 ${answered} 题`}
+            </span>
+          </div>
         </div>
-        <div className="exam-sticky-right">
-          {exam.subject === 'shenlun' && (
+      ) : (
+        <div className="exam-sticky-bar">
+          <div className="exam-sticky-left">
+            <span className={`pill ${seconds < 300 ? 'negative' : ''}`}>
+              <ClockIcon /> {timeText}
+            </span>
+            {exam.subject === 'xingce' && (
+              <span
+                className={`pill ${activeModuleOvertime ? 'warning' : ''}`}
+                title={`「${activeModuleName}」建议配速约 ${Math.round(activeModuleSuggestedSeconds / 60)} 分钟`}
+              >
+                {activeModuleName} {Math.floor(activeModuleSpentSeconds / 60)}/
+                {Math.round(activeModuleSuggestedSeconds / 60)}分
+              </span>
+            )}
+            <span
+              className="muted"
+              title={
+                showAnswerPosition
+                  ? '顺位为个人作答顺序中的位置，卷面第 N 题为试卷原始题号'
+                  : undefined
+              }
+            >
+              {showAnswerPosition
+                ? `${answerPositionLabel} · 已答 ${answered} 题`
+                : `第 ${index + 1} / ${questions.length} 题 · 已答 ${answered} 题`}
+            </span>
+          </div>
+          <div className="exam-sticky-right">
+            {exam.subject === 'shenlun' && (
+              <Button
+                size="small"
+                appearance={snippetOpen ? 'secondary' : 'outline'}
+                icon={<BookBookmarkIcon />}
+                onClick={() => setSnippetOpen((v) => !v)}
+              >
+                规范词/金句
+              </Button>
+            )}
             <Button
               size="small"
-              appearance={snippetOpen ? 'secondary' : 'outline'}
-              icon={<BookBookmarkIcon />}
-              onClick={() => setSnippetOpen((v) => !v)}
+              appearance={zenMode ? 'secondary' : 'outline'}
+              icon={zenMode ? <ArrowsInSimpleIcon /> : <ArrowsOutSimpleIcon />}
+              title="切换沉浸专注视野（折叠侧栏与页头 · Alt+Z）"
+              onClick={toggleZenMode}
             >
-              规范词/金句
+              {zenMode ? '退出专注' : '专注'}
             </Button>
-          )}
+            {exam.subject === 'xingce' && exam.durationMinutes >= 15 && (
+              <Button
+                size="small"
+                appearance={cardAlertEnabled ? 'secondary' : 'outline'}
+                icon={<BellRingingIcon />}
+                aria-pressed={cardAlertEnabled}
+                title="剩余 ≤5 分钟时提醒停止死磕难题并核对空白题"
+                onClick={() => setCardAlertEnabled((value) => !value)}
+              >
+                涂卡提醒
+              </Button>
+            )}
+            <Button
+              size="small"
+              appearance={showScratchpad ? 'secondary' : 'outline'}
+              icon={<PaintBrushIcon />}
+              title="打开/收起考场草稿纸 (S / Alt+D)"
+              onClick={() => setShowScratchpad((value) => !value)}
+            >
+              草稿纸
+            </Button>
+            <Button
+              appearance="primary"
+              data-testid="exam-submit"
+              onClick={() => setConfirmOpen(true)}
+            >
+              交卷
+            </Button>
+          </div>
+        </div>
+      )}
+      {mobile && (
+        <div className="exam-topbar-tools">
           <Button
             size="small"
-            appearance={zenMode ? 'secondary' : 'outline'}
+            appearance="subtle"
             icon={zenMode ? <ArrowsInSimpleIcon /> : <ArrowsOutSimpleIcon />}
+            aria-label={zenMode ? '退出专注' : '专注'}
+            aria-pressed={zenMode}
             title="切换沉浸专注视野（折叠侧栏与页头 · Alt+Z）"
             onClick={toggleZenMode}
-          >
-            {zenMode ? '退出专注' : '专注'}
-          </Button>
+          />
           {exam.subject === 'xingce' && exam.durationMinutes >= 15 && (
             <Button
               size="small"
-              appearance={cardAlertEnabled ? 'secondary' : 'outline'}
+              appearance="subtle"
               icon={<BellRingingIcon />}
+              aria-label="涂卡提醒"
               aria-pressed={cardAlertEnabled}
               title="剩余 ≤5 分钟时提醒停止死磕难题并核对空白题"
               onClick={() => setCardAlertEnabled((value) => !value)}
-            >
-              涂卡提醒
-            </Button>
+            />
           )}
-          <Button
-            size="small"
-            appearance={showScratchpad ? 'secondary' : 'outline'}
-            icon={<PaintBrushIcon />}
-            title="打开/收起考场草稿纸 (S / Alt+D)"
-            onClick={() => setShowScratchpad((value) => !value)}
-          >
-            草稿纸
-          </Button>
-          <Button
-            appearance="primary"
-            data-testid="exam-submit"
-            onClick={() => setConfirmOpen(true)}
-          >
-            交卷
-          </Button>
+          {exam.subject === 'shenlun' && (
+            <Button
+              size="small"
+              appearance="subtle"
+              icon={<BookBookmarkIcon />}
+              aria-label="规范词/金句"
+              aria-pressed={snippetOpen}
+              title="规范词/金句"
+              onClick={() => setSnippetOpen((v) => !v)}
+            />
+          )}
+          {current.type === 'essay' && (
+            <Button
+              size="small"
+              appearance="subtle"
+              icon={<TableIcon />}
+              aria-label={shenlunUseSheet ? '自由文本框' : '方格纸'}
+              aria-pressed={shenlunUseSheet}
+              title={shenlunUseSheet ? '切换为自由文本框' : '切换为方格纸作答'}
+              onClick={() => setShenlunUseSheet((v) => !v)}
+            />
+          )}
         </div>
-      </div>
+      )}
       {exam.subject === 'xingce' &&
         exam.durationMinutes >= 15 &&
         cardAlertEnabled &&
@@ -822,7 +994,8 @@ export function ExamRunPage(): React.JSX.Element {
               {current.region && <span className="pill">{current.region}</span>}
             </div>
             <div className="question-top-tools">
-              {current.material && (
+              {/* mobile 下「分栏对照」没有分栏可言、「方格纸」挪到吸顶条下方的次要开关行，均不在这里渲染 */}
+              {current.material && !mobile && (
                 <Button
                   size="small"
                   appearance={materialSplit ? 'secondary' : 'subtle'}
@@ -833,7 +1006,7 @@ export function ExamRunPage(): React.JSX.Element {
                   {materialSplit ? '分栏对照' : '上下排布'}
                 </Button>
               )}
-              {current.type === 'essay' && (
+              {current.type === 'essay' && !mobile && (
                 <Button
                   size="small"
                   appearance={shenlunUseSheet ? 'secondary' : 'subtle'}
@@ -848,6 +1021,18 @@ export function ExamRunPage(): React.JSX.Element {
                 onStepScale={reading.stepScale}
                 onResetScale={reading.resetScale}
               />
+              {/* mobile 下没有底部上一题/下一题行，「标记不确定」收进行末的图标按钮 */}
+              {mobile && (
+                <Button
+                  size="small"
+                  appearance={currentUncertain ? 'secondary' : 'subtle'}
+                  icon={<FlagIcon />}
+                  aria-label={currentUncertain ? '取消待查' : '标记不确定'}
+                  aria-pressed={currentUncertain}
+                  title={currentUncertain ? '取消待查' : '标记不确定'}
+                  onClick={toggleUncertain}
+                />
+              )}
             </div>
           </div>
           <div
@@ -856,95 +1041,76 @@ export function ExamRunPage(): React.JSX.Element {
             data-reading-font={reading.typography.font}
             style={reading.surfaceStyle}
           >
-            {current.material && (
-              <div className={useSplit ? 'material-split-left' : 'answer-panel'}>
-                {exam.subject === 'shenlun' ? (
-                  (() => {
-                    const blocks = splitShenlunMaterialBlocks(current.material)
-                    const activeBlock =
-                      typeof shenlunMaterialTab === 'number' && blocks[shenlunMaterialTab]
-                        ? blocks[shenlunMaterialTab]!
-                        : null
-                    const displayed = formatShenlunMaterialParagraphs(
-                      activeBlock ? activeBlock.raw : current.material
-                    )
-                    return (
-                      <HighlightableMaterial
-                        promptId={
-                          shenlunMaterialTab === 'all'
-                            ? examMaterialKey
-                            : `${examMaterialKey}#blk-${shenlunMaterialTab}`
-                        }
-                        content={displayed}
-                        sourceFilePath={current.filePath}
-                        storagePrefix="tizhou:shenlun-highlights:"
-                        onExtract={handleShenlunExtract}
-                        headerLeft={
-                          <div className="material-split-inline-head">
-                            <strong>给定资料</strong>
-                            {blocks.length >= 2 && (
-                              <div className="material-sibling-tabs">
-                                <button
-                                  type="button"
-                                  className={`material-sibling-tab${shenlunMaterialTab === 'all' ? ' is-active' : ''}`}
-                                  onClick={() => setShenlunMaterialTab('all')}
-                                >
-                                  全部({blocks.length})
-                                </button>
-                                {blocks.map((blk, bIdx) => (
-                                  <button
-                                    key={`${blk.title}-${bIdx}`}
-                                    type="button"
-                                    className={`material-sibling-tab${shenlunMaterialTab === bIdx ? ' is-active' : ''}`}
-                                    onClick={() => setShenlunMaterialTab(bIdx)}
-                                  >
-                                    {blk.title}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        }
-                      />
-                    )
-                  })()
-                ) : (
-                  <HighlightableMaterial
-                    promptId={examMaterialKey}
-                    content={current.material}
-                    sourceFilePath={current.filePath}
-                    storagePrefix="tizhou:xingce-highlights:"
-                    preset="xingce"
-                    variant="embedded"
-                    headerLeft={
-                      <div className="material-split-inline-head">
-                        <strong>给定材料</strong>
-                        {siblingIndices.length > 1 && (
-                          <div className="material-sibling-tabs">
-                            {siblingIndices.map((qIdx, order) => {
-                              const sib = questions[qIdx]!
-                              const hasAns = (exam.answers[sib.id]?.answer ?? []).some((v) =>
-                                v.trim()
-                              )
-                              return (
-                                <button
-                                  key={sib.id}
-                                  type="button"
-                                  className={`material-sibling-tab${qIdx === index ? ' is-active' : ''}${hasAns ? ' is-correct' : ''}`}
-                                  onClick={() => setIndex(qIdx)}
-                                >
-                                  第 {order + 1} 问
-                                </button>
-                              )
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    }
-                  />
-                )}
-              </div>
-            )}
+            {current.material ? (
+              mobile ? (
+                <MobileMaterialSheet
+                  open={materialOpen}
+                  onOpenChange={setMaterialOpen}
+                  tabs={exam.subject === 'shenlun' ? shenlunBlockTabs : xingceSiblingTabs}
+                >
+                  {exam.subject === 'shenlun' ? (
+                    <HighlightableMaterial
+                      promptId={
+                        shenlunMaterialTab === 'all'
+                          ? examMaterialKey
+                          : `${examMaterialKey}#blk-${shenlunMaterialTab}`
+                      }
+                      content={shenlunDisplayedMaterial}
+                      sourceFilePath={current.filePath}
+                      storagePrefix="tizhou:shenlun-highlights:"
+                      onExtract={handleShenlunExtract}
+                      variant="embedded"
+                    />
+                  ) : (
+                    <HighlightableMaterial
+                      promptId={examMaterialKey}
+                      content={current.material}
+                      sourceFilePath={current.filePath}
+                      storagePrefix="tizhou:xingce-highlights:"
+                      preset="xingce"
+                      variant="embedded"
+                    />
+                  )}
+                </MobileMaterialSheet>
+              ) : (
+                <div className={useSplit ? 'material-split-left' : 'answer-panel'}>
+                  {exam.subject === 'shenlun' ? (
+                    <HighlightableMaterial
+                      promptId={
+                        shenlunMaterialTab === 'all'
+                          ? examMaterialKey
+                          : `${examMaterialKey}#blk-${shenlunMaterialTab}`
+                      }
+                      content={shenlunDisplayedMaterial}
+                      sourceFilePath={current.filePath}
+                      storagePrefix="tizhou:shenlun-highlights:"
+                      onExtract={handleShenlunExtract}
+                      headerLeft={
+                        <div className="material-split-inline-head">
+                          <strong>给定资料</strong>
+                          {shenlunBlockTabs}
+                        </div>
+                      }
+                    />
+                  ) : (
+                    <HighlightableMaterial
+                      promptId={examMaterialKey}
+                      content={current.material}
+                      sourceFilePath={current.filePath}
+                      storagePrefix="tizhou:xingce-highlights:"
+                      preset="xingce"
+                      variant="embedded"
+                      headerLeft={
+                        <div className="material-split-inline-head">
+                          <strong>给定材料</strong>
+                          {xingceSiblingTabs}
+                        </div>
+                      }
+                    />
+                  )}
+                </div>
+              )
+            ) : null}
             <div className="material-split-right">
               {!current.material && current.subject === 'xingce' ? (
                 <HighlightableMaterial
@@ -1021,36 +1187,100 @@ export function ExamRunPage(): React.JSX.Element {
               )}
             </div>
           </div>
-          <div className="question-footer">
-            <div className="button-row">
+          {/* mobile 下翻题与标记不确定都收进贴底操作栏和题卡行，整块页脚不渲染 */}
+          {!mobile && (
+            <div className="question-footer">
+              <div className="button-row">
+                <Button
+                  icon={<ArrowLeftIcon />}
+                  disabled={prevQuestionIdx < 0}
+                  onClick={() => prevQuestionIdx >= 0 && setIndex(prevQuestionIdx)}
+                >
+                  上一题
+                </Button>
+                <Button
+                  appearance={currentUncertain ? 'secondary' : 'subtle'}
+                  icon={<FlagIcon />}
+                  onClick={toggleUncertain}
+                >
+                  {currentUncertain ? '取消待查' : '标记不确定'}
+                </Button>
+              </div>
               <Button
-                icon={<ArrowLeftIcon />}
-                disabled={prevQuestionIdx < 0}
-                onClick={() => prevQuestionIdx >= 0 && setIndex(prevQuestionIdx)}
+                appearance="primary"
+                disabled={nextQuestionIdx < 0}
+                onClick={() => nextQuestionIdx >= 0 && setIndex(nextQuestionIdx)}
               >
-                上一题
-              </Button>
-              <Button
-                appearance={currentUncertain ? 'secondary' : 'subtle'}
-                icon={<FlagIcon />}
-                onClick={toggleUncertain}
-              >
-                {currentUncertain ? '取消待查' : '标记不确定'}
+                下一题
               </Button>
             </div>
+          )}
+        </Section>
+        {!mobile && (
+          <Section
+            className="exam-sheet-sticky"
+            title="答题卡"
+            description={`${answered}/${exam.questionIds.length} 已作答${uncertainIds.length ? ` · ${uncertainIds.length} 题待查` : ''}`}
+          >
+            <QuestionNavigatorGrid
+              questions={questions}
+              currentIndex={index}
+              mode={hasMultipleModules ? 'grouped' : 'flat'}
+              moduleOrder={moduleOrder}
+              onModuleOrderChange={handleModuleOrderChange}
+              onResetModuleOrder={() => handleModuleOrderChange([...XINGCE_MODULE_ORDER])}
+              getStatus={(q) => ({
+                answered: (exam.answers[q.id]?.answer ?? []).some((v) => v.trim().length > 0),
+                uncertain: uncertainIds.includes(q.id),
+                durationSeconds:
+                  (questionDurationsRef.current[q.id] ?? 0) +
+                  (timingAnchorRef.current?.questionId === q.id ? activeQuestionLiveDelta : 0)
+              })}
+              onSelect={(targetIdx) => setIndex(targetIdx)}
+            />
+          </Section>
+        )}
+      </div>
+      {/* 贴底操作栏：翻题与题卡入口常驻，.page 因此在 mobile 下变成纵向 flex 布局 */}
+      {mobile && (
+        <div className="actionbar" data-testid="exam-actionbar">
+          <div className="actionbar-inner">
             <Button
+              appearance="subtle"
+              icon={<ArrowLeftIcon />}
+              aria-label="上一题"
+              data-testid="exam-prev"
+              disabled={prevQuestionIdx < 0}
+              onClick={() => prevQuestionIdx >= 0 && setIndex(prevQuestionIdx)}
+            />
+            <Button
+              appearance="secondary"
+              icon={<SquaresFourIcon />}
+              data-testid="exam-sheet-open"
+              onClick={() => setSheetOpen(true)}
+            >
+              题卡
+            </Button>
+            <Button
+              className="actionbar-grow"
               appearance="primary"
+              data-testid="exam-next"
               disabled={nextQuestionIdx < 0}
               onClick={() => nextQuestionIdx >= 0 && setIndex(nextQuestionIdx)}
             >
               下一题
             </Button>
           </div>
-        </Section>
-        <Section
-          className="exam-sheet-sticky"
+        </div>
+      )}
+      {/* mobile 的答题卡抽屉：与桌面侧栏同一份网格，选完即关 */}
+      {mobile && (
+        <BottomSheet
+          open={sheetOpen}
+          onClose={() => setSheetOpen(false)}
           title="答题卡"
           description={`${answered}/${exam.questionIds.length} 已作答${uncertainIds.length ? ` · ${uncertainIds.length} 题待查` : ''}`}
+          testId="exam-sheet"
         >
           <QuestionNavigatorGrid
             questions={questions}
@@ -1066,10 +1296,13 @@ export function ExamRunPage(): React.JSX.Element {
                 (questionDurationsRef.current[q.id] ?? 0) +
                 (timingAnchorRef.current?.questionId === q.id ? activeQuestionLiveDelta : 0)
             })}
-            onSelect={(targetIdx) => setIndex(targetIdx)}
+            onSelect={(targetIdx) => {
+              setSheetOpen(false)
+              setIndex(targetIdx)
+            }}
           />
-        </Section>
-      </div>
+        </BottomSheet>
+      )}
       <ConfirmDialog
         open={confirmOpen}
         title="确认交卷"

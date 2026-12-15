@@ -74,6 +74,11 @@ a {
 .app-shell.is-zen .page-solution {
   width: min(1920px, 100%);
 }
+/* 断网冷启动的兜底屏（网页端）：独占整个外壳，不留侧栏列 */
+.app-shell.is-offline {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
 
 .zen-topbar {
   display: flex;

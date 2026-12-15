@@ -1,6 +1,7 @@
 // 账号与云同步页：当前身份、登录 / 注册、恢复码换机、退出与注销、离线题包。
 // 只在 capabilities.accountSync 为真的端上可达（桌面端导航里没有这一项）
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   Button,
   Dialog,
@@ -71,8 +72,18 @@ export function AccountPage(): React.JSX.Element {
   const [message, setMessage] = useState('')
   const [recoveryCode, setRecoveryCode] = useState<RecoveryCodeResponse | null>(null)
   const [pendingDelete, setPendingDelete] = useState(false)
+  const [searchParams] = useSearchParams()
 
   const isGuest = identity?.kind === 'guest'
+
+  // 手机上「我的」页的离线题包入口带着 ?section=offline 进来：离线题包排在身份与恢复码之后，直接滚过去
+  useEffect(() => {
+    if (searchParams.get('section') !== 'offline' || !available) return
+    const timer = window.setTimeout(() => {
+      document.getElementById('offline-packs')?.scrollIntoView({ block: 'start' })
+    }, 60)
+    return () => window.clearTimeout(timer)
+  }, [searchParams, available])
 
   // 登录、注册、认领成功后：工作台数据会随会话事件自动重新加载，这里只负责提示
   async function signedIn(session: AuthSessionResponse): Promise<AuthSessionResponse> {

@@ -190,15 +190,45 @@ function shouldRetry(error: unknown): boolean {
   return error.kind === 'network' || error.kind === 'protocol' || error.kind === 'unauthorized'
 }
 
-/** 请求地址的「路径 + 查询串」：题包清单里记的是相对地址，与接口地址的前缀无关 */
-function assetKey(url: string): string {
-  const separator = url.indexOf('/api/')
-  return separator >= 0 ? url.slice(separator) : url
+/** 附件在题库内的相对路径，也就是 asset-manifest.json 的键，图片缓存按它存取。
+ *  归一化口径与服务端 resolveVaultAssetPath 一致：题包清单里的地址是归一化后拼出来的，
+ *  而题目里写的地址是文档里的原样，可能带 ../ 与 ?查询串，中文和空格还会被 Markdown 渲染器再编码一层。
+ *  按「路径 + 查询串」比对这些地址会对不上，断网时文件名带中文的图就找不到缓存。
+ *  服务端模块不能被渲染层引用，所以这里按同一规则另写一份；不是附件地址时原样返回 */
+function assetCacheKey(url: string): string {
+  try {
+    const parsed = new URL(url, 'http://tizhou.invalid')
+    const source = parsed.searchParams.get('sourceFilePath')
+    const raw = parsed.searchParams.get('assetPath')
+    if (!source || !raw) return url
+    // 与服务端一致：先截掉查询串与锚点，再做一次百分号解码（searchParams.get 已经解码过一层）
+    let assetPath: string
+    try {
+      assetPath = decodeURIComponent(raw.split(/[?#]/, 1)[0] ?? '')
+    } catch {
+      return url
+    }
+    const stack = source.replace(/\\/g, '/').split('/').filter(Boolean)
+    // 来源是文件：去掉文件名，剩下它所在的目录
+    stack.pop()
+    for (const segment of assetPath.replace(/\\/g, '/').split('/')) {
+      if (!segment || segment === '.') continue
+      if (segment === '..') {
+        if (stack.length === 0) return url
+        stack.pop()
+        continue
+      }
+      stack.push(segment)
+    }
+    return stack.length > 0 ? stack.join('/') : url
+  } catch {
+    return url
+  }
 }
 
 export class OfflineStore {
   private readonly listeners = new Set<(snapshot: OfflineSnapshot) => void>()
-  /** 已缓存图片的对象地址，键是「路径 + 查询串」 */
+  /** 已缓存图片的对象地址，键是附件在题库内的相对路径 */
   private readonly objectUrls = new Map<string, string>()
   private readonly storage: OfflineKeyValueStorage
   private readonly send: (request: PendingMutation['request']) => Promise<unknown>
@@ -218,6 +248,8 @@ export class OfflineStore {
   private lastSyncedAt: string | undefined
   private lastSyncFailed = false
   private cachedAssetBytes = 0
+  /** 以前缓存的图片读回内存的进度：start() 之后才有意义 */
+  private restoringAssets: Promise<void> = Promise.resolve()
 
   constructor(options: OfflineStoreOptions) {
     this.storage = options.storage
@@ -244,6 +276,11 @@ export class OfflineStore {
     }
   }
 
+  /** 以前缓存的图片是否已经读回内存。断网打开题包前等它完成，题目里的图才解析得到本地地址 */
+  get assetsRestored(): Promise<void> {
+    return this.restoringAssets
+  }
+
   subscribe(listener: (snapshot: OfflineSnapshot) => void): () => void {
     this.listeners.add(listener)
     return () => {
@@ -267,7 +304,7 @@ export class OfflineStore {
     const handleOffline = (): void => this.emit()
     target.addEventListener('online', handleOnline)
     target.addEventListener('offline', handleOffline)
-    void this.restoreAssets()
+    this.restoringAssets = this.restoreAssets()
     void this.refreshPendingCount().then(() => this.flush())
     // 尽力申请「持久存储」：浏览器清理空间时优先不动离线题包
     void this.requestPersistence()
@@ -316,7 +353,7 @@ export class OfflineStore {
     let cached = 0
     for (const asset of pack.assets) {
       if (this.cachedAssetBytes >= MAX_ASSET_CACHE_BYTES) break
-      const key = assetKey(asset.url)
+      const key = assetCacheKey(asset.url)
       if (this.objectUrls.has(key) || (await this.storage.get('assets', key)) !== undefined)
         continue
       try {
@@ -333,10 +370,12 @@ export class OfflineStore {
     return cached
   }
 
-  /** 断网时返回本地缓存的图片地址；联网时或没有缓存时返回 undefined（继续用服务端地址） */
-  cachedAssetUrl(remoteUrl: string): string | undefined {
-    if (this.online) return undefined
-    return this.objectUrls.get(assetKey(remoteUrl))
+  /** 断网时返回本地缓存的图片地址；联网时或没有缓存时返回 undefined（继续用服务端地址）。
+   *  ignoreOnline 用于远程取图已经失败之后的兜底：连着路由器但没有外网时浏览器仍报告在线，
+   *  这时远程地址其实取不到，有缓存就该用缓存 */
+  cachedAssetUrl(remoteUrl: string, ignoreOnline = false): string | undefined {
+    if (!ignoreOnline && this.online) return undefined
+    return this.objectUrls.get(assetCacheKey(remoteUrl))
   }
 
   // ---- 待同步的作答 ----

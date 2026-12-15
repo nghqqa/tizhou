@@ -64,15 +64,9 @@
   align-items: stretch;
 }
 
-.account-password-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.account-password-row .account-password-input {
-  flex: 1;
-  min-width: 0;
+/* 显示密码的按钮收在输入框内部：密码框外框与上方的邮箱框等宽 */
+.account-password-input .fui-Input__contentAfter {
+  margin-right: 2px;
 }
 
 .account-mode-switch {

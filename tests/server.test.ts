@@ -769,6 +769,20 @@ describe('Node 服务端', () => {
       expect(response.status).toBe(404)
       expect(((await response.json()) as Record<string, unknown>).error).toContain('build:web')
     })
+
+    it('sw.js 与 build-info.json 回 no-cache：PWA 更新探测不被一小时缓存拖住', async () => {
+      writeFileSync(join(staticDir, 'sw.js'), '// service worker', 'utf8')
+      writeFileSync(join(staticDir, 'build-info.json'), '{"sourceHash":"abc123"}', 'utf8')
+      const { handle } = await startServer({ freshDataDir: true })
+      const sw = await fetch(`${handle.origin}/sw.js`)
+      expect(sw.status).toBe(200)
+      expect(sw.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
+      expect(sw.headers.get('cache-control')).toBe('no-cache')
+      const info = await fetch(`${handle.origin}/build-info.json`)
+      expect(info.status).toBe(200)
+      expect(info.headers.get('content-type')).toBe('application/json; charset=utf-8')
+      expect(info.headers.get('cache-control')).toBe('no-cache')
+    })
   })
 
   describe('来源校验与 CORS', () => {

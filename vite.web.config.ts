@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import { DEFAULT_SERVER_PORT } from './src/server/config'
 import { rendererAliases, stripRedundantKatexFonts } from './vite.shared'
+import webPwa from './vite.pwa'
 
 /**
  * 网页端（浏览器 / PWA / Capacitor）的独立构建配置：复用 src/renderer 的全部源码与
@@ -14,7 +15,9 @@ export default defineConfig({
   root: resolve('src/renderer'),
   // 相对路径引用资源：产物可以挂在任意路径或子目录下，也能被 Capacitor 直接封装
   base: './',
-  plugins: [react(), stripRedundantKatexFonts()],
+  // publicDir 指向 pwa/（manifest 与图标）：只在网页端构建拷进产物，不进 Electron 包
+  publicDir: resolve('src/renderer/pwa'),
+  plugins: [react(), stripRedundantKatexFonts(), webPwa()],
   resolve: {
     alias: rendererAliases
   },

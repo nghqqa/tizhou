@@ -1,0 +1,152 @@
+/* ================================================================
+   Mobile · 专项刷题与错题复习（挂在 <html data-shell="mobile"> 上）
+   ================================================================ */
+
+/* ── 训练页题壳：桌面端是「题目卡 + 侧栏」两列网格，移动端改单列纵向排布；
+      作为 .page 的 flex 子项撑满一屏，贴底操作栏的 margin-top: auto 才有落点 ── */
+:root[data-shell='mobile'] .question-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1 0 auto;
+}
+/* 题目卡下方的侧栏内容（错因、笔记、相似题、AI 深讲）：1180px 断点下它是两列网格，
+      手机上每列只剩 170 多像素，笔记都写不下，改回单列 */
+:root[data-shell='mobile'] .side-stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* Fluent 文本域在被改成块级布局的容器里只取自身固有宽度（约 20 个字符），
+      字号调到 16px 后会比窄列还宽而撑破页面：让它撑满所在列 */
+:root[data-shell='mobile'] .side-stack .fui-Textarea__textarea {
+  inline-size: 100%;
+}
+
+/* ── 选项触点：按钮加高、间距放宽，触屏上禁掉系统选字菜单与双击缩放，
+      让长按划除只触发应用内逻辑（.option-content 内的图片一并继承，不会拖出选区） ── */
+:root[data-shell='mobile'] .options {
+  gap: 10px;
+}
+:root[data-shell='mobile'] .option-button {
+  min-height: 52px;
+}
+@media (hover: none) {
+  .option-button {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+  }
+}
+
+/* 页脚按钮多时换行不溢出（主按钮已挪进贴底操作栏，这里只剩收藏 / 不确定等） */
+:root[data-shell='mobile'] .question-footer {
+  flex-wrap: wrap;
+}
+
+/* ── 训练页贴底操作栏：主行是「上一题 / 题卡 / 主操作」三列，
+      错题复习答对时评分行（.actionbar-rates）整行铺在主行上方 ── */
+:root[data-shell='mobile'] .trainer-actionbar .actionbar-inner {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+}
+:root[data-shell='mobile'] .actionbar-rates {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+:root[data-shell='mobile'] .actionbar-rates .fui-Button {
+  min-width: 0;
+  font-size: var(--tz-text-sm);
+}
+
+/* ── 错题本导出（移动端）：整行 A4 打印入口 + 「更多导出格式」折叠块。
+      导出块放进分区标题行会在标题右侧挤成一窄列：标题与导出块上下排，导出块整行铺满 ── */
+:root[data-shell='mobile'] .section-heading:has(.library-mobile-export) {
+  flex-direction: column;
+  align-items: stretch;
+}
+:root[data-shell='mobile'] .library-mobile-export {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+:root[data-shell='mobile'] .library-export-a4,
+:root[data-shell='mobile'] .library-mobile-export > .fui-Button {
+  width: 100%;
+}
+:root[data-shell='mobile'] .library-export-a4 {
+  min-height: 48px;
+}
+:root[data-shell='mobile'] .library-export-more summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--tz-ink-2);
+  font-size: var(--tz-text-sm);
+  cursor: pointer;
+}
+
+/* ── A4 打印预览层：打印弹窗被浏览器拦截时的页内兜底，原生 <dialog> 的模态弹层铺满视口。
+      桌面壳也可能用到，所以不挂 data-shell 前缀，仅按自身类名隔离 ── */
+.print-preview-overlay {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  max-height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--colorNeutralBackground1);
+  color: var(--tz-ink);
+}
+/* 不设置无条件的 display：关着的 dialog 必须保持隐藏 */
+.print-preview-overlay[open] {
+  display: flex;
+  flex-direction: column;
+}
+.print-preview-overlay:modal {
+  overscroll-behavior: contain;
+}
+.print-preview-overlay::backdrop {
+  background: rgba(20, 16, 12, 0.5);
+}
+.print-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--tz-border);
+  background: var(--tz-surface);
+}
+.print-preview-head strong {
+  font-size: var(--tz-text-md);
+}
+.print-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.print-preview-actions .fui-Button {
+  min-height: 44px;
+}
+.print-preview-tip {
+  flex: 1 0 100%;
+  min-width: 0;
+  font-size: var(--tz-text-sm);
+  color: var(--tz-amber);
+}
+.print-preview-frame {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: var(--colorNeutralBackground1);
+}

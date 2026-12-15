@@ -14,7 +14,8 @@ import {
   LightningIcon,
   PaintBrushIcon,
   PencilSimpleIcon,
-  SkipForwardIcon
+  SkipForwardIcon,
+  SquaresFourIcon
 } from '@phosphor-icons/react'
 import type {
   AttemptResult,
@@ -27,9 +28,12 @@ import type {
 import { composeWrongQuestionPrompt, taskDataEnvelope } from '@shared/prompts'
 import { isAnswerCorrect } from '@shared/study-constants'
 import { invoke } from '../../api'
+import { BottomSheet } from '../../components/BottomSheet'
 import { HighlightableMaterial } from '../../components/HighlightableMaterial'
 import { MarkdownContent } from '../../components/MarkdownContent'
+import { MobileMaterialSheet } from '../../components/MobileMaterialSheet'
 import { QuestionEditDialog } from '../../components/QuestionEditDialog'
+import { QuestionNavigatorGrid } from '../../components/QuestionNavigatorGrid'
 import { QuestionOptionList } from '../../components/QuestionOptionList'
 import {
   ReadingTypographyBar,
@@ -42,6 +46,7 @@ import {
   BOOLEAN_OPT_IN_CODEC,
   useLocalStorageState
 } from '../../hooks/useLocalStorageState'
+import { useMobileShell } from '../../hooks/useShellMode'
 import { streamAiAsk } from '../../services/ai-stream'
 import { hasOpenModal } from '../../services/shortcuts'
 import { getCapabilities } from '../../transport'
@@ -83,6 +88,8 @@ export function Trainer({
   initial?: TrainerInitial
 }): React.JSX.Element {
   const navigate = useNavigate()
+  // 移动壳（网页/App 端窄屏）：长材料改抽屉、答题卡改贴底抽屉、操作收进贴底操作栏
+  const mobile = useMobileShell()
   const refreshDashboard = useAppStore((state) => state.refreshDashboard)
   const refreshVault = useAppStore((state) => state.refreshVault)
   const showToast = useAppStore((state) => state.showToast)
@@ -163,6 +170,9 @@ export function Trainer({
   const [enqueuedIds, setEnqueuedIds] = useState<string[]>([])
   const [rapidAdvancePending, setRapidAdvancePending] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
+  // 移动端专用：长材料阅读面板开合、题卡抽屉开合（桌面端不渲染对应结构）
+  const [materialOpen, setMaterialOpen] = useState(false)
+  const [sheetOpen, setSheetOpen] = useState(false)
   const [showFormulaCard, setShowFormulaCard] = useState(false)
   const startedAt = useRef(Date.now())
   const currentQuestionIdRef = useRef('')
@@ -312,6 +322,26 @@ export function Trainer({
     }, 1000)
     return () => window.clearInterval(timer)
   }, [current?.id, result, currentRecord])
+
+  // 与下方 sharedMaterialKey 同口径的材料组键：移动端换材料组时自动收起材料面板，
+  // 同一材料的第 N 问之间切换键不变、保持展开
+  let materialGroupKey = ''
+  if (mobile && current?.material) {
+    for (let qIdx = 0; qIdx < questions.length; qIdx += 1) {
+      const candidate = questions[qIdx]
+      if (candidate && isSameMaterialGroup(current, candidate)) {
+        materialGroupKey = `mat-group:${candidate.id}`
+        break
+      }
+    }
+    if (!materialGroupKey) materialGroupKey = `q:${current.id}`
+  }
+  const materialGroupKeyRef = useRef('')
+  useEffect(() => {
+    if (materialGroupKeyRef.current === materialGroupKey) return
+    materialGroupKeyRef.current = materialGroupKey
+    setMaterialOpen(false)
+  }, [materialGroupKey])
 
   function cancelRapidAdvance(): void {
     window.clearTimeout(rapidAdvanceTimerRef.current)
@@ -1125,7 +1155,8 @@ export function Trainer({
       if (isSameMaterialGroup(current, q)) siblingIndices.push(qIdx)
     })
   }
-  const useSplit = Boolean(current.material && materialSplit)
+  // 移动端长材料改走 MobileMaterialSheet 抽屉，不做左右分栏
+  const useSplit = Boolean(current.material && materialSplit) && !mobile
   const sharedMaterialKey =
     siblingIndices.length > 1 ? `mat-group:${questions[siblingIndices[0]!]!.id}` : `q:${current.id}`
   // questions.update 只在桌面端可用：网页端（只读题库）隐藏就地勘误入口
@@ -1134,6 +1165,22 @@ export function Trainer({
   )
   // 速查卡是行测模块公式卡，对申论主观题无意义：申论题不展示入口与面板
   const formulaCardAvailable = current.subject !== 'shenlun'
+  // 「第 N 问」切换按钮：桌面端嵌在材料头部，移动端传给 MobileMaterialSheet 的 tabs
+  const siblingTabButtons = siblingIndices.map((qIdx, order) => {
+    const sib = questions[qIdx]!
+    const sibRec = answeredMap.get(sib.id)
+    return (
+      <button
+        key={sib.id}
+        type="button"
+        disabled={loading}
+        className={`material-sibling-tab${qIdx === index ? ' is-active' : ''}${sibRec ? (sibRec.result.correct ? ' is-correct' : ' is-wrong') : ''}`}
+        onClick={() => void jumpTo(qIdx)}
+      >
+        第 {order + 1} 问
+      </button>
+    )
+  })
 
   return (
     <div className="question-shell">
@@ -1180,7 +1227,7 @@ export function Trainer({
             {uncertain && <span className="pill warning">待复查</span>}
           </div>
           <div className="question-top-tools">
-            {current.material && (
+            {!mobile && current.material && (
               <Button
                 size="small"
                 appearance={materialSplit ? 'secondary' : 'subtle'}
@@ -1270,8 +1317,17 @@ export function Trainer({
           data-reading-font={reading.typography.font}
           style={reading.surfaceStyle}
         >
-          {current.material && (
-            <div className={useSplit ? 'material-split-left' : 'answer-panel'}>
+          {current.material && mobile ? (
+            // 移动端：长材料收进吸顶面板，展开后在题目上方滚动阅读，不把题干和选项推远
+            <MobileMaterialSheet
+              open={materialOpen}
+              onOpenChange={setMaterialOpen}
+              tabs={
+                siblingIndices.length > 1 ? (
+                  <div className="material-sibling-tabs">{siblingTabButtons}</div>
+                ) : undefined
+              }
+            >
               <HighlightableMaterial
                 promptId={sharedMaterialKey}
                 content={current.material}
@@ -1279,32 +1335,29 @@ export function Trainer({
                 storagePrefix="tizhou:xingce-highlights:"
                 preset="xingce"
                 variant="embedded"
-                headerLeft={
-                  <div className="material-split-inline-head">
-                    <strong>给定材料</strong>
-                    {siblingIndices.length > 1 && (
-                      <div className="material-sibling-tabs">
-                        {siblingIndices.map((qIdx, order) => {
-                          const sib = questions[qIdx]!
-                          const sibRec = answeredMap.get(sib.id)
-                          return (
-                            <button
-                              key={sib.id}
-                              type="button"
-                              disabled={loading}
-                              className={`material-sibling-tab${qIdx === index ? ' is-active' : ''}${sibRec ? (sibRec.result.correct ? ' is-correct' : ' is-wrong') : ''}`}
-                              onClick={() => void jumpTo(qIdx)}
-                            >
-                              第 {order + 1} 问
-                            </button>
-                          )
-                        })}
-                      </div>
-                    )}
-                  </div>
-                }
               />
-            </div>
+            </MobileMaterialSheet>
+          ) : (
+            current.material && (
+              <div className={useSplit ? 'material-split-left' : 'answer-panel'}>
+                <HighlightableMaterial
+                  promptId={sharedMaterialKey}
+                  content={current.material}
+                  sourceFilePath={current.filePath}
+                  storagePrefix="tizhou:xingce-highlights:"
+                  preset="xingce"
+                  variant="embedded"
+                  headerLeft={
+                    <div className="material-split-inline-head">
+                      <strong>给定材料</strong>
+                      {siblingIndices.length > 1 && (
+                        <div className="material-sibling-tabs">{siblingTabButtons}</div>
+                      )}
+                    </div>
+                  }
+                />
+              </div>
+            )
           )}
           <div className="material-split-right">
             {!current.material && current.subject === 'xingce' ? (
@@ -1359,7 +1412,7 @@ export function Trainer({
                   </p>
                 )}
                 {result.mastered && <p className="positive">稳定答对，已标记为掌握。</p>}
-                {review && result.correct && (
+                {review && result.correct && !mobile && (
                   <div className="review-rate-bar">
                     <span className="muted">对照解析评估记忆掌握度（快捷键 1–4）：</span>
                     <div className="button-row">
@@ -1428,20 +1481,22 @@ export function Trainer({
               {uncertain ? '取消待查' : '不确定'}
             </Button>
           </div>
-          {locked ? (
-            <Button appearance="primary" icon={<SkipForwardIcon />} onClick={() => void next()}>
-              {index + 1 >= questions.length ? '完成本组' : '下一题'}
-            </Button>
-          ) : (
-            <Button
-              appearance="primary"
-              icon={<CheckIcon />}
-              onClick={() => void submit()}
-              disabled={loading}
-            >
-              提交答案
-            </Button>
-          )}
+          {/* 移动端提交 / 下一题挪进贴底操作栏（trainer-primary），避免页脚双份主按钮 */}
+          {!mobile &&
+            (locked ? (
+              <Button appearance="primary" icon={<SkipForwardIcon />} onClick={() => void next()}>
+                {index + 1 >= questions.length ? '完成本组' : '下一题'}
+              </Button>
+            ) : (
+              <Button
+                appearance="primary"
+                icon={<CheckIcon />}
+                onClick={() => void submit()}
+                disabled={loading}
+              >
+                提交答案
+              </Button>
+            ))}
         </div>
         <div className="shortcut-hint">
           快捷键：A–D / 1–4 选答案 · Enter 提交 · N 下一题 · U 标待查 · S 草稿纸 · Alt+Z 专注 · ?
@@ -1496,7 +1551,104 @@ export function Trainer({
           navigate(`/ai?questionId=${encodeURIComponent(questionId)}`)
         }
         onJumpTo={(questionIndex) => void jumpTo(questionIndex)}
+        hideNavigator={mobile}
       />
+      {/* 移动端贴底操作栏：上一题 / 题卡抽屉 / 主操作（提交或下一题），错题复习答对时上方多一行 SM-2 评分 */}
+      {mobile && (
+        <div className="actionbar" data-testid="trainer-actionbar">
+          <div className="actionbar-inner">
+            {review && result?.correct && (
+              <div className="actionbar-rates">
+                {(
+                  [
+                    { key: 'forgot', label: '1 重来 · 1天', testId: 'trainer-rate-forgot' },
+                    { key: 'hard', label: '2 困难 · 短期', testId: 'trainer-rate-hard' },
+                    { key: 'normal', label: '3 掌握 · 推进', testId: 'trainer-rate-normal' },
+                    { key: 'easy', label: '4 秒杀 · 跃阶', testId: 'trainer-rate-easy' }
+                  ] as const
+                ).map((btn) => (
+                  <Button
+                    key={btn.key}
+                    data-testid={btn.testId}
+                    appearance={reviewFeedback === btn.key ? 'primary' : 'secondary'}
+                    onClick={() => void rateReview(btn.key)}
+                  >
+                    {btn.label}
+                  </Button>
+                ))}
+              </div>
+            )}
+            <Button
+              data-testid="trainer-prev"
+              appearance="subtle"
+              icon={<ArrowLeftIcon />}
+              disabled={index === 0 || loading}
+              onClick={() => void jumpTo(index - 1)}
+            >
+              上一题
+            </Button>
+            <Button
+              data-testid="trainer-sheet"
+              appearance="secondary"
+              icon={<SquaresFourIcon />}
+              onClick={() => setSheetOpen(true)}
+            >
+              题卡
+            </Button>
+            {locked ? (
+              <Button
+                data-testid="trainer-primary"
+                className="actionbar-grow"
+                appearance="primary"
+                icon={<SkipForwardIcon />}
+                onClick={() => void next()}
+              >
+                {index + 1 >= questions.length ? '完成本组' : '下一题'}
+              </Button>
+            ) : (
+              <Button
+                data-testid="trainer-primary"
+                className="actionbar-grow"
+                appearance="primary"
+                icon={<CheckIcon />}
+                onClick={() => void submit()}
+                disabled={loading}
+              >
+                提交答案
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {mobile && (
+        <BottomSheet
+          open={sheetOpen}
+          onClose={() => setSheetOpen(false)}
+          title="题卡"
+          description={`已答 ${sessionResults.length} / ${questions.length} 题${session?.uncertainIds.length ? ` · ${session.uncertainIds.length} 题待查` : ''}`}
+          testId="question-sheet"
+        >
+          <QuestionNavigatorGrid
+            questions={questions}
+            currentIndex={index}
+            mode="flat"
+            feedbackMode={feedbackMode}
+            disabled={loading}
+            getStatus={(question) => {
+              const rec = answeredMap.get(question.id)
+              return {
+                answered: Boolean(rec),
+                correct: rec?.result.correct,
+                uncertain: session?.uncertainIds.includes(question.id) ?? false
+              }
+            }}
+            onSelect={(questionIndex) => {
+              setSheetOpen(false)
+              void jumpTo(questionIndex)
+            }}
+          />
+        </BottomSheet>
+      )}
       <ScratchpadDrawer
         open={showScratchpad}
         allowCalculator

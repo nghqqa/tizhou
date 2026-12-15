@@ -4,6 +4,7 @@ import { Button, Spinner, Switch, Textarea } from '@fluentui/react-components'
 import {
   BrainIcon,
   ChatCircleTextIcon,
+  ChatsCircleIcon,
   PaperPlaneTiltIcon,
   PlusIcon,
   SparkleIcon,
@@ -24,6 +25,7 @@ import { resolveChatFallbackQuery } from '@shared/study-methods'
 import { formatDate, invoke } from '../../api'
 import { cancelAgentRun, runAgentChat } from '../../services/agent-stream'
 import { streamAiAsk } from '../../services/ai-stream'
+import { BottomSheet } from '../../components/BottomSheet'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import {
   ConfirmDialog,
@@ -33,6 +35,7 @@ import {
   Section,
   StatusDot
 } from '../../components/ui'
+import { useMobileShell } from '../../hooks/useShellMode'
 import { useAppStore } from '../../store'
 import { AgentProposalCard } from './AgentProposalCard'
 import { AgentTraceBlock } from './AgentTraceBlock'
@@ -42,6 +45,7 @@ import { buildQuestionContextPrompt, canUseModel } from './shared'
 export function AiPage(): React.JSX.Element {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
+  const mobile = useMobileShell()
   const requestedQuestionId = searchParams.get('questionId') ?? ''
   const ai = useAppStore((state) => state.data!.ai)
   const showToast = useAppStore((state) => state.showToast)
@@ -61,12 +65,14 @@ export function AiPage(): React.JSX.Element {
   const [agentMode, setAgentMode] = useState(true)
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false)
   const [memoryCount, setMemoryCount] = useState(0)
+  const [convSheetOpen, setConvSheetOpen] = useState(false)
   const [liveStatus, setLiveStatus] = useState('')
   const [liveSteps, setLiveSteps] = useState<AgentToolStep[]>([])
   const [liveProposals, setLiveProposals] = useState<AgentActionProposal[]>([])
   const [proposalBusyId, setProposalBusyId] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const messagesRef = useRef<HTMLDivElement>(null)
+  const composeAreaRef = useRef<HTMLTextAreaElement>(null)
   const stickToBottomRef = useRef(true)
   const activeConvIdRef = useRef<string | undefined>(activeConvId)
   const messagesRefData = useRef<AiMessage[]>(messages)
@@ -164,6 +170,19 @@ export function AiPage(): React.JSX.Element {
     bottomRef.current?.scrollIntoView({ behavior: streamingText ? 'auto' : 'smooth' })
   }, [messages, busy, streamingText, liveSteps, liveProposals])
 
+  // iOS 软键盘弹出时外壳靠 --tz-keyboard-inset 收缩，布局视口不变，只会触发 visualViewport 的 resize：
+  // 若此时输入框正持有焦点，把消息列表重新钉到底部，避免最新消息被键盘挡在可视区外
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!viewport) return
+    const handleViewportResize = (): void => {
+      if (!composeAreaRef.current?.contains(document.activeElement)) return
+      bottomRef.current?.scrollIntoView({ block: 'end' })
+    }
+    viewport.addEventListener('resize', handleViewportResize)
+    return () => viewport.removeEventListener('resize', handleViewportResize)
+  }, [])
+
   function handleMessagesScroll(): void {
     const el = messagesRef.current
     if (!el) return
@@ -172,6 +191,7 @@ export function AiPage(): React.JSX.Element {
 
   function startNewConversation(): void {
     if (actionLocked) return
+    if (mobile) setConvSheetOpen(false)
     stickToBottomRef.current = true
     setActiveConvId(undefined)
     setActiveTitle('新对话')
@@ -183,6 +203,8 @@ export function AiPage(): React.JSX.Element {
 
   function selectConversation(conv: AiConversation): void {
     if (actionLocked) return
+    // 移动端会话列表放在底部抽屉里：选中即收起，回到聊天区
+    if (mobile) setConvSheetOpen(false)
     stickToBottomRef.current = true
     setActiveConvId(conv.id)
     setActiveTitle(conv.title)
@@ -203,6 +225,62 @@ export function AiPage(): React.JSX.Element {
           if (activeConvIdRef.current === conv.id) setContextQuestion(null)
         })
     }
+  }
+
+  // 「新建对话」+ 历史会话列表：桌面端侧栏与移动端底部抽屉共用同一份 JSX，避免两处各自漂移
+  function renderConversationList(): React.JSX.Element {
+    return (
+      <>
+        <Button
+          appearance="primary"
+          size="small"
+          icon={<PlusIcon />}
+          disabled={actionLocked}
+          onClick={startNewConversation}
+        >
+          新建对话
+        </Button>
+        <div className="ai-conv-list">
+          {conversations.length === 0 ? (
+            <p className="muted" style={{ fontSize: 12, margin: '8px 4px' }}>
+              发送第一条消息后自动保存历史记录。
+            </p>
+          ) : (
+            conversations.map((conv) => (
+              <div
+                key={conv.id}
+                className={`ai-conv-item${conv.id === activeConvId ? ' is-active' : ''}`}
+              >
+                <button
+                  type="button"
+                  className="ai-conv-select"
+                  disabled={actionLocked}
+                  onClick={() => selectConversation(conv)}
+                >
+                  <ChatCircleTextIcon size={14} className="muted" />
+                  <div className="ai-conv-item-text">
+                    <strong>{conv.title}</strong>
+                    <small>
+                      {conv.messages.length} 条 · {formatDate(conv.updatedAt)}
+                    </small>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  className="ai-conv-del"
+                  disabled={actionLocked}
+                  aria-label="删除对话"
+                  title="删除对话"
+                  onClick={() => setPendingDeleteConv(conv)}
+                >
+                  <TrashIcon size={13} />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </>
+    )
   }
 
   async function confirmRemoveConversation(): Promise<void> {
@@ -552,57 +630,21 @@ export function AiPage(): React.JSX.Element {
         <>
           {error && <ErrorState message={error} />}
           <div className="ai-chat-layout">
-            <aside className="ai-conv-sidebar">
-              <Button
-                appearance="primary"
-                size="small"
-                icon={<PlusIcon />}
-                disabled={actionLocked}
-                onClick={startNewConversation}
-              >
-                新建对话
-              </Button>
-              <div className="ai-conv-list">
-                {conversations.length === 0 ? (
-                  <p className="muted" style={{ fontSize: 12, margin: '8px 4px' }}>
-                    发送第一条消息后自动保存历史记录。
-                  </p>
-                ) : (
-                  conversations.map((conv) => (
-                    <div
-                      key={conv.id}
-                      className={`ai-conv-item${conv.id === activeConvId ? ' is-active' : ''}`}
-                    >
-                      <button
-                        type="button"
-                        className="ai-conv-select"
-                        disabled={actionLocked}
-                        onClick={() => selectConversation(conv)}
-                      >
-                        <ChatCircleTextIcon size={14} className="muted" />
-                        <div className="ai-conv-item-text">
-                          <strong>{conv.title}</strong>
-                          <small>
-                            {conv.messages.length} 条 · {formatDate(conv.updatedAt)}
-                          </small>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        className="ai-conv-del"
-                        disabled={actionLocked}
-                        aria-label="删除对话"
-                        title="删除对话"
-                        onClick={() => setPendingDeleteConv(conv)}
-                      >
-                        <TrashIcon size={13} />
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-            </aside>
+            {!mobile && <aside className="ai-conv-sidebar">{renderConversationList()}</aside>}
             <Section className="chat-shell">
+              {mobile && (
+                <div className="ai-mobile-toolbar">
+                  <Button
+                    appearance="outline"
+                    size="small"
+                    icon={<ChatsCircleIcon />}
+                    data-testid="ai-conversations-open"
+                    onClick={() => setConvSheetOpen(true)}
+                  >
+                    会话 · {conversations.length}
+                  </Button>
+                </div>
+              )}
               {contextQuestion && (
                 <div className="ai-context-card">
                   <div className="ai-context-head">
@@ -833,9 +875,13 @@ export function AiPage(): React.JSX.Element {
               </div>
               <div className="chat-compose">
                 <Textarea
+                  ref={composeAreaRef}
                   value={input}
                   resize="none"
-                  placeholder="输入你的学习问题，Ctrl+Enter / ⌘+Enter 发送"
+                  aria-label="输入你的学习问题"
+                  placeholder={
+                    mobile ? '输入你的学习问题' : '输入你的学习问题，Ctrl+Enter / ⌘+Enter 发送'
+                  }
                   onChange={(_, data) => setInput(data.value)}
                   onKeyDown={(event) => {
                     if (
@@ -853,6 +899,7 @@ export function AiPage(): React.JSX.Element {
                   <Button
                     appearance="secondary"
                     icon={<StopIcon weight="fill" />}
+                    data-testid="ai-stop"
                     onClick={() => streamCancelRef.current?.()}
                   >
                     停止生成
@@ -861,6 +908,7 @@ export function AiPage(): React.JSX.Element {
                   <Button
                     appearance="primary"
                     icon={<PaperPlaneTiltIcon />}
+                    data-testid="ai-send"
                     disabled={!input.trim() || actionLocked}
                     onClick={() => void send()}
                   >
@@ -880,6 +928,16 @@ export function AiPage(): React.JSX.Element {
             onCancel={() => setPendingDeleteConv(null)}
             onConfirm={() => void confirmRemoveConversation()}
           />
+          {mobile && (
+            <BottomSheet
+              open={convSheetOpen}
+              onClose={() => setConvSheetOpen(false)}
+              title="历史会话"
+              testId="ai-conversations-sheet"
+            >
+              {renderConversationList()}
+            </BottomSheet>
+          )}
         </>
       )}
       <LearnerMemoryDrawer

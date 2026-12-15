@@ -469,6 +469,48 @@ describe('OfflineStore：断网图片缓存', () => {
     stop()
   })
 
+  it('题目里写的地址与题包清单里的地址写法不同（../、中文、查询串）时，断网仍能对上同一张缓存图', async () => {
+    const png = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
+    const storage = createMemoryStorage()
+    let online = true
+    const store = new OfflineStore({
+      storage,
+      send: async () => undefined,
+      fetchImpl: vi.fn(async () => new Response(png, { status: 200 })) as unknown as typeof fetch,
+      isOnline: () => online
+    })
+    // 题包清单：服务端按题目文档里的原样引用拼出的地址（../attachments/图 2.png）
+    await store.savePack(
+      packOf('pack-a', [
+        {
+          url: '/api/assets?sourceFilePath=xingce%2Fq.md&assetPath=..%2Fattachments%2F%E5%9B%BE%202.png'
+        }
+      ])
+    )
+    online = false
+    // 题目渲染时给出的地址：同一张图，但中文与空格被 Markdown 渲染器再编码了一层，还带着查询串与锚点
+    const rendered = (suffix: string): string =>
+      `http://server.test:8787/api/assets?sourceFilePath=xingce%2Fq.md&assetPath=..%2Fattachments%2F%25E5%259B%25BE%25202.png${suffix}`
+    expect(store.cachedAssetUrl(rendered(''))).toMatch(/^blob:/)
+    expect(store.cachedAssetUrl(rendered('%3Fv%3D3%23anchor'))).toMatch(/^blob:/)
+    online = true
+    expect(store.cachedAssetUrl(rendered(''))).toBeUndefined()
+    expect(store.cachedAssetUrl(rendered(''), true)).toMatch(/^blob:/)
+    // 换一张图，或者越出题库目录的地址，对不上缓存
+    expect(
+      store.cachedAssetUrl(
+        'http://server.test:8787/api/assets?sourceFilePath=xingce%2Fq.md&assetPath=..%2F..%2Foutside%2Fa.png',
+        true
+      )
+    ).toBeUndefined()
+    expect(
+      store.cachedAssetUrl(
+        'http://server.test:8787/api/assets?sourceFilePath=xingce%2Fq.md&assetPath=..%2Fattachments%2Fb.png',
+        true
+      )
+    ).toBeUndefined()
+  })
+
   it('预取失败的图片跳过，不算错误；已经缓存的图片不重复预取', async () => {
     const missing = vi.fn(async () => new Response('missing', { status: 404 }))
     const storage = createMemoryStorage()

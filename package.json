@@ -36,6 +36,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test:e2e": "npm run build && vitest run --config e2e/vitest.config.ts",
+    "test:e2e:web": "npm run build:web && vitest run --config e2e/vitest.web.config.ts",
     "release": "node scripts/release.mjs",
     "website:stats": "node scripts/website-stats.mjs",
     "website:stats:ui": "node scripts/website-stats.mjs --ui"

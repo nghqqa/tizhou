@@ -21,30 +21,32 @@ function PasswordField(props: {
   return (
     <div className="account-field">
       <Field label="密码" hint={`${PASSWORD_MIN} 到 ${PASSWORD_MAX} 位，可以直接粘贴`}>
-        <div className="account-password-row">
-          <Input
-            id={props.id}
-            name="password"
-            type={visible ? 'text' : 'password'}
-            autoComplete={props.autoComplete}
-            required
-            minLength={PASSWORD_MIN}
-            maxLength={PASSWORD_MAX}
-            value={props.value}
-            data-error={props.errorId}
-            className="account-password-input"
-            onChange={(_, data) => props.onChange(data.value)}
-          />
-          <Button
-            type="button"
-            appearance="subtle"
-            aria-pressed={visible}
-            aria-label={visible ? '隐藏密码' : '显示密码'}
-            title={visible ? '隐藏密码' : '显示密码'}
-            icon={visible ? <EyeSlashIcon /> : <EyeIcon />}
-            onClick={() => setVisible((current) => !current)}
-          />
-        </div>
+        {/* 显示密码的按钮收在输入框内部（contentAfter）：外框与上方邮箱框等宽 */}
+        <Input
+          id={props.id}
+          name="password"
+          type={visible ? 'text' : 'password'}
+          autoComplete={props.autoComplete}
+          required
+          minLength={PASSWORD_MIN}
+          maxLength={PASSWORD_MAX}
+          value={props.value}
+          data-error={props.errorId}
+          className="account-password-input"
+          onChange={(_, data) => props.onChange(data.value)}
+          contentAfter={
+            <Button
+              type="button"
+              size="small"
+              appearance="subtle"
+              aria-pressed={visible}
+              aria-label={visible ? '隐藏密码' : '显示密码'}
+              title={visible ? '隐藏密码' : '显示密码'}
+              icon={visible ? <EyeSlashIcon /> : <EyeIcon />}
+              onClick={() => setVisible((current) => !current)}
+            />
+          }
+        />
       </Field>
       <p className="field-error" id={props.errorId}>
         请输入 {PASSWORD_MIN} 到 {PASSWORD_MAX} 位密码。

@@ -34,6 +34,8 @@ interface TrainerSidebarProps {
   onCancelAi: () => void
   onNavigateToAi: (questionId: string) => void
   onJumpTo: (questionIndex: number) => void
+  /** 移动端传 true：答题卡挪进贴底操作栏的「题卡」抽屉，侧栏不再重复渲染 */
+  hideNavigator?: boolean
 }
 
 export function TrainerSidebar({
@@ -60,7 +62,8 @@ export function TrainerSidebar({
   onAskAi,
   onCancelAi,
   onNavigateToAi,
-  onJumpTo
+  onJumpTo,
+  hideNavigator = false
 }: TrainerSidebarProps): React.JSX.Element {
   const submitted = Boolean(result || currentRecord)
   const isWrongSubmitted = Boolean(
@@ -69,27 +72,29 @@ export function TrainerSidebar({
 
   return (
     <div className="side-stack">
-      <Section
-        title="本组答题卡"
-        description={`已答 ${sessionResults.length} / ${questions.length} 题${session?.uncertainIds.length ? ` · ${session.uncertainIds.length} 题待查` : ''}`}
-      >
-        <QuestionNavigatorGrid
-          questions={questions}
-          currentIndex={index}
-          mode="flat"
-          feedbackMode={feedbackMode}
-          disabled={loading}
-          getStatus={(question) => {
-            const rec = answeredMap.get(question.id)
-            return {
-              answered: Boolean(rec),
-              correct: rec?.result.correct,
-              uncertain: session?.uncertainIds.includes(question.id) ?? false
-            }
-          }}
-          onSelect={onJumpTo}
-        />
-      </Section>
+      {!hideNavigator && (
+        <Section
+          title="本组答题卡"
+          description={`已答 ${sessionResults.length} / ${questions.length} 题${session?.uncertainIds.length ? ` · ${session.uncertainIds.length} 题待查` : ''}`}
+        >
+          <QuestionNavigatorGrid
+            questions={questions}
+            currentIndex={index}
+            mode="flat"
+            feedbackMode={feedbackMode}
+            disabled={loading}
+            getStatus={(question) => {
+              const rec = answeredMap.get(question.id)
+              return {
+                answered: Boolean(rec),
+                correct: rec?.result.correct,
+                uncertain: session?.uncertainIds.includes(question.id) ?? false
+              }
+            }}
+            onSelect={onJumpTo}
+          />
+        </Section>
+      )}
       <Section
         title="错因标注"
         description="标注会进入报告，用于区分知识和操作问题；答错后仍可补标修改。"

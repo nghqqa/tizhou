@@ -24,6 +24,10 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   '.webmanifest': 'application/manifest+json'
 }
 
+/** PWA 更新探测入口：浏览器靠每次回源校验这两个文件才能发现新版本，
+ *  落进一小时缓存会让 Service Worker 更新严重滞后 */
+const NO_CACHE_FILES = new Set(['/sw.js', '/build-info.json'])
+
 function sendText(
   res: ServerResponse,
   status: number,
@@ -94,10 +98,10 @@ export class StaticSite {
       this.sendFile(req, res, indexPath, 'no-cache', headers)
       return
     }
-    // Vite 产物里的 /assets/ 文件名带内容哈希，可以永久缓存；入口页必须每次校验
+    // Vite 产物里的 /assets/ 文件名带内容哈希，可以永久缓存；入口页与 PWA 探测文件必须每次校验
     const cacheControl = normalized.startsWith('/assets/')
       ? 'public, max-age=31536000, immutable'
-      : extname(normalized) === '.html'
+      : extname(normalized) === '.html' || NO_CACHE_FILES.has(normalized)
         ? 'no-cache'
         : 'public, max-age=3600'
     this.sendFile(req, res, target, cacheControl, headers)

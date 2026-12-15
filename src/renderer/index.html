@@ -6,7 +6,13 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
     />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- viewport-fit=cover：内容铺到刘海与home指示条，再用 env(safe-area-inset-*) 让开；
+         interactive-widget：Android 上软键盘弹出时收缩布局视口（iOS 由 visualViewport 处理）。
+         不禁用缩放：保留浏览器缩放这个无障碍能力 -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
     <meta name="color-scheme" content="dark light" />
     <title>题舟</title>
   </head>

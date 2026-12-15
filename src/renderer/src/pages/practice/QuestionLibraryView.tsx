@@ -17,8 +17,10 @@ import { WRONG_CAUSE_OPTIONS } from '@shared/study-constants'
 import { formatDate, invoke } from '../../api'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { OptionContent } from '../../components/OptionContent'
+import { PrintPreviewOverlay } from '../../components/PrintPreviewOverlay'
 import { QuestionEditDialog } from '../../components/QuestionEditDialog'
 import { EmptyState, ErrorState, LoadingState, Section } from '../../components/ui'
+import { useMobileShell } from '../../hooks/useShellMode'
 import { useImeSearchInput } from '../../services/search-input'
 import { exportQuestionLibraryOnWeb, libraryExportChannel } from '../../services/web-export'
 import { useAppStore } from '../../store'
@@ -31,6 +33,8 @@ export function QuestionLibraryView({
   tab: 'wrong' | 'favorite' | 'notes'
 }): React.JSX.Element {
   const navigate = useNavigate()
+  // 移动壳：导出收进「更多导出格式」，错题本给一个整行的 A4 打印入口；打印弹窗被拦时改开页内预览
+  const mobile = useMobileShell()
   const showToast = useAppStore((state) => state.showToast)
   const refreshVault = useAppStore((state) => state.refreshVault)
   const vault = useAppStore((state) => state.data?.vault)
@@ -50,6 +54,8 @@ export function QuestionLibraryView({
   const [savingNoteId, setSavingNoteId] = useState('')
   const [exportIncludeAnswers, setExportIncludeAnswers] = useState(true)
   const [exporting, setExporting] = useState(false)
+  // 移动端打印弹窗被浏览器拦截时留下的导出 HTML，渲染页内打印预览层
+  const [printHtml, setPrintHtml] = useState<string>()
   const [editingQuestion, setEditingQuestion] = useState<Question | null>(null)
   const [error, setError] = useState('')
 
@@ -178,12 +184,16 @@ export function QuestionLibraryView({
         })
         if (target) showToast(`已导出：${target}`)
       } else {
-        const result = await exportQuestionLibraryOnWeb(exportParams)
+        // 移动端把被拦的 HTML 交给页内打印预览层；桌面端不传回调，维持「提示放行弹窗」
+        const result = await exportQuestionLibraryOnWeb(
+          exportParams,
+          mobile ? (html) => setPrintHtml(html) : undefined
+        )
         if (result.kind === 'downloaded') {
           showToast(`已导出：${result.fileName}`)
         } else if (result.kind === 'print-view') {
           showToast('已打开打印视图，请在打印对话框中选择「另存为 PDF」')
-        } else {
+        } else if (!mobile) {
           showToast('浏览器拦截了打印窗口，请允许本站弹出窗口后重试')
         }
       }
@@ -193,6 +203,76 @@ export function QuestionLibraryView({
       setExporting(false)
     }
   }
+
+  // 导出控件（不含「针对当前筛选练习」入口）：桌面端平铺一排，移动端收进「更多导出格式」折叠块
+  const exportControls = (
+    <>
+      <Checkbox
+        label="导出含答案"
+        checked={exportIncludeAnswers}
+        onChange={(_, data) => setExportIncludeAnswers(Boolean(data.checked))}
+      />
+      <Button
+        size="small"
+        appearance="subtle"
+        icon={<ExportIcon />}
+        disabled={exporting}
+        onClick={() => void exportLibrary('markdown')}
+      >
+        导出 MD
+      </Button>
+      <Button
+        size="small"
+        appearance="subtle"
+        icon={<PrinterIcon />}
+        disabled={exporting}
+        onClick={() => void exportLibrary('html')}
+      >
+        打印版 HTML
+      </Button>
+      <Button
+        size="small"
+        appearance="subtle"
+        icon={<FilePdfIcon />}
+        disabled={exporting}
+        title={
+          exportIncludeAnswers
+            ? '导出为 A4 试卷排版 PDF（文末附答案解析速查表）'
+            : '导出为 A4 无答案纯题 PDF（适合打印二刷）'
+        }
+        onClick={() => void exportLibrary('pdf', 'exam')}
+      >
+        A4 试卷 PDF
+      </Button>
+      {exportIncludeAnswers && (
+        <Button
+          size="small"
+          appearance="subtle"
+          icon={<FilePdfIcon />}
+          disabled={exporting}
+          title="每题紧跟参考答案、解析与个人笔记的 A4 PDF"
+          onClick={() => void exportLibrary('pdf', 'annotated')}
+        >
+          A4 题解 PDF
+        </Button>
+      )}
+    </>
+  )
+  const practiceButton =
+    tab !== 'notes' ? (
+      <Button
+        appearance="primary"
+        size="small"
+        onClick={() => {
+          const params = new URLSearchParams()
+          params.set(tab === 'wrong' ? 'onlyWrong' : 'onlyFavorite', '1')
+          if (category) params.set('category', category)
+          navigate(`/practice?${params.toString()}`)
+        }}
+      >
+        {tab === 'wrong' ? '针对当前筛选练错题' : '针对当前筛选练收藏'}
+      </Button>
+    ) : null
 
   return (
     <Section
@@ -204,71 +284,32 @@ export function QuestionLibraryView({
       }
       actions={
         items && items.length > 0 ? (
-          <div className="button-row library-export-bar">
-            <Checkbox
-              label="导出含答案"
-              checked={exportIncludeAnswers}
-              onChange={(_, data) => setExportIncludeAnswers(Boolean(data.checked))}
-            />
-            <Button
-              size="small"
-              appearance="subtle"
-              icon={<ExportIcon />}
-              disabled={exporting}
-              onClick={() => void exportLibrary('markdown')}
-            >
-              导出 MD
-            </Button>
-            <Button
-              size="small"
-              appearance="subtle"
-              icon={<PrinterIcon />}
-              disabled={exporting}
-              onClick={() => void exportLibrary('html')}
-            >
-              打印版 HTML
-            </Button>
-            <Button
-              size="small"
-              appearance="subtle"
-              icon={<FilePdfIcon />}
-              disabled={exporting}
-              title={
-                exportIncludeAnswers
-                  ? '导出为 A4 试卷排版 PDF（文末附答案解析速查表）'
-                  : '导出为 A4 无答案纯题 PDF（适合打印二刷）'
-              }
-              onClick={() => void exportLibrary('pdf', 'exam')}
-            >
-              A4 试卷 PDF
-            </Button>
-            {exportIncludeAnswers && (
-              <Button
-                size="small"
-                appearance="subtle"
-                icon={<FilePdfIcon />}
-                disabled={exporting}
-                title="每题紧跟参考答案、解析与个人笔记的 A4 PDF"
-                onClick={() => void exportLibrary('pdf', 'annotated')}
-              >
-                A4 题解 PDF
-              </Button>
-            )}
-            {tab !== 'notes' && (
-              <Button
-                appearance="primary"
-                size="small"
-                onClick={() => {
-                  const params = new URLSearchParams()
-                  params.set(tab === 'wrong' ? 'onlyWrong' : 'onlyFavorite', '1')
-                  if (category) params.set('category', category)
-                  navigate(`/practice?${params.toString()}`)
-                }}
-              >
-                {tab === 'wrong' ? '针对当前筛选练错题' : '针对当前筛选练收藏'}
-              </Button>
-            )}
-          </div>
+          mobile ? (
+            <div className="library-mobile-export">
+              {tab === 'wrong' && (
+                <Button
+                  className="library-export-a4"
+                  appearance="outline"
+                  icon={<ExportIcon />}
+                  data-testid="wrong-export-a4"
+                  disabled={exporting || !items.length}
+                  onClick={() => void exportLibrary('pdf')}
+                >
+                  导出 A4 打印错题本
+                </Button>
+              )}
+              <details className="library-export-more">
+                <summary>更多导出格式</summary>
+                <div className="button-row library-export-bar">{exportControls}</div>
+              </details>
+              {practiceButton}
+            </div>
+          ) : (
+            <div className="button-row library-export-bar">
+              {exportControls}
+              {practiceButton}
+            </div>
+          )
         ) : undefined
       }
     >
@@ -524,6 +565,9 @@ export function QuestionLibraryView({
           showToast('勘误已保存并重新索引')
         }}
       />
+      {printHtml && (
+        <PrintPreviewOverlay html={printHtml} onClose={() => setPrintHtml(undefined)} />
+      )}
     </Section>
   )
 }

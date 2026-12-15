@@ -1,11 +1,12 @@
 // 离线练习：用本地缓存的题包作答，本地判题；每条作答带幂等键记入待同步队列，联网后回传
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@fluentui/react-components'
 import { ArrowLeftIcon } from '@phosphor-icons/react'
 import type { OfflinePack } from '@shared/server-protocol'
 import type { Question } from '@shared/contracts'
 import { isAnswerCorrect } from '@shared/study-constants'
 import { invoke } from '../../api'
+import { LoadingState } from '../../components/ui'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { QuestionOptionList } from '../../components/QuestionOptionList'
 import { useAppStore } from '../../store'
@@ -40,7 +41,24 @@ export function OfflinePractice(props: {
   const [outcomes, setOutcomes] = useState<Outcome[]>([])
   const [finished, setFinished] = useState(false)
   const [recording, setRecording] = useState(false)
+  // 题包里的图要先从 IndexedDB 读回内存，题目里的图片地址才解析得到本地缓存；读回前不渲染题目
+  const [assetsReady, setAssetsReady] = useState(() => getOfflineStore() === undefined)
   const shownAt = useRef(Date.now())
+
+  useEffect(() => {
+    const store = getOfflineStore()
+    if (!store) {
+      setAssetsReady(true)
+      return
+    }
+    let cancelled = false
+    void store.assetsRestored.then(() => {
+      if (!cancelled) setAssetsReady(true)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const question: Question | undefined = questions[index]
 
@@ -117,6 +135,8 @@ export function OfflinePractice(props: {
       </div>
     )
   }
+
+  if (!assetsReady) return <LoadingState label="正在载入题包里的图片" />
 
   return (
     <div className="offline-practice" data-testid="offline-practice">

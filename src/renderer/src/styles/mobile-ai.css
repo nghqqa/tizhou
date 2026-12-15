@@ -1,0 +1,101 @@
+/* ================================================================
+   Mobile · AI 助教（挂在 <html data-shell="mobile"> 上）
+   ================================================================ */
+
+/* ── 纵向骨架：页头 + 聊天布局占满 .workspace 剩余高度，输入框贴在可用区域底部 ── */
+:root[data-shell='mobile'] .page:has(.ai-chat-layout) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+:root[data-shell='mobile'] .page:has(.ai-chat-layout) .page-header {
+  margin-bottom: 10px;
+}
+/* 窄屏上页头说明只会挤压聊天区，引导文案由聊天空态承担 */
+:root[data-shell='mobile'] .page:has(.ai-chat-layout) .page-header p {
+  display: none;
+}
+:root[data-shell='mobile'] .page:has(.ai-chat-layout) .agent-header-controls {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+/* 模型名可能很长：允许整枚 pill 收缩，别把页头撑出横向滚动 */
+:root[data-shell='mobile'] .page:has(.ai-chat-layout) .agent-header-controls .pill {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 覆盖桌面端的固定高度：聊天区改为弹性填充，随软键盘收缩的外壳一起伸缩 */
+:root[data-shell='mobile'] .page:has(.ai-chat-layout) .ai-chat-layout {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+:root[data-shell='mobile'] .page:has(.ai-chat-layout) .chat-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  /* chat-shell 是 .section，全局移动端给 .section 的 14px 内边距会把输入区从底边顶起来：这里归零 */
+  padding: 0;
+}
+
+/* ── 会话工具条与底部抽屉 ── */
+:root[data-shell='mobile'] .ai-mobile-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 10px 0;
+}
+/* 抽屉里没有侧栏那套固定高度：列表自然撑开，滚动交给抽屉自身 */
+:root[data-shell='mobile'] .bottom-sheet .ai-conv-list {
+  flex: none;
+  overflow: visible;
+}
+
+/* ── 消息区：窄屏放宽气泡，超宽代码块与表格横向滚动兜底 ── */
+:root[data-shell='mobile'] .chat-messages {
+  padding: 12px;
+}
+:root[data-shell='mobile'] .chat-message {
+  max-width: 92%;
+}
+:root[data-shell='mobile'] .chat-message.assistant {
+  max-width: 92%;
+}
+:root[data-shell='mobile'] .ai-chat-layout .markdown pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+/* table 元素上的 overflow 不生效，需要改成块级滚动容器 */
+:root[data-shell='mobile'] .ai-chat-layout .markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+:root[data-shell='mobile'] .chat-messages .empty-state .button-row > button {
+  flex: 1 1 100%;
+}
+
+/* ── 输入区：单行起手，多行输入时最高 30dvh，给消息区留出视线 ── */
+:root[data-shell='mobile'] .chat-compose {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  padding: 8px 10px;
+}
+:root[data-shell='mobile'] .chat-compose textarea {
+  min-height: 44px;
+  max-height: 30dvh;
+}
+:root[data-shell='mobile'] .chat-compose > button {
+  min-height: 48px;
+  min-width: 56px;
+}
+
+/* ── 原题背景卡 ── */
+:root[data-shell='mobile'] .ai-context-head .button-row {
+  flex-wrap: wrap;
+}

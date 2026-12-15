@@ -10,3 +10,7 @@
 @import './styles/overlays.css';
 @import './styles/overrides.css';
 @import './styles/responsive.css';
+@import './styles/mobile.css';
+@import './styles/mobile-practice.css';
+@import './styles/mobile-exam.css';
+@import './styles/mobile-ai.css';

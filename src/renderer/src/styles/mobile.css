@@ -1,0 +1,596 @@
+/* ================================================================
+   Mobile Shell · 手机 / iPad 竖屏（网页端与 App 端的 <900px）
+   规则一律挂在 <html data-shell="mobile"> 上：桌面端永远是 desktop，
+   界面放大后即使视口窄于 900px 也走 responsive.css 里原有的侧栏折叠规则
+   ================================================================ */
+:root[data-shell='mobile'] {
+  --tz-target: 44px;
+  /* 底部 Tab 栏的总高度（不含安全区）：浮层与提示条据此让位 */
+  --tz-tabbar-height: 66px;
+  /* 页面自带贴底固定栏时覆盖它：滚动容器据此留出余量，聚焦的输入框不会被栏挡住 */
+  --tz-sticky-bottom: 0px;
+  /* 吸顶栏的高度：页面自带吸顶栏时覆盖它，材料面板等吸顶元素贴在它下面 */
+  --tz-sticky-top: 0px;
+}
+
+/* ── 外壳：内容区 + 底部 Tab 两行网格。Tab 栏占常规的行而不是浮层，内容不会被它遮住 ── */
+:root[data-shell='mobile'] .app-shell {
+  grid-template-columns: minmax(0, 1fr);
+  /* 软键盘弹出时减去键盘占用的高度（--tz-keyboard-inset 由 services/viewport.ts 写入） */
+  height: calc(100dvh - var(--tz-keyboard-inset, 0px));
+  /* 刘海与圆角：只有声明了 viewport-fit=cover 才需要自己让开 */
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0
+    env(safe-area-inset-left, 0px);
+}
+/* 沉浸专注多一行顶栏、断网兜底屏没有 Tab 栏：行模板沿用 base.css 里的规则 */
+:root[data-shell='mobile'] .app-shell:not(.is-zen, .is-offline) {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+:root[data-shell='mobile'] .sidebar {
+  display: none;
+}
+:root[data-shell='mobile'] .zen-topbar {
+  flex-wrap: wrap;
+  padding: 6px 12px;
+}
+
+/* 底部 5 Tab：页面导航用链接与 aria-current="page"，不用 tablist 语义 */
+.tabbar {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 8px 2px calc(8px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--tz-border);
+  background: var(--tz-sidebar-bg);
+}
+.tabbar-link {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 50px;
+  border-radius: var(--tz-radius);
+  color: var(--tz-ink-3);
+  font-size: var(--tz-text-xs);
+  line-height: 1.2;
+  text-decoration: none;
+  transition: color 140ms ease;
+}
+.tabbar-link.active {
+  color: var(--tz-vermillion);
+  font-weight: 600;
+}
+/* 选中态顶部的短横条：贴着栏的上沿，不只靠颜色区分 */
+.tabbar-link.active::before {
+  content: '';
+  position: absolute;
+  top: -8px;
+  left: 50%;
+  width: 28px;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  background: var(--tz-vermillion);
+  transform: translateX(-50%);
+}
+
+:root[data-shell='mobile'] .workspace {
+  padding: 12px 12px 28px;
+  /* 贴底的固定操作栏会盖住滚到底部的内容：留出余量 */
+  scroll-padding-bottom: calc(var(--tz-sticky-bottom) + 16px);
+}
+/* 全局提示浮在 Tab 栏上方 */
+:root[data-shell='mobile'] .global-toast {
+  bottom: calc(var(--tz-tabbar-height) + env(safe-area-inset-bottom, 0px) + 16px);
+  max-width: calc(100vw - 24px);
+}
+
+/* ── 触控尺寸与输入：可点的东西至少 44px 高；输入框 16px 起，iOS 聚焦时不会自动放大页面 ── */
+:root[data-shell='mobile']
+  :where(
+    button,
+    [role='button'],
+    select,
+    input:not([type='checkbox'], [type='radio'], [type='range']),
+    textarea
+  ):not(.tz-compact) {
+  min-block-size: var(--tz-target);
+}
+:root[data-shell='mobile']
+  :where(input, textarea, select):not([type='checkbox'], [type='radio'], [type='range']) {
+  font-size: 16px;
+}
+/* 触屏上没有键盘：快捷键角标与说明一律不显示 */
+@media (hover: none) {
+  .shortcut-hint,
+  .shortcut-kbd,
+  .command-kbd {
+    display: none;
+  }
+}
+
+/* ── 通用排版：页头、分区、标签页 ── */
+:root[data-shell='mobile'] .page-header {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 0;
+  margin-bottom: 14px;
+}
+:root[data-shell='mobile'] .page-header h1 {
+  font-size: var(--tz-text-2xl);
+  text-wrap: balance;
+}
+:root[data-shell='mobile'] .page-header p {
+  font-size: var(--tz-text-sm);
+}
+:root[data-shell='mobile'] .page-actions {
+  flex-shrink: 1;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+:root[data-shell='mobile'] .section {
+  padding: 14px;
+}
+:root[data-shell='mobile'] .section-heading {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+:root[data-shell='mobile'] .section-actions {
+  flex-shrink: 1;
+  flex-wrap: wrap;
+}
+/* 标签页放不下时保持单行横向滑动，不折成两行 */
+:root[data-shell='mobile'] .fui-TabList {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+:root[data-shell='mobile'] .fui-TabList .fui-Tab {
+  flex: none;
+}
+
+/* ── 今日工作台：单列卡片，主训练按钮与到期复习按钮整行铺满 ── */
+:root[data-shell='mobile'] .dash-header {
+  min-height: 0;
+  margin-bottom: 12px;
+  gap: 10px;
+}
+:root[data-shell='mobile'] .dash-quote {
+  font-size: var(--tz-text-2xl);
+  line-height: 1.3;
+  text-wrap: balance;
+}
+:root[data-shell='mobile'] .dash-subtitle {
+  font-size: var(--tz-text-sm);
+}
+:root[data-shell='mobile'] .dash-countdown-form .fui-Input {
+  flex: 1 1 140px;
+}
+:root[data-shell='mobile'] .today-task {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+:root[data-shell='mobile'] .today-task-info {
+  flex: none;
+}
+:root[data-shell='mobile'] .today-task-actions {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+:root[data-shell='mobile'] .today-task-actions .fui-Button {
+  justify-content: center;
+  min-height: 48px;
+}
+:root[data-shell='mobile'] .stat-strip.dashboard-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+:root[data-shell='mobile'] .stat-strip-item {
+  padding: 12px;
+}
+:root[data-shell='mobile'] .stat-strip-value {
+  font-size: var(--tz-text-xl);
+}
+:root[data-shell='mobile'] .mastery-row,
+:root[data-shell='mobile'] .mastery-row.is-two-col {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+:root[data-shell='mobile'] .mastery-recommended-note {
+  justify-self: start;
+  white-space: normal;
+}
+:root[data-shell='mobile'] .mastery-action {
+  min-height: var(--tz-target);
+  justify-self: start;
+}
+
+/* ── 「我的」页 ── */
+.me-page {
+  display: grid;
+}
+/* 贴边的身份卡与入口列表：不加内边距（要压过上面给全部分区设的 14px） */
+:root[data-shell='mobile'] .me-account {
+  padding: 0;
+  overflow: hidden;
+}
+.me-account-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  color: inherit;
+  text-decoration: none;
+}
+.me-account-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--tz-vermillion-bg);
+  color: var(--tz-vermillion);
+}
+.me-account-body {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.me-account-body strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--tz-text-md);
+  color: var(--tz-ink);
+}
+.me-account-body span {
+  color: var(--tz-ink-3);
+  font-size: var(--tz-text-xs);
+}
+.me-group .section-heading {
+  margin-bottom: 0;
+}
+/* 列表贴到分区边缘：分区在移动壳下是 14px 内边距 */
+.me-list {
+  margin: 0 -14px;
+}
+.me-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 14px;
+  border: 0;
+  border-top: 1px solid var(--tz-border);
+  background: transparent;
+  color: var(--tz-ink-2);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.me-item:first-child {
+  border-top: 0;
+}
+.me-item:hover {
+  background: var(--tz-surface-2);
+}
+.me-item > svg:first-child {
+  flex: none;
+  color: var(--tz-ink-3);
+}
+.me-item-text {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.me-item-text strong {
+  font-size: var(--tz-text-base);
+  font-weight: 500;
+  color: var(--tz-ink);
+}
+.me-item-text small {
+  color: var(--tz-ink-3);
+  font-size: var(--tz-text-xs);
+}
+.me-chevron {
+  flex: none;
+  color: var(--tz-ink-3);
+}
+
+/* ── 断网：冷启动兜底屏与联网中断提示条 ── */
+.offline-boot {
+  height: 100%;
+  overflow-y: auto;
+  padding: 16px;
+}
+.offline-boot > * {
+  max-width: 720px;
+  margin-inline: auto;
+}
+.offline-boot-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.offline-boot-title {
+  flex: 1;
+  min-width: 0;
+}
+.offline-boot-title strong {
+  display: block;
+  font-family: var(--tz-font-serif);
+  font-size: var(--tz-text-xl);
+  color: var(--tz-ink);
+}
+.offline-boot-title span {
+  display: block;
+  color: var(--tz-ink-3);
+  font-size: var(--tz-text-sm);
+}
+.offline-boot-hint {
+  margin: 0 0 16px;
+  color: var(--tz-ink-2);
+  font-size: var(--tz-text-sm);
+  line-height: 1.6;
+}
+.offline-banner {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 12px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--tz-amber) 38%, transparent);
+  border-radius: var(--tz-radius);
+  background: var(--tz-amber-bg);
+  color: var(--tz-ink);
+  font-size: var(--tz-text-sm);
+}
+.offline-banner > svg {
+  flex: none;
+  color: var(--tz-amber);
+}
+.offline-banner-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tz-target);
+  margin-left: auto;
+  color: var(--tz-vermillion);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+/* ── 底部抽屉：原生 dialog 的模态弹层贴底展示 ── */
+.bottom-sheet {
+  position: fixed;
+  inset: auto 0 0 0;
+  width: 100%;
+  max-width: 100%;
+  max-height: min(86dvh, 720px);
+  margin: 0;
+  padding: 0 0 env(safe-area-inset-bottom, 0px);
+  border: 0;
+  border-radius: 12px 12px 0 0;
+  background: var(--tz-surface);
+  color: var(--tz-ink);
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+  transform: translateY(100%);
+  /* 进出场：display 与 overlay 也要过渡，出场时元素才能留在顶层直到动画结束 */
+  transition-property: transform, overlay, display;
+  transition-duration: 260ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+/* 不设置无条件的 display：那会让关着的抽屉也显示出来 */
+.bottom-sheet[open] {
+  display: flex;
+  flex-direction: column;
+  transform: none;
+}
+@starting-style {
+  .bottom-sheet[open] {
+    transform: translateY(100%);
+  }
+  .bottom-sheet[open]::backdrop {
+    background: transparent;
+  }
+}
+/* 抽屉里的滚动手势不串到背后的页面 */
+.bottom-sheet:modal {
+  overscroll-behavior: contain;
+}
+.bottom-sheet::backdrop {
+  overflow: hidden;
+  background: rgba(20, 16, 12, 0.5);
+  overscroll-behavior: contain;
+  transition-property: background-color, overlay, display;
+  transition-duration: 260ms;
+  transition-behavior: allow-discrete;
+}
+.bottom-sheet-grabber {
+  flex: none;
+  width: 36px;
+  height: 4px;
+  margin: 8px auto 0;
+  border-radius: 2px;
+  background: var(--tz-border-strong);
+}
+.bottom-sheet-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 8px 4px 16px;
+}
+.bottom-sheet-head h2 {
+  margin: 0;
+  font-size: var(--tz-text-lg);
+  font-weight: 600;
+  color: var(--tz-ink);
+}
+.bottom-sheet-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tz-target);
+  height: var(--tz-target);
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--tz-ink-2);
+  cursor: pointer;
+}
+.bottom-sheet-close:hover {
+  background: var(--tz-surface-2);
+  color: var(--tz-ink);
+}
+.bottom-sheet-description {
+  flex: none;
+  margin: 0;
+  padding: 0 16px 8px;
+  color: var(--tz-ink-3);
+  font-size: var(--tz-text-sm);
+}
+.bottom-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 16px 16px;
+}
+.bottom-sheet-footer {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--tz-border);
+}
+.bottom-sheet-footer:empty {
+  display: none;
+}
+
+/* ── 窄屏的长材料面板：吸顶一条栏，展开后材料浮在题目上方滚动 ── */
+.material-sheet {
+  position: sticky;
+  top: var(--tz-sticky-top);
+  z-index: 16;
+  margin-bottom: 12px;
+  border: 1px solid var(--tz-border);
+  border-radius: var(--tz-radius);
+  background: var(--tz-surface-2);
+}
+.material-sheet-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 8px 6px 6px;
+}
+.material-sheet-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--tz-surface);
+  color: var(--tz-ink);
+  font-size: var(--tz-text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.material-sheet-toggle[aria-expanded='true'] {
+  background: var(--tz-vermillion-bg);
+  color: var(--tz-vermillion);
+}
+.material-sheet-caret {
+  transition: transform 160ms ease;
+}
+.material-sheet-toggle[aria-expanded='true'] .material-sheet-caret {
+  transform: rotate(180deg);
+}
+.material-sheet-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.material-sheet-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  left: 0;
+  max-height: min(62dvh, 560px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 16px;
+  border: 1px solid var(--tz-border-strong);
+  border-radius: var(--tz-radius);
+  background: var(--tz-surface);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.22);
+}
+
+/* ── 页面级贴底操作栏（专项练习 / 模考作答页）。页面里只要渲染了 .actionbar，所在页面就纵向排布
+      并至少撑满一屏：操作栏是页面里最后一个参与布局的元素，margin-top: auto 让短题目时它也贴在底部，
+      position: sticky 让长题目滚动时它吸在滚动容器底部、Tab 栏上方 ── */
+:root[data-shell='mobile'] .page:has(.actionbar) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+:root[data-shell='mobile'] .page .actionbar {
+  position: sticky;
+  z-index: 18;
+  bottom: 0;
+  flex: none;
+  margin-top: auto;
+  padding-top: 8px;
+  background: linear-gradient(to bottom, transparent, var(--colorNeutralBackground1) 8px);
+}
+/* 滚到底时操作栏紧贴 Tab 栏；操作栏盖住的高度算进聚焦余量 */
+:root[data-shell='mobile'] .workspace:has(.actionbar) {
+  --tz-sticky-bottom: 72px;
+  padding-bottom: 0;
+}
+.actionbar-inner {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--tz-border-strong);
+  border-radius: var(--tz-radius-lg);
+  background: var(--tz-surface);
+  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.1);
+}
+.actionbar-inner > .fui-Button {
+  flex: 0 0 auto;
+}
+.actionbar-inner > .actionbar-grow {
+  flex: 1 1 auto;
+}
+
+/* ── 草稿纸浮层：窄屏改成贴在 Tab 栏上方的底部面板 ── */
+:root[data-shell='mobile'] .scratchpad-drawer {
+  right: 8px;
+  bottom: calc(var(--tz-tabbar-height) + env(safe-area-inset-bottom, 0px) + 10px);
+  left: 8px;
+  width: auto;
+  height: min(58dvh, 420px);
+}

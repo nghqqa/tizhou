@@ -1,0 +1,104 @@
+/* ================================================================
+   Mobile Shell · 模考（挂在 <html data-shell="mobile"> 上）
+   桌面端（Electron）永远是 desktop，这里所有规则都影响不到它
+   ================================================================ */
+
+/* ── 作答页吸顶倒计时条：固定两行结构，高度可推算 ──
+   第一行 44px（倒计时 pill + 草稿纸/交卷），第二行约 26px（配速 + 题号进度），
+   加行距 6px、上下内边距 16px、边框 2px，条体约 94px；
+   长材料抽屉要吸在它下面，取值宁多勿少按 100px 留余量 */
+:root[data-shell='mobile'] .page:has(.exam-sticky-bar) {
+  --tz-sticky-top: 100px;
+}
+:root[data-shell='mobile'] .exam-sticky-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px 10px;
+  /* 条与下方次要开关行的间距交给 .page > * + * 的 14px，吸顶余量只按条体本身计算 */
+  margin-bottom: 0;
+}
+:root[data-shell='mobile'] .exam-topbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+:root[data-shell='mobile'] .exam-topbar-clock {
+  flex: none;
+  font-size: var(--tz-text-lg);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-shell='mobile'] .exam-topbar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+/* 草稿纸是纯图标按钮：给足 44px 触控宽度 */
+:root[data-shell='mobile'] .exam-topbar-actions .fui-Button {
+  min-inline-size: 44px;
+}
+:root[data-shell='mobile'] .exam-topbar-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+/* ── 次要开关行：专注 / 涂卡提醒 / 规范词 / 方格纸，图标按钮随页面滚动 ── */
+:root[data-shell='mobile'] .exam-topbar-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  /* 收紧页面顶层子元素的 14px 间距，让开关行紧跟倒计时条 */
+  margin-top: -4px;
+}
+:root[data-shell='mobile'] .exam-topbar-tools .fui-Button {
+  justify-content: center;
+  min-inline-size: 44px;
+}
+
+/* ── 题目区：mobile 没有右侧答题卡栏，单列纵排 ── */
+:root[data-shell='mobile'] .question-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* 倒计时 ≤5 分钟提醒：按钮铺满换行，不与文案挤同一行 */
+:root[data-shell='mobile'] .exam-card-alert-actions .fui-Button {
+  flex: 1 1 auto;
+}
+
+/* ── 申论作答 ── */
+:root[data-shell='mobile'] .exam-essay-status {
+  flex-wrap: wrap;
+}
+/* 方格纸每行 25 格本随容器收缩；兜底限住其容器宽并允许表头换行，避免极窄机型溢出 */
+:root[data-shell='mobile'] .material-split-right > div:has(.shenlun-sheet) {
+  max-width: 100%;
+}
+:root[data-shell='mobile'] .shenlun-sheet-header {
+  flex-wrap: wrap;
+}
+
+/* ── 答题卡抽屉 ── */
+/* 全局 44px 最小高度会把 22×20 的模块上移/下移小按钮撑高，宽度至少补到 36px 保证可点 */
+:root[data-shell='mobile'] .module-move-btn {
+  min-inline-size: 36px;
+}
+
+/* 上一题是纯图标按钮：给足 44px 触控宽度 */
+:root[data-shell='mobile'] .actionbar [data-testid='exam-prev'] {
+  min-inline-size: 44px;
+}
+
+/* ── 模考首页 ── */
+/* 历史模考表格列多：在分区内横向滚动，不把整页撑出横向滚动条 */
+:root[data-shell='mobile'] .section:has(> .report-table) {
+  overflow-x: auto;
+}
