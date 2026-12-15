@@ -249,11 +249,16 @@
 
 ### 必读文档
 
-先阅读 `docs/multiplatform-plan.md` 第 6.3 节与第 7 节，并检查 Phase 1~4 已完成的 `vite.web.config.ts`、`src/shared/platform.ts`、`src/renderer/src/transport/http-transport.ts`、`src/renderer/src/services/offline-store.ts`。
+先阅读 `docs/multiplatform-plan.md` 第 6.3 节与第 7 节，并检查 Phase 1~4 已完成的 `vite.web.config.ts`、`vite.pwa.ts`、`src/shared/platform.ts`、`src/renderer/src/transport/http-transport.ts`、`src/renderer/src/services/offline-store.ts`、`src/renderer/src/services/shell-mode.ts`。
 
 - Phase 3 衔接基线（令牌存储）：登录令牌与会话身份目前存在 localStorage（`tizhou.authToken`、`tizhou.authIdentity`）。`createHttpTransport` 的 `getToken` / `setToken` / `getIdentity` / `setIdentity` 选项就是为换成 Capacitor Preferences 预留的注入点，不要再造第二套存储。
 - Phase 3 衔接基线（SSE）：流式事件用一次性票据流程（`POST /api/events/ticket` 换票据，再 `GET /api/events?clientId=...&ticket=...`），`EventSource` 在 Capacitor WebView 里同样可用；WebView 与服务端跨源时必须把 WebView 的来源列进 `TIZHOU_WEB_ORIGIN`，SSE 响应会带上 CORS 头。长期令牌不能放进地址栏。
-- Phase 3 衔接基线（离线）：`OfflineStore.start(transport, target)` 的第二个参数可以是任意 `EventTarget`，联网监听基于它上面的 `online` / `offline` 事件，可由 `@capacitor/network` 在该对象上派发；回传另有退避重试，不依赖这两个事件。
+- Phase 3 衔接基线（离线）：`OfflineStore.start(transport, target)` 的第二个参数可以是任意 `EventTarget`，联网监听基于它上面的 `online` / `offline` 事件，可由 `@capacitor/network` 在该对象上派发；回传另有退避重试，不依赖这两个事件。联网状态通过 `isOnline` 注入（网页端是 `navigator.onLine`），断网时题目图片走 IndexedDB 里的本地缓存；换网络监听方案时要保证它仍然有效。
+- Phase 4 衔接基线（壳形态）：移动端布局由 `<html data-shell="mobile|desktop">` 驱动，判定在 `services/shell-mode.ts` 的 `resolveShellMode`（非桌面端且视口 <900px）。Capacitor 端 `target === 'capacitor'`，会自动走移动壳与底部 5 Tab，不需要另写一套布局；样式只在 `styles/mobile*.css` 里，以 `:root[data-shell='mobile']` 开头。手机上 AI 助教的回车保持换行、发送只靠显式按钮，这是明确的产品决定，不要改成回车发送。
+- Phase 4 衔接基线（软键盘与安全区）：键盘占用的高度经 `services/viewport.ts` 由 visualViewport 写进 `--tz-keyboard-inset`，应用壳高度随之收缩；如果改用 `@capacitor/keyboard` 调整 WebView 高度，这个值会自然变成 0，两套机制不冲突。安全区靠 `env(safe-area-inset-*)`，状态栏样式是 `black-translucent`，WebView 必须铺到状态栏下方。
+- Phase 4 衔接基线（Service Worker）：`services/pwa.ts` 只在 `target === 'web'` 时注册 SW，Capacitor 壳里没有 SW，离线能力完全由 IndexedDB 的离线题包承担。断网冷启动的兜底屏在 `pages/me/OfflineBootScreen.tsx`，Capacitor 下断网同样会走到它。
+- Phase 4 衔接基线（导出）：网页端打印走 `services/web-export.ts` 的 `openPrintView`（新窗口），弹窗被拦截时回退为页内 `components/PrintPreviewOverlay.tsx`；Capacitor 下应改为 `Filesystem.writeFile` 加 `Share.share`，入口是 `pages/practice/QuestionLibraryView.tsx` 的 `exportLibrary` 与 `libraryExportChannel` 的能力位判断。
+- Phase 4 衔接基线（测试）：`npm run test:e2e:web` 用无头 Chromium 跑多视口冒烟（`e2e/web/`），依赖 `dist-web` 并校验产物新鲜度；桌面 E2E（`npm run test:e2e`）与它互相隔离。新增 Capacitor 桥接后要保证这两套仍然通过。
 
 ### 本阶段任务范围
 

@@ -41,8 +41,18 @@
 - AI 策略（`TIZHOU_AI_MODE`）：`byok` 用户自带 Key，经 `AesGcmSecretCipher` 加密存在各自的学习库；`managed` 统一用平台模型，按天限量，用户不能配置；`hybrid` 优先自带 Key，没有则回落平台并限量。平台 Key 只存在于服务端进程，`AiService` 通过 `AiAccessPolicy` 决定用谁的配置，任何响应都不带 Key 明文。网页端不能保存指向本机模型服务的配置，服务器不会替用户访问自己的端口。
 - 离线题包：`GET /api/offline-packs` 按科目与模块随机抽题，没做过的题优先，材料组整组进出，附上题目引用的图片清单。`attempt.submit` 可带 `clientMutationId`，同一个键在用户库里只落一次作答，重复提交返回首次的结果。
 - 凭据：服务端用 `AesGcmSecretCipher`，主密钥取自环境变量 `TIZHOU_SECRET_KEY`。未设置时回退到数据目录下的 `secret.key`（首次启动随机生成），仅适合本机自用；监听非本机地址却没有显式主密钥时启动日志给出强告警，`TIZHOU_STRICT_SECRET_KEY=1` 时直接拒绝启动。
-- 尚未提供：手机与 iPad 的响应式界面与 PWA（Phase 4）、Capacitor 原生 App（Phase 5）。环境变量清单见仓库根目录的 `.env.example`。
+- 尚未提供：Capacitor 原生 App（Phase 5）。环境变量清单见仓库根目录的 `.env.example`。
 - 守卫测试：`tests/platform-boundaries.test.ts` 覆盖服务端导入清单与全仓类型检查覆盖，`tests/server-rpc.test.ts` 覆盖处理器表与白名单相等及事件中心、票据的用户隔离，`tests/database-split.test.ts` 逐项比对分库与单库的结果，`tests/server-auth.test.ts`、`tests/server-ai-policy.test.ts`、`tests/server-config.test.ts`、`tests/server.test.ts` 与 `tests/server-build-bank.test.ts` 走真实 HTTP 与文件系统验证。
+
+### 响应式壳与 PWA（多端改造 Phase 4）
+
+- 壳形态：`services/shell-mode.ts` 判定当前是侧栏形态还是底部 Tab 形态，结果写进 `<html data-shell>`。判定同时看视口宽度与运行目标：桌面端的界面缩放会改变 CSS 视口宽度，放大后同样低于 900px，所以移动壳只给网页端与 App 端，桌面端窄视口沿用原有的图标侧栏。移动端样式全部以 `:root[data-shell='mobile']` 为作用域，JSX 与 CSS 共用同一个事实来源。
+- 布局约定：底部 Tab 栏是外壳网格的常规行，内容不会被遮挡；页面级贴底操作栏用 `position: sticky` 吸在滚动容器底部。安全区用 `env(safe-area-inset-*)`；软键盘占用的高度由 `services/viewport.ts` 经 visualViewport 写进 `--tz-keyboard-inset`。贴底抽屉用原生 `<dialog>`（`components/BottomSheet.tsx`），焦点陷阱、Esc 与点外面关闭交给浏览器。
+- 构建期注入：Electron 与网页端共用同一份 `index.html` 与渲染源码。PWA 的 `<link>`、`<meta>` 与 CSP 放宽（`img-src` 加 `blob:`、新增 `frame-src`）只由 `vite.pwa.ts` 在 `build:web` 的 `transformIndexHtml` 里注入，CSP 用精确字符串替换，替换不到就让构建失败。桌面端的 HTML 与 CSP 不变，PWA 静态文件放在 `src/renderer/pwa/`，只作为网页端构建的 `publicDir`。
+- Service Worker（`src/renderer/pwa-sw/sw.js`）：自写、零依赖。只接管同源、GET 且落在 scope 内的请求；`api/` 前缀直接放行，接口响应永不入缓存。导航 network-first（5 秒超时）回退缓存的入口页，带哈希的静态资源 cache-first，版本随源码哈希变化，激活时清理旧缓存。只在 `target === 'web'` 且安全上下文下注册（`services/pwa.ts`）；服务端给 `sw.js` 与 `build-info.json` 返回 `no-cache`。
+- 产物新鲜度：`build:web` 把渲染层、共享层与构建配置的内容哈希写进 `dist-web/build-info.json`，Web E2E 开始前重算比对，产物比源码旧就失败。桌面 E2E 与 Web E2E 的配置互相隔离。
+- 断网冷启动：`bootstrap` 因网络失败时（`TransportError.kind === 'network'`），网页端渲染离线启动屏并直接摆出已缓存的离线题包。工作台数据不落本地缓存，多用户隔离不受影响。
+- 守卫测试：`tests/mobile-shell.test.ts` 覆盖壳形态判定、底部 Tab 归属与「我的」页收纳清单；`e2e/web/` 用无头 Chromium 走通四个视口的无溢出检查、手机全流程、触屏细节与断网出图。
 
 ## 数据边界
 

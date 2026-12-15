@@ -146,6 +146,7 @@ npm install
 npm run dev            # 开发模式
 npm test               # 运行全量单元测试
 npm run test:e2e       # 运行 33 项 E2E（真实 Electron 实例）
+npm run test:e2e:web   # 网页端多视口 E2E（先 build:web，再用无头 Chromium 跑 390 / 768 / 1180 / 1440 四个视口）
 npm run typecheck      # 类型检查
 npm run format:check   # 代码格式检查
 npm run package        # 打包 Windows 安装包
@@ -166,6 +167,8 @@ npm run dev:web       # 终端二：网页端开发服务器，/api 代理到服
 浏览器打开 <http://localhost:5173>。生产部署用 `npm run build:web && npm run build:server && npm run start:server`，由服务端单端口托管网页端。
 
 网页端首次打开自动建立匿名会话，可直接刷题；在「账号与云同步」里注册或登录后，匿名期间的学习记录并入账号，换设备登录或用恢复码即可继续，还可以缓存离线题包，断网照常练习、联网后自动同步。服务端环境变量（监听地址、主密钥、AI 策略、会话与限流参数等）见 [`.env.example`](.env.example)。默认只监听本机回环地址；对外部署必须显式设置 `TIZHOU_SECRET_KEY`（加密用户 API Key 的主密钥），并把网页端的来源列进 `TIZHOU_WEB_ORIGIN`（见 [`docs/multiplatform-plan.md`](docs/multiplatform-plan.md)）。
+
+网页端在电脑浏览器与 iPad 横屏下保持左侧导航，在手机与 iPad 竖屏下切换为底部「今日 / 刷题 / 错题 / 模考 / 我的」5 Tab 布局。`npm run build:web` 同时产出 PWA 清单、图标与 Service Worker：页面壳与静态资源缓存在本机，接口响应不缓存，断网重载后仍可打开已下载的离线题包（含图片）继续练习。
 
 </details>
 

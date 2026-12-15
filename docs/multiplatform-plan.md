@@ -208,6 +208,20 @@ export interface PlatformCapabilities {
   - 刷题页支持：材料折叠抽屉、选项长按划掉排除、底部弹出答题卡抽屉。
   - 错题本支持：一键生成适合 A4 打印 / 导入 GoodNotes & Notability 的错题本视图（`window.print()` 或原生导出分享）。
 
+**Phase 4 落地细节**：
+
+- **壳形态按端能力门控，不只按宽度**。桌面端的界面缩放走 `webContents.setZoomFactor`，放大后 CSS 视口同样会低于 900px，所以移动壳只在网页端与 App 端出现。判定集中在 `src/renderer/src/services/shell-mode.ts`（`resolveShellMode`），结果写进 `<html data-shell="mobile|desktop">`，移动端样式一律挂在它上面（`styles/mobile.css`、`mobile-practice.css`、`mobile-exam.css`、`mobile-ai.css`）；桌面端窄视口沿用 `responsive.css` 原有的 64px 图标侧栏。
+- **布局**：底部 Tab 栏是外壳网格里的常规行而不是浮层，内容不会被它遮挡；页面级贴底操作栏用 `position: sticky` 吸在滚动容器底部。安全区用 `env(safe-area-inset-*)` 让开；软键盘占用的高度由 `services/viewport.ts` 经 visualViewport 写进 `--tz-keyboard-inset`，应用壳高度随之收缩（Android 由 `interactive-widget=resizes-content` 处理）。
+- **`/me` 页**由 `buildMeGroups(capabilities)` 按导航原有分组生成，不写死清单，移动端不会丢任何入口；页顶是身份卡（进 `/account`，注销入口原样保留）与离线题包（`/account?section=offline` 直达），深浅色切换在页尾。
+- **触屏**：`QuestionOptionList` 长按约 450ms 划除选项，抑制随后的 click 与 Android 的 contextmenu 重复触发，桌面右键不变；`@media (hover: none)` 下隐藏全部快捷键角标；输入类控件 16px 起，避免 iOS 聚焦时自动放大页面。
+- **长材料**：`MobileMaterialSheet` 是吸顶栏加展开浮层，同材料的「第 N 问」切换条并排；平板横屏与桌面端仍是左右分栏。题卡等侧栏内容用原生 `<dialog>` 的 `BottomSheet` 贴底弹出，焦点陷阱、Esc 与点外面关闭由浏览器提供。
+- **AI 助教**：手机上回车保持换行，发送只靠显式按钮；桌面端仍是 Ctrl+Enter。
+- **错题本**：A4 打印视图沿用 Phase 2 的 `renderQuestionLibraryPdfHtml`，移动端在错题本顶部给出整行入口；弹窗被拦截时回退为页内 `PrintPreviewOverlay`（iframe 预览加打印按钮）。
+- **断网冷启动**：`bootstrap` 因网络失败时，网页端渲染离线启动屏（复用 `OfflinePacksSection`），不缓存工作台数据，不触碰多用户隔离；在线启动后断网显示全局提示条。
+- **PWA（仅 `build:web`）**：`vite.pwa.ts` 在构建期注入 manifest、apple-touch-icon、`apple-mobile-web-app-*` 与一深一浅两条 `theme-color`（运行时由 `services/theme-color.ts` 跟随主题改写），并把网页端 CSP 的 `img-src` 放宽 `blob:`、新增 `frame-src 'self' blob:`（离线题包图片与打印预览走 blob: 地址）。Electron 的 HTML 与 CSP 不变，PWA 文件不进 Electron 包。`src/renderer/pwa-sw/sw.js` 是自写的 Service Worker：预缓存入口页与带哈希的 JS/CSS，导航 network-first（5 秒超时）回退缓存入口，静态资源 cache-first，`/api/*` 与非 GET 一律不接管；只在 `target === 'web'` 且安全上下文下注册。服务端给 `sw.js` 与 `build-info.json` 返回 `Cache-Control: no-cache`。
+- **构建产物新鲜度**：`build:web` 把渲染层与共享层源码的内容哈希写进 `dist-web/build-info.json`，`npm run test:e2e:web` 开始前重算比对，产物比源码旧就直接失败。桌面 E2E 与 Web E2E 的配置互相隔离（`e2e/vitest.config.ts` 只扫 `e2e/*.test.ts`，Web 用例在 `e2e/web/`）。
+- **离线图片**（Phase 4 修复的三处缺陷，队列与回传逻辑未动）：`OfflineStore` 创建时接入 `navigator.onLine`，此前恒为在线，断网图片从不走本地缓存；图片缓存键改为「题库内相对路径」，与服务端 `resolveVaultAssetPath` 同口径，文档里带 `../`、中文、空格、查询串的地址此前与题包清单里的地址对不上；打开离线练习前等图片从 IndexedDB 读回内存，远程取图失败时再回退本地缓存。
+
 ### 6.2 轻离线题包（Weak-Network & Offline）
 
 - 服务端提供 `GET /api/offline-packs`（按模块拉取 N 题及关联图片清单）。
