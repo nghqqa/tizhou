@@ -106,7 +106,7 @@ const FLOWS: FlowTab[] = [
   }
 ]
 
-const HERO_CHIPS = ['网页端免安装直刷', '本地 SQLite + Markdown 双存储', 'PDF OCR 一键建库']
+const HERO_CHIPS = ['网页端免安装直刷', 'Android 预览版 APK', '本地 SQLite + Markdown 双存储']
 
 const WHY: Array<{ icon: string; title: string; lead: string; text: string }> = [
   {
@@ -171,8 +171,12 @@ const FRIEND_LINKS: FriendLink[] = [
 
 const FAQ = [
   {
-    q: '网页端和 Windows 桌面端有什么区别？',
-    a: '网页端（点击页面顶部「在线刷题」即可进入）无需安装，手机、iPad 和电脑浏览器打开就能刷题、模考、复习错题，并支持账号跨设备同步、恢复码换机与离线题包，每位用户的学习数据独立分库隔离。Windows 桌面端适合本地完全离线备考，并内置知识库工坊用于导入你自己的 PDF 或 Markdown 题本。'
+    q: '网页端、Android 预览版和 Windows 桌面端有什么区别？',
+    a: '网页端（点击页面顶部「在线刷题」即可进入）无需安装，手机、iPad 和电脑浏览器打开就能刷题、模考、复习错题，并支持账号跨设备同步、恢复码换机与离线题包，每位用户的学习数据独立分库隔离。Android 预览版 APK 与网页端共用同一账号与云端题库，额外提供桌面红印图标、系统返回键、答题触觉反馈与更稳定的离线存储；iOS 推荐使用 Safari「添加到主屏幕」体验。Windows 桌面端适合本地完全离线备考，并内置知识库工坊用于导入你自己的 PDF 或 Markdown 题本。'
+  },
+  {
+    q: 'Android 预览版 APK 安装提示风险或未知来源怎么办？',
+    a: '题舟 Android 预览版采用项目独立 Release 密钥签名并经 apksigner 校验，尚未上架商业应用商店，部分手机浏览器或系统会弹出「未知来源」提示，允许本次安装即可。页面下方提供了 APK 的完整 SHA-256 哈希，安装前可自行核验。当前为预览版本，体验中发现问题欢迎前往 GitHub Issues 反馈。'
   },
   {
     q: 'SmartScreen 提示「未知发布者」，能安装吗？',
@@ -553,7 +557,9 @@ export function App(): React.JSX.Element {
             <section className="hero" id="download">
               <div className="container hero-inner">
                 <div className="hero-copy">
-                  <p className="eyebrow">网页端即开即用 · Windows 本地离线 · MIT 开源</p>
+                  <p className="eyebrow">
+                    网页端即开即用 · Android 预览版 · Windows 本地离线 · MIT 开源
+                  </p>
                   <h1>
                     题舟 <span className="latin">Tizhou</span>
                   </h1>
@@ -578,6 +584,22 @@ export function App(): React.JSX.Element {
                       下载 Windows 桌面版 v{release.version}
                       <span className="btn-sub">国内高速直链 · {release.asset.sizeHint}</span>
                     </a>
+                    {release.androidPreview.enabled && (
+                      <a
+                        className="btn btn-ghost btn-android"
+                        href={release.androidPreview.url}
+                        download={release.androidPreview.fileName}
+                      >
+                        <span className="btn-title-row">
+                          <span>下载 Android 客户端</span>
+                          <span className="preview-badge">{release.androidPreview.badge}</span>
+                        </span>
+                        <span className="btn-sub">
+                          v{release.version} · {release.androidPreview.sizeHint} ·{' '}
+                          {release.androidPreview.minAndroid} · 正式签名直链
+                        </span>
+                      </a>
+                    )}
                   </div>
                   <p className="hero-meta">
                     其他下载：<a href={downloadGithubHref}>GitHub Releases（国际源）</a> ·{' '}
@@ -596,17 +618,18 @@ export function App(): React.JSX.Element {
                   </p>
                   <details className="hero-trust">
                     <summary>
-                      首次安装遇 Windows 蓝色安全提示？查看放行步骤与 SHA-256 核验方法
+                      安装安全提示说明与安装包 SHA-256 核验方法（含 Windows 与 Android 预览版）
                     </summary>
                     <div className="hero-trust-body">
                       <p>
-                        题舟是个人维护的 MIT
-                        开源软件，暂未购置商业代码签名证书。下载后首次运行若出现 Windows SmartScreen
-                        提示「未知发布者」，点击「<strong>更多信息</strong>」再选 「
-                        <strong>仍要运行</strong>」即可，仅需放行一次。
+                        题舟是个人维护的 MIT 开源软件，暂未购置商业代码签名证书。Windows
+                        首次运行若出现 SmartScreen 提示「未知发布者」，点击「
+                        <strong>更多信息</strong>」再选 「<strong>仍要运行</strong>
+                        」即可，仅需放行一次。
                       </p>
                       <p>
-                        如需核验安装包完整性，在安装包所在目录打开终端执行下方命令，并与官方{' '}
+                        如需核验 Windows
+                        安装包完整性，在安装包所在目录打开终端执行下方命令，并与官方{' '}
                         <a href={checksumCnbHref}>{release.asset.checksumFile}</a>{' '}
                         中的哈希逐字比对：
                       </p>
@@ -620,6 +643,14 @@ export function App(): React.JSX.Element {
                           {copiedCmd ? '已复制' : '复制命令'}
                         </button>
                       </div>
+                      {release.androidPreview.enabled && (
+                        <p className="android-checksum-note">
+                          <strong>Android 预览版 APK</strong>（{release.androidPreview.fileName}，
+                          {release.androidPreview.sizeHint}）已使用独立 Release
+                          密钥签名，首次安装允许浏览器安装未知应用即可。SHA-256：
+                          <code className="inline-hash">{release.androidPreview.sha256}</code>
+                        </p>
+                      )}
                     </div>
                   </details>
                 </div>
@@ -693,6 +724,18 @@ export function App(): React.JSX.Element {
                   <a className="inline-link" href={release.webApp.url}>
                     题舟网页端（免安装）
                   </a>
+                  {release.androidPreview.enabled && (
+                    <>
+                      ，或在安卓手机安装{' '}
+                      <a
+                        className="inline-link"
+                        href={release.androidPreview.url}
+                        download={release.androidPreview.fileName}
+                      >
+                        Android 预览版 APK（{release.androidPreview.sizeHint}）
+                      </a>
+                    </>
+                  )}
                   ；需要本地离线备考或导入个人 PDF 题本，按下方步骤安装 Windows 桌面端。
                 </p>
                 <div className="steps">
@@ -778,6 +821,11 @@ export function App(): React.JSX.Element {
           </div>
           <nav className="footer-links" aria-label="项目链接">
             <a href={release.webApp.url}>在线刷题（网页端）</a>
+            {release.androidPreview.enabled && (
+              <a href={release.androidPreview.url} download={release.androidPreview.fileName}>
+                Android 预览版 APK
+              </a>
+            )}
             <a href="https://github.com/nghqqa/tizhou">GitHub 仓库</a>
             <a href="https://cnb.cool/nghqqa/tizhou">CNB 镜像</a>
             <a href={releasesCnbHref}>Releases（含校验文件）</a>

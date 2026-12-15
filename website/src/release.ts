@@ -9,6 +9,16 @@ export const release = {
     url: '/app/',
     label: '在线刷题'
   },
+  androidPreview: {
+    enabled: true,
+    badge: '预览版',
+    version: '1.0.61-preview',
+    fileName: 'tizhou-v1.0.61-android-preview.apk',
+    sizeHint: '4.94 MB',
+    minAndroid: 'Android 7.0+',
+    url: '/downloads/tizhou-v1.0.61-android-preview.apk',
+    sha256: '0885DA8E94B5376C1AB35714D0D3FB7148651013FF83E7AB188398E72B75BAE7'
+  },
   asset: {
     name: 'tizhou-setup-1.0.61.exe',
     sizeHint: '约 97 MB',
