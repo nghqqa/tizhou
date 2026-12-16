@@ -867,7 +867,10 @@ export function ShenlunSolutionPage(): React.JSX.Element {
               totalVisible={totalVisible}
               zenMode={zenMode}
               canEdit={Boolean(
-                getCapabilities().localVault && !vault?.isBuiltin && current?.filePath
+                getCapabilities().localVault &&
+                !vault?.isBuiltin &&
+                !vault?.readOnly &&
+                current?.filePath
               )}
               snippetOpen={snippetOpen}
               onToggleTimer={() => setShowTimer((prev) => !prev)}

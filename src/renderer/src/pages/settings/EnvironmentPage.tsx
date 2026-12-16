@@ -214,7 +214,13 @@ export function EnvironmentPage(): React.JSX.Element {
                 <strong>最近索引</strong>
                 <span>{formatFullDate(status.vault.lastIndexedAt)}</span>
               </div>
-              <span>{status.vault.isBuiltin ? '内置示例' : '用户目录'}</span>
+              <span>
+                {status.vault.isBuiltin
+                  ? '内置示例'
+                  : status.vault.readOnly
+                    ? '线上公共题库'
+                    : '用户目录'}
+              </span>
             </li>
           </ul>
         </Section>

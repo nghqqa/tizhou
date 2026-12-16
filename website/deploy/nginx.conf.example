@@ -78,6 +78,8 @@ server {
         alias /var/www/tizhou-downloads/;
         types {
             application/vnd.android.package-archive apk;
+            application/json json;
+            application/gzip gz;
         }
         default_type application/octet-stream;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;

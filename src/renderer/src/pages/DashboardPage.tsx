@@ -5,6 +5,7 @@ import {
   BookOpenTextIcon,
   BrainIcon,
   CalendarCheckIcon,
+  DownloadSimpleIcon,
   ExamIcon,
   FolderOpenIcon,
   LightningIcon,
@@ -13,7 +14,7 @@ import {
   UserCircleIcon
 } from '@phosphor-icons/react'
 import { useNavigate } from 'react-router-dom'
-import { formatDate } from '../api'
+import { formatBytes, formatDate } from '../api'
 import { SpeedCalcWarmupDialog } from '../components/SpeedCalcWarmupDialog'
 import { Section } from '../components/ui'
 import {
@@ -324,6 +325,10 @@ export function DashboardPage(): React.JSX.Element {
   const docBuckets = data.runtime ? data.vault.documentBuckets : undefined
   const refresh = useAppStore((state) => state.refreshDashboard)
   const updateSettings = useAppStore((state) => state.updateSettings)
+  const publicBankStatus = useAppStore((state) => state.publicBankStatus)
+  const startPublicBankImport = useAppStore((state) => state.startPublicBankImport)
+  const cancelPublicBankImport = useAppStore((state) => state.cancelPublicBankImport)
+  const capabilities = getCapabilities()
   const dashboard = data.dashboard
   const countdown = computeExamCountdown(data.settings.examGoalDate)
   const [editingGoal, setEditingGoal] = useState(false)
@@ -342,6 +347,20 @@ export function DashboardPage(): React.JSX.Element {
       return false
     }
   })
+  const [publicBankBannerDismissed, setPublicBankBannerDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem('tizhou.publicBankBannerDismissedDate') === todayKey
+    } catch {
+      return false
+    }
+  })
+  const showDesktopPublicBankBanner =
+    capabilities.localVault &&
+    Boolean(
+      publicBankStatus?.running ||
+      publicBankStatus?.error ||
+      (data.vault.isBuiltin && !publicBankBannerDismissed)
+    )
   // E2E 专用（窗口 query 携带 e2e=1 时出现）：触发一次渲染期异常，验证错误边界
   const e2eMode = new URLSearchParams(window.location.search).get('e2e') === '1'
   const [e2eCrash, setE2eCrash] = useState(false)
@@ -501,6 +520,87 @@ export function DashboardPage(): React.JSX.Element {
             </div>
           </div>
         )}
+
+      {/* 桌面端公共真题库一键导入条：首次使用内置 8 道示例题或正在后台下载导入时展示 */}
+      {showDesktopPublicBankBanner && (
+        <div className="guest-sync-banner" role="status" data-testid="desktop-public-bank-banner">
+          <div className="guest-sync-banner-copy" style={{ flex: 1 }}>
+            <strong>
+              {publicBankStatus?.running
+                ? '正在导入线上公共真题库'
+                : publicBankStatus?.installedBank
+                  ? `已缓存公共真题库（${publicBankStatus.installedBank.questionCount} 题 · ${publicBankStatus.installedBank.documentCount} 文档）`
+                  : '当前使用 8 题内置入门示例，可一键导入线上 7 万+ 真题库'}
+            </strong>
+            <span>
+              {publicBankStatus?.running
+                ? `${publicBankStatus.message ?? '处理中…'}${
+                    publicBankStatus.downloadedBytes !== undefined && publicBankStatus.totalBytes
+                      ? `（${formatBytes(publicBankStatus.downloadedBytes)} / ${formatBytes(publicBankStatus.totalBytes)}）`
+                      : ''
+                  }`
+                : publicBankStatus?.error
+                  ? publicBankStatus.error
+                  : '一次性下载行测、申论真题及知识方法文档（含配图），导入后离线全量可用。'}
+            </span>
+            {publicBankStatus?.running && (
+              <ProgressBar
+                value={
+                  typeof publicBankStatus.progress === 'number'
+                    ? publicBankStatus.progress / 100
+                    : undefined
+                }
+                style={{ marginTop: 6 }}
+              />
+            )}
+          </div>
+          <div className="guest-sync-banner-actions">
+            {publicBankStatus?.running ? (
+              <Button
+                appearance="secondary"
+                size="small"
+                onClick={() => void cancelPublicBankImport()}
+              >
+                取消导入
+              </Button>
+            ) : (
+              <>
+                <Button
+                  appearance="primary"
+                  size="small"
+                  icon={<DownloadSimpleIcon />}
+                  data-testid="dashboard-import-public-bank"
+                  onClick={() => void startPublicBankImport(false)}
+                >
+                  {publicBankStatus?.installedBank ? '一键启用公共题库' : '一键导入公共题库'}
+                </Button>
+                <Button appearance="subtle" size="small" onClick={() => navigate('/settings')}>
+                  题库管理
+                </Button>
+                {data.vault.isBuiltin && !publicBankStatus?.error && (
+                  <Button
+                    appearance="subtle"
+                    size="small"
+                    onClick={() => {
+                      setPublicBankBannerDismissed(true)
+                      try {
+                        window.localStorage.setItem(
+                          'tizhou.publicBankBannerDismissedDate',
+                          todayKey
+                        )
+                      } catch {
+                        /* 忽略受限存储 */
+                      }
+                    }}
+                  >
+                    今天不再提醒
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 今日任务主区（唯一主训练入口 + 唯一到期复习入口 + 速算热身次要操作） */}
       <div className="today-task">

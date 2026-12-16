@@ -163,6 +163,10 @@ export const RPC_ACCESS_POLICY: Readonly<Record<WorkbenchMethod, RpcAccessLevel>
   'app.update.check': 'desktop-only',
   'app.update.download': 'desktop-only',
   'app.update.install': 'desktop-only',
+  // 线上公共题库一键导入（下载并写入本机题库目录与本地数据库）
+  'publicBank.status': 'desktop-only',
+  'publicBank.import': 'desktop-only',
+  'publicBank.cancel': 'desktop-only',
   // 系统对话框与本地路径
   'folder.pick': 'desktop-only',
   'shell.openPath': 'desktop-only',

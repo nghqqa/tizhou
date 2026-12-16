@@ -6,7 +6,7 @@
   <a href="https://github.com/nghqqa/tizhou/releases/latest"><img src="https://img.shields.io/github/v/release/nghqqa/tizhou?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" alt="最新版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f855a.svg" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%2F11-0078D4" alt="Windows 10/11">
-  <img src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-1170%2B%20%E9%A1%B9%E5%8D%95%E5%85%83%20%2B%2048%20E2E-brightgreen" alt="1170+ 项单元测试与 48 项 E2E">
+  <img src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-1190%2B%20%E9%A1%B9%E5%8D%95%E5%85%83%20%2B%2049%20E2E-brightgreen" alt="1190+ 项单元测试与 49 项 E2E">
 </p>
 
 **题舟** 是一个**本地优先**的开源考公学习工作台：学习数据存在你自己的电脑上，无广告、无推送、无遥测；题库由你自己导入，扫描版题本 PDF 也能一键转成结构化题库；内置可选**备考规划 Agent**与透明的**本机长期学习记忆**（五协议 Tool Calling + 人工审批门禁），不装模型也能完整离线刷题。
@@ -35,7 +35,7 @@
 | --------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | 刷题 App 广告多、数据在云端 | 完全本地运行，数据存本机 SQLite，随时备份迁移                                                                 |
 | 买的题本 PDF 躺着吃灰       | 题本 + 解析册同批导入：本地 OCR → 自动切题 → 按题号配答案 → 去重 → 抽查入库                                   |
-| 真题只能纸质翻着做          | 导入你的真题卷后按原题号整卷组卷、限时模考、自动评分（应用内置的是示例体验库，不带真题内容）                  |
+| 真题只能纸质翻着做          | 导入你的真题卷或在桌面端一键下载线上公共真题库，按原题号整卷组卷、限时模考、自动评分                          |
 | 错题散落各处没人管          | 错题自动归类，错因记录 + 间隔复习，可追问 AI 讲解                                                             |
 | 申论写完没人改              | 草稿自动保存不丢失，AI 评估 + 本地规则评分兜底                                                                |
 | 复盘规划靠人工翻记录        | 备考规划 Agent 自主查库诊断错因与模考耗时，结合本机长期记忆生成待确认行动提案，确认后一键开练、入复习或改计划 |
@@ -75,7 +75,7 @@
    - **GitHub Releases**：[github.com/nghqqa/tizhou/releases/latest](https://github.com/nghqqa/tizhou/releases/latest)
    - 下载后可用同页 `SHA256SUMS.txt` 校验完整性
 2. 双击运行。Windows SmartScreen 提示"未知发布者"时，点击**更多信息 → 仍要运行**（应用未购买商业代码签名证书）
-3. 安装完成即启动，**内置示例题库**可直接体验训练、模考、申论、报告全部功能（示例库仅用于体验功能，正式题库请导入你自己的资料）
+3. 安装完成即启动，**内置示例题库**可直接体验全部功能；正式刷题可在「今日工作台」或「应用设置 → 知识库」**一键导入线上 7 万+ 公共真题库**到本地离线使用，也可以导入你自己的 PDF / Markdown 资料
 
 ## 快速上手
 
@@ -97,7 +97,7 @@
 
 ### 第三方题库与开源口径说明
 
-Git 仓库与 Windows 桌面端安装包仅内置少量示例题库，不捆绑大型第三方题库文件；托管的在线网页端与 Android 预览版面向个人非商业备考场景挂载公开整理的公共题库（已注明来源与协议，如需自建私有库可按下方指南导入本地）：
+Git 仓库与 Windows 桌面端安装包仅内置少量示例题库，不捆绑大型第三方题库文件；桌面端支持在应用内一键拉取独立托管的公共题库包至本机离线使用，托管的在线网页端与 Android 预览版面向个人非商业备考场景挂载同一份公开整理的公共题库（已注明来源与协议，如需自建私有库可按下方指南导入本地）：
 
 - **行测真题**：`ERRRC/xingcezhenti` 整理了行测题目、配图与解析（[项目主页](https://github.com/ERRRC/xingcezhenti) · [使用条款](https://github.com/ERRRC/xingcezhenti/blob/main/LICENSE)），仅供个人非商业学习。
 - **行测/申论拓展真题与补全**：`ProfessorZhi/gwy-zhenti` 收录历年行测与申论完整真题材料及参考答案，可供个人学习与题库补全校对。[项目主页](https://github.com/ProfessorZhi/gwy-zhenti)
@@ -137,7 +137,7 @@ src/
 ├── server/            Node 服务端与题库发布脚本（供网页端使用）
 └── preload/           IPC 桥
 tools/                 OCR worker（Python）、直导与题库扩容脚本、打包烟雾测试
-tests/                 Vitest 单元测试（1170+ 项通过，含真实 OCR、服务端隔离与 Agent 运行时集成测试）
+tests/                 Vitest 单元测试（1190+ 项通过，含真实 OCR、服务端隔离与 Agent 运行时集成测试）
 docs/                  用户手册、导入指南、UAT 清单、架构文档
 ```
 
@@ -147,7 +147,7 @@ docs/                  用户手册、导入指南、UAT 清单、架构文档
 npm install
 npm run dev            # 开发模式
 npm test               # 运行全量单元测试
-npm run test:e2e       # 运行 33 项 E2E（真实 Electron 实例）
+npm run test:e2e       # 运行 34 项 E2E（真实 Electron 实例）
 npm run test:e2e:web   # 网页端多视口 E2E（先 build:web，再用无头 Chromium 跑 390 / 768 / 1180 / 1440 四个视口）
 npm run typecheck      # 类型检查
 npm run format:check   # 代码格式检查

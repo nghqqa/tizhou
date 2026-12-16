@@ -55,7 +55,7 @@ describe('ElectronTransport', () => {
     expect(transport.platform).toBe('darwin')
   })
 
-  it('五个订阅通道转发事件给监听器，取消函数透传桥接返回的函数', () => {
+  it('六个订阅通道转发事件给监听器，取消函数透传桥接返回的函数', () => {
     const cases: Array<{
       key:
         | 'onSettingsUpdated'
@@ -63,6 +63,7 @@ describe('ElectronTransport', () => {
         | 'onAgentEvent'
         | 'onFullscreenChanged'
         | 'onUpdateStatus'
+        | 'onPublicBankStatus'
       payload: unknown
     }> = [
       { key: 'onSettingsUpdated', payload: { theme: 'dark' } },
@@ -77,6 +78,16 @@ describe('ElectronTransport', () => {
           downloading: false,
           downloaded: false,
           currentVersion: '1.0.0'
+        }
+      },
+      {
+        key: 'onPublicBankStatus',
+        payload: {
+          phase: 'downloading',
+          running: true,
+          installed: false,
+          updateAvailable: true,
+          progress: 25
         }
       }
     ]
@@ -1002,22 +1013,27 @@ describe('HttpTransport SSE 通道', () => {
     expect(second).toHaveBeenCalledTimes(1)
   })
 
-  it('onFullscreenChanged 与 onUpdateStatus 永不触发且不建立连接', async () => {
+  it('onFullscreenChanged、onUpdateStatus 与 onPublicBankStatus 永不触发且不建立连接', async () => {
     const { transport, sources } = makeSseSetup()
     const onFullscreen = vi.fn()
     const onUpdate = vi.fn()
+    const onPublicBank = vi.fn()
     const offFullscreen = transport.onFullscreenChanged(onFullscreen)
     const offUpdate = transport.onUpdateStatus(onUpdate)
+    const offPublicBank = transport.onPublicBankStatus(onPublicBank)
     await settle()
     expect(sources).toHaveLength(0)
     offFullscreen()
     offUpdate()
+    offPublicBank()
     expect(() => {
       offFullscreen()
       offUpdate()
+      offPublicBank()
     }).not.toThrow()
     expect(onFullscreen).not.toHaveBeenCalled()
     expect(onUpdate).not.toHaveBeenCalled()
+    expect(onPublicBank).not.toHaveBeenCalled()
   })
 
   it('ai.askStream 等 SSE open 后才发 POST，bootstrap 立即发送', async () => {

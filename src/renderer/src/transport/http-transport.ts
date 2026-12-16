@@ -3,6 +3,7 @@ import type {
   AiStreamEvent,
   AppSettings,
   AppUpdateStatus,
+  PublicBankImportStatus,
   WorkbenchRequest
 } from '@shared/contracts'
 import { getDefaultCapabilities, type PlatformCapabilities } from '@shared/platform'
@@ -257,6 +258,7 @@ export class HttpTransport implements WorkbenchTransport {
   private readonly settingsListeners: Array<Listener<AppSettings>> = []
   private readonly fullscreenListeners: Array<Listener<boolean>> = []
   private readonly updateStatusListeners: Array<Listener<AppUpdateStatus>> = []
+  private readonly publicBankStatusListeners: Array<Listener<PublicBankImportStatus>> = []
   private readonly sessionListeners: Array<Listener<SessionChangeEvent>> = []
 
   constructor(options: HttpTransportOptions = {}) {
@@ -446,6 +448,10 @@ export class HttpTransport implements WorkbenchTransport {
 
   onUpdateStatus(listener: (status: AppUpdateStatus) => void): () => void {
     return this.subscribe(this.updateStatusListeners, listener, false)
+  }
+
+  onPublicBankStatus(listener: (status: PublicBankImportStatus) => void): () => void {
+    return this.subscribe(this.publicBankStatusListeners, listener, false)
   }
 
   resolveAssetUrl(sourceFilePath: string, assetPath: string): string {

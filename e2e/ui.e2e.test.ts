@@ -138,7 +138,7 @@ describe('启动、导航与全局功能', () => {
       await page.getByRole('button', { name: '生成训练' }).click()
 
       // 单题计时器可见且点击可切换显隐
-      const timer = page.locator('.practice-timer')
+      const timer = page.locator('.practice-timer').first()
       await timer.waitFor({ timeout: 30_000 })
       await timer.click()
       expect(await timer.textContent()).toContain('计时已隐藏')
@@ -222,7 +222,7 @@ describe('启动、导航与全局功能', () => {
 
     // 知识中心全文检索与目录渲染
     await page.getByRole('link', { name: '行测知识' }).click()
-    const searchInput = page.getByPlaceholder('标题、摘要、标签或正文关键词')
+    const searchInput = page.getByPlaceholder('搜索标题、摘要、标签或正文')
     await searchInput.waitFor({ timeout: 15_000 })
     await page.locator('.doc-reading-body').waitFor({ timeout: 15_000 })
     const tocItems = page.locator('.doc-toc-item')

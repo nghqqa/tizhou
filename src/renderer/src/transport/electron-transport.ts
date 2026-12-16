@@ -3,6 +3,7 @@ import type {
   AiStreamEvent,
   AppSettings,
   AppUpdateStatus,
+  PublicBankImportStatus,
   WorkbenchAPI,
   WorkbenchRequest
 } from '@shared/contracts'
@@ -45,6 +46,10 @@ export class ElectronTransport implements WorkbenchTransport {
 
   onUpdateStatus(listener: (status: AppUpdateStatus) => void): () => void {
     return this.getApi().onUpdateStatus?.(listener) ?? noopUnsubscribe
+  }
+
+  onPublicBankStatus(listener: (status: PublicBankImportStatus) => void): () => void {
+    return this.getApi().onPublicBankStatus?.(listener) ?? noopUnsubscribe
   }
 
   /** 桌面端题库图片经 vault.asset 以 data URL 返回，不会走到 HTTP 图片地址 */

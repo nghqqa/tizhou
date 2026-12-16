@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import type {
   KnowledgeDocument,
@@ -118,6 +120,182 @@ export function switchVault(db: DatabaseSync, id: string, caches: VaultQueryCach
 
 export function clearActiveVaultWarnings(db: DatabaseSync): void {
   db.prepare("UPDATE vault_registry SET warnings_json='[]' WHERE active=1").run()
+}
+
+const CATALOG_ATTACH_ALIAS = 'incoming_catalog'
+const PUBLIC_BANK_VAULT_META_KEY = 'public_bank_vault_id'
+const PUBLIC_BANK_STATE_META_KEY = 'public_bank_state'
+
+/**
+ * 从已校验的 catalog.sqlite 批量导入公共题库并设为当前活动库（单事务原生 SQL 拷贝，
+ * 对保留且未删的题目走 ON CONFLICT DO UPDATE，完整保留用户的错题、复习、收藏与笔记关联）。
+ */
+export function importCatalogVault(
+  db: DatabaseSync,
+  caches: VaultQueryCaches,
+  params: {
+    catalogPath: string
+    vault: VaultInfo
+    parseVersion: number
+    publicBankStateJson: string
+  }
+): {
+  added: number
+  updated: number
+  removed: number
+  questionCount: number
+  documentCount: number
+} {
+  const uri = `${pathToFileURL(resolve(params.catalogPath)).href}?mode=ro`
+  db.exec(`ATTACH DATABASE '${uri.replace(/'/g, "''")}' AS ${CATALOG_ATTACH_ALIAS}`)
+  try {
+    const mismatchQuestions = Number(
+      (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM ${CATALOG_ATTACH_ALIAS}.questions WHERE vault_id <> ?`
+          )
+          .get(params.vault.id) as Row
+      ).count
+    )
+    const mismatchDocs = Number(
+      (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM ${CATALOG_ATTACH_ALIAS}.documents WHERE vault_id <> ?`
+          )
+          .get(params.vault.id) as Row
+      ).count
+    )
+    if (mismatchQuestions > 0 || mismatchDocs > 0) {
+      throw new Error(`公共题库目录 ID 不一致，无法安全导入（${params.vault.id}）`)
+    }
+
+    let added = 0
+    let updated = 0
+    let removed = 0
+    let questionCount = 0
+    let documentCount = 0
+
+    runInTransaction(db, () => {
+      db.prepare('DELETE FROM vault_registry WHERE path = ? AND id <> ?').run(
+        params.vault.path,
+        params.vault.id
+      )
+
+      removed = Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS count FROM main.questions m
+               WHERE m.vault_id = ?
+                 AND NOT EXISTS (SELECT 1 FROM ${CATALOG_ATTACH_ALIAS}.questions c WHERE c.id = m.id)`
+            )
+            .get(params.vault.id) as Row
+        ).count
+      )
+      added = Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS count FROM ${CATALOG_ATTACH_ALIAS}.questions c
+               WHERE NOT EXISTS (SELECT 1 FROM main.questions m WHERE m.id = c.id)`
+            )
+            .get() as Row
+        ).count
+      )
+      updated = Number(
+        (
+          db
+            .prepare(
+              `SELECT COUNT(*) AS count FROM ${CATALOG_ATTACH_ALIAS}.questions c
+               JOIN main.questions m ON m.id = c.id
+               WHERE m.content_hash <> c.content_hash OR IFNULL(m.region, '') <> IFNULL(c.region, '')`
+            )
+            .get() as Row
+        ).count
+      )
+
+      upsertVault(db, { ...params.vault, warnings: [], isBuiltin: false }, true)
+
+      db.prepare(
+        `DELETE FROM main.questions
+         WHERE vault_id = ?
+           AND id NOT IN (SELECT id FROM ${CATALOG_ATTACH_ALIAS}.questions)`
+      ).run(params.vault.id)
+
+      db.exec(`INSERT INTO main.questions(
+          id, vault_id, subject, category, type, stem, options_json, answer_json, explanation,
+          difficulty, source, year, region, paper, material, content_version, tags_json, file_path,
+          content_hash, indexed_at, papers_json, group_id, group_order, file_mtime_ms, file_size
+        )
+        SELECT
+          id, vault_id, subject, category, type, stem, options_json, answer_json, explanation,
+          difficulty, source, year, region, paper, material, content_version, tags_json, file_path,
+          content_hash, indexed_at, papers_json, group_id, group_order, file_mtime_ms, file_size
+        FROM ${CATALOG_ATTACH_ALIAS}.questions
+        WHERE 1
+        ON CONFLICT(id) DO UPDATE SET
+          vault_id=excluded.vault_id, subject=excluded.subject, category=excluded.category,
+          type=excluded.type, stem=excluded.stem, options_json=excluded.options_json,
+          answer_json=excluded.answer_json, explanation=excluded.explanation,
+          difficulty=excluded.difficulty, source=excluded.source, year=excluded.year,
+          region=excluded.region, paper=excluded.paper, material=excluded.material,
+          content_version=excluded.content_version, tags_json=excluded.tags_json,
+          file_path=excluded.file_path, content_hash=excluded.content_hash,
+          indexed_at=excluded.indexed_at, papers_json=excluded.papers_json,
+          group_id=excluded.group_id, group_order=excluded.group_order,
+          file_mtime_ms=excluded.file_mtime_ms, file_size=excluded.file_size`)
+
+      db.prepare('DELETE FROM main.documents WHERE vault_id = ?').run(params.vault.id)
+      db.exec(`INSERT INTO main.documents(
+          id, vault_id, subject, kind, title, summary, content, tags_json, file_path, indexed_at
+        )
+        SELECT
+          id, vault_id, subject, kind, title, summary, content, tags_json, file_path, indexed_at
+        FROM ${CATALOG_ATTACH_ALIAS}.documents`)
+
+      questionCount = Number(
+        (
+          db
+            .prepare('SELECT COUNT(*) AS count FROM main.questions WHERE vault_id = ?')
+            .get(params.vault.id) as Row
+        ).count
+      )
+      documentCount = Number(
+        (
+          db
+            .prepare('SELECT COUNT(*) AS count FROM main.documents WHERE vault_id = ?')
+            .get(params.vault.id) as Row
+        ).count
+      )
+      db.prepare(
+        'UPDATE main.vault_registry SET question_count = ?, document_count = ? WHERE id = ?'
+      ).run(questionCount, documentCount, params.vault.id)
+
+      db.prepare('INSERT OR REPLACE INTO main.app_meta(key, value) VALUES (?, ?)').run(
+        `question_parse_version:${params.vault.id}`,
+        String(params.parseVersion)
+      )
+      db.prepare('INSERT OR REPLACE INTO main.app_meta(key, value) VALUES (?, ?)').run(
+        PUBLIC_BANK_VAULT_META_KEY,
+        params.vault.id
+      )
+      db.prepare('INSERT OR REPLACE INTO main.app_meta(key, value) VALUES (?, ?)').run(
+        PUBLIC_BANK_STATE_META_KEY,
+        params.publicBankStateJson
+      )
+    })
+
+    clearVaultQueryCaches(caches, db)
+    return { added, updated, removed, questionCount, documentCount }
+  } finally {
+    try {
+      db.exec(`DETACH DATABASE ${CATALOG_ATTACH_ALIAS}`)
+    } catch {
+      /* 分离异常忽略（例如 ATTACH 本身未成功） */
+    }
+  }
 }
 
 export function listVaultQuestionIndexMeta(

@@ -11,6 +11,9 @@ type SystemHandlerKeys =
   | 'app.update.check'
   | 'app.update.download'
   | 'app.update.install'
+  | 'publicBank.status'
+  | 'publicBank.import'
+  | 'publicBank.cancel'
   | 'folder.pick'
   | 'runtime.status'
   | 'integration.get'
@@ -38,6 +41,7 @@ export function createSystemHandlers(ctx: IpcContext): Pick<IpcHandlerMap, Syste
     integrations,
     diagnostics,
     updater,
+    publicBank,
     dataDirectory,
     applyWindowZoom,
     relaunchApp
@@ -55,6 +59,9 @@ export function createSystemHandlers(ctx: IpcContext): Pick<IpcHandlerMap, Syste
     'app.update.check': () => updater.check(),
     'app.update.download': () => updater.download(),
     'app.update.install': () => updater.install(),
+    'publicBank.status': (params) => publicBank.getStatus(params),
+    'publicBank.import': (params) => publicBank.startImport(params),
+    'publicBank.cancel': () => publicBank.cancelImport(),
     'folder.pick': async (params) => {
       const win = ctx.getMainWindow()
       const options = {

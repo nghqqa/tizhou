@@ -29,6 +29,8 @@ export interface LaunchOptions {
   failSaveOnce?: boolean
   /** 复用既有数据目录（已种子化/已含完成模考） */
   dataDir?: string
+  /** 覆盖公共题库清单地址（供 Electron E2E 验证一键导入） */
+  publicBankUrl?: string
 }
 
 /** 启动完整应用：临时数据目录 + WORKBENCH_E2E 挂钩（mock updater / 保存失败注入 / e2e=1 窗口标记） */
@@ -57,7 +59,11 @@ export async function launchSeededExamApp(
 
 async function launchRaw(
   dataDir: string,
-  options: { failSaveOnce?: boolean; updateScenario?: 'none' | 'available' | 'error' }
+  options: {
+    failSaveOnce?: boolean
+    updateScenario?: 'none' | 'available' | 'error'
+    publicBankUrl?: string
+  }
 ): Promise<AppHandle> {
   const electronApp = await electron.launch({
     args: ['.'],
@@ -78,7 +84,8 @@ async function launchRaw(
         ),
       WORKBENCH_E2E: '1',
       WORKBENCH_E2E_UPDATE_SCENARIO: options.updateScenario ?? 'none',
-      WORKBENCH_E2E_FAIL_SAVE: options.failSaveOnce ? 'once' : ''
+      WORKBENCH_E2E_FAIL_SAVE: options.failSaveOnce ? 'once' : '',
+      ...(options.publicBankUrl ? { TIZHOU_PUBLIC_BANK_URL: options.publicBankUrl } : {})
     },
     timeout: 60_000
   })

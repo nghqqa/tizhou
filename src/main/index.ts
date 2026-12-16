@@ -12,6 +12,7 @@ import { DiagnosticService } from './services/diagnostics'
 import { IntegrationService } from './services/integrations'
 import { KnowledgeBuilderService } from './services/knowledge-builder'
 import { MigrationService } from './services/migration'
+import { PublicBankImporter } from './services/public-bank-import'
 import { StudyService } from './services/study'
 import { UpdateManager } from './services/updater'
 import { VaultService } from './services/vault'
@@ -286,12 +287,20 @@ async function initialize(): Promise<void> {
   const agent = new AgentRuntime(database, study, ai)
   const builder = new KnowledgeBuilderService(dataDirectory, process.resourcesPath, ai, vaults)
   knowledgeBuilder = builder
+  const publicBank = new PublicBankImporter(database, vaults, dataDirectory, {
+    onStatusChange: (status) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('workbench:public-bank-status', status)
+      }
+    }
+  })
   const diagnostics = new DiagnosticService(database, ai, integrations, app.getVersion())
   vaults.ensureBuiltinVault()
   // 烟雾测试会立即退出，不必挂磁盘监听
   if (!isSmokeTest) vaults.startWatching()
   app.once('before-quit', () => {
     updater.dispose()
+    publicBank.cancelImport()
     vaults.stopWatching()
     knowledgeBuilder?.dispose()
   })
@@ -318,6 +327,7 @@ async function initialize(): Promise<void> {
     knowledgeBuilder: builder,
     diagnostics,
     updater,
+    publicBank,
     dataDirectory,
     isE2EMode,
     // 流式事件统一经此推送到主窗口（与改造前各处理器内联的窗口存活检查等价）

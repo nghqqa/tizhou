@@ -1,6 +1,11 @@
-import { Button } from '@fluentui/react-components'
-import { ArrowClockwiseIcon, FolderOpenIcon, WrenchIcon } from '@phosphor-icons/react'
-import type { VaultInfo, VaultSnapshotInfo } from '@shared/contracts'
+import { Button, ProgressBar } from '@fluentui/react-components'
+import {
+  ArrowClockwiseIcon,
+  DownloadSimpleIcon,
+  FolderOpenIcon,
+  WrenchIcon
+} from '@phosphor-icons/react'
+import type { PublicBankImportStatus, VaultInfo, VaultSnapshotInfo } from '@shared/contracts'
 import { formatBytes, formatFullDate } from '../../api'
 import { Section, StatusDot } from '../../components/ui'
 import { useAppStore } from '../../store'
@@ -19,6 +24,10 @@ interface VaultManagementSectionProps {
   onNormalizeRegions: () => void
   onSwitchVault: (vaultId: string) => void
   onRequestRollback: (snapshotId: string) => void
+  publicBankStatus?: PublicBankImportStatus
+  onImportPublicBank?: (force?: boolean) => void
+  onCancelPublicBankImport?: () => void
+  onCheckPublicBankUpdate?: () => void
 }
 
 export function VaultManagementSection({
@@ -33,7 +42,11 @@ export function VaultManagementSection({
   onReindex,
   onNormalizeRegions,
   onSwitchVault,
-  onRequestRollback
+  onRequestRollback,
+  publicBankStatus,
+  onImportPublicBank,
+  onCancelPublicBankImport,
+  onCheckPublicBankUpdate
 }: VaultManagementSectionProps): React.JSX.Element {
   // 本地目录管理类操作只在桌面端可用；网页端题库由服务端发布，只展示只读信息
   const desktopVault = getCapabilities().localVault
@@ -51,7 +64,14 @@ export function VaultManagementSection({
       <ul className="data-list">
         <li className="data-row">
           <div>
-            <strong>{activeVault.name}</strong>
+            <strong>
+              {activeVault.name}
+              {desktopVault && activeVault.readOnly && !activeVault.isBuiltin && (
+                <span className="pill" style={{ marginLeft: 8 }}>
+                  只读公共库
+                </span>
+              )}
+            </strong>
             {/* 网页端不暴露服务器上的目录路径，改为展示题库发布 ID */}
             {desktopVault ? (
               <span title={activeVault.path}>{activeVault.path}</span>
@@ -105,6 +125,123 @@ export function VaultManagementSection({
       )}
       {desktopVault && (
         <>
+          <div className="answer-panel" style={{ marginTop: 12 }} data-testid="public-bank-card">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap'
+              }}
+            >
+              <div>
+                <strong style={{ fontSize: 13 }}>线上公共真题库</strong>
+                <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                  {publicBankStatus?.installedBank
+                    ? `已导入 ${publicBankStatus.installedBank.questionCount} 题 · ${publicBankStatus.installedBank.documentCount} 文档（指纹 ${publicBankStatus.installedBank.fingerprint.slice(0, 8)}）`
+                    : publicBankStatus?.remoteManifest
+                      ? `线上最新：${publicBankStatus.remoteManifest.questionCount} 题 · ${publicBankStatus.remoteManifest.documentCount} 文档（约 ${formatBytes(publicBankStatus.remoteManifest.bytes)}）`
+                      : '一次性下载导入线上 7 万+ 行测/申论真题、知识方法文档及配图，导入后离线可用'}
+                </div>
+              </div>
+              {publicBankStatus?.updateAvailable ? (
+                <span className="pill is-warning">有新版本</span>
+              ) : publicBankStatus?.installed ? (
+                <span className="pill">已导入</span>
+              ) : null}
+            </div>
+            {publicBankStatus?.running && (
+              <div style={{ marginTop: 10 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: 12,
+                    marginBottom: 4
+                  }}
+                >
+                  <span>{publicBankStatus.message ?? '正在导入公共题库…'}</span>
+                  {publicBankStatus.downloadedBytes !== undefined && publicBankStatus.totalBytes ? (
+                    <span>
+                      {formatBytes(publicBankStatus.downloadedBytes)} /{' '}
+                      {formatBytes(publicBankStatus.totalBytes)}
+                    </span>
+                  ) : typeof publicBankStatus.progress === 'number' ? (
+                    <span>{publicBankStatus.progress}%</span>
+                  ) : null}
+                </div>
+                <ProgressBar
+                  value={
+                    typeof publicBankStatus.progress === 'number'
+                      ? publicBankStatus.progress / 100
+                      : undefined
+                  }
+                />
+              </div>
+            )}
+            {publicBankStatus?.error && !publicBankStatus.running && (
+              <p className="warning" style={{ margin: '8px 0 0', fontSize: 12 }}>
+                {publicBankStatus.error}
+              </p>
+            )}
+            {publicBankStatus?.message && !publicBankStatus.running && !publicBankStatus.error && (
+              <p className="muted" style={{ margin: '8px 0 0', fontSize: 12 }}>
+                {publicBankStatus.message}
+              </p>
+            )}
+            <div className="button-row" style={{ marginTop: 12 }}>
+              {publicBankStatus?.running ? (
+                <Button appearance="secondary" onClick={() => onCancelPublicBankImport?.()}>
+                  取消导入
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    appearance={
+                      !publicBankStatus?.installed ||
+                      publicBankStatus.updateAvailable ||
+                      activeVault.isBuiltin
+                        ? 'primary'
+                        : 'secondary'
+                    }
+                    icon={<DownloadSimpleIcon />}
+                    disabled={busy}
+                    data-testid="settings-import-public-bank"
+                    onClick={() =>
+                      onImportPublicBank?.(
+                        Boolean(
+                          publicBankStatus?.installed &&
+                          !publicBankStatus.updateAvailable &&
+                          publicBankStatus.installedBank?.vaultId === activeVault.id
+                        )
+                      )
+                    }
+                  >
+                    {!publicBankStatus?.installed
+                      ? '一键导入线上公共题库'
+                      : publicBankStatus.updateAvailable
+                        ? `一键更新公共题库${
+                            publicBankStatus.remoteManifest
+                              ? `（${publicBankStatus.remoteManifest.questionCount} 题）`
+                              : ''
+                          }`
+                        : publicBankStatus.installedBank?.vaultId !== activeVault.id
+                          ? '切换到公共题库'
+                          : '重新导入公共题库'}
+                  </Button>
+                  <Button
+                    appearance="subtle"
+                    icon={<ArrowClockwiseIcon />}
+                    disabled={busy}
+                    onClick={() => onCheckPublicBankUpdate?.()}
+                  >
+                    检查公共题库更新
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
           <div className="button-row" style={{ marginTop: 16 }}>
             <Button
               appearance="primary"
@@ -114,7 +251,16 @@ export function VaultManagementSection({
             >
               连接目录
             </Button>
-            <Button icon={<ArrowClockwiseIcon />} disabled={busy} onClick={onReindex}>
+            <Button
+              icon={<ArrowClockwiseIcon />}
+              disabled={busy || Boolean(activeVault.readOnly && !activeVault.isBuiltin)}
+              title={
+                activeVault.readOnly && !activeVault.isBuiltin
+                  ? '公共真题库无本地 Markdown 源文件，请使用上方「检查公共题库更新」'
+                  : undefined
+              }
+              onClick={onReindex}
+            >
               重新索引
             </Button>
             <Button icon={<WrenchIcon />} disabled={busy} onClick={onNormalizeRegions}>

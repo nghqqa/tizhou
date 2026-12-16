@@ -10,9 +10,19 @@ import {
   watch,
   type FSWatcher
 } from 'node:fs'
-import { basename, dirname, extname, isAbsolute, relative, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import matter from 'gray-matter'
 import { extractRegionFromText, normalizeRegionName } from '../../shared/region'
+import {
+  ASSET_MANIFEST_FILE,
+  ASSETS_DIR_NAME,
+  MAX_ASSET_BYTES,
+  type AssetManifest,
+  imageMimeFor,
+  isAssetManifest,
+  isSafeManifestFile,
+  resolveVaultAssetPath
+} from '../../server/bank/assets'
 import type {
   Difficulty,
   KnowledgeDocument,
@@ -42,7 +52,7 @@ const MAX_WALK_DEPTH = 32
 const AUTO_REINDEX_DEBOUNCE_MS = 3000
 // 题库解析版本：地区等推导字段的解析规则变更时递增（v1 为旧版地区推导：绝对路径与题干文件名也会污染地区）。
 // 按题库记录在 app_meta（键 question_parse_version:<vaultId>）；版本落后的题库下次索引强制全量重新解析一次
-const QUESTION_PARSE_VERSION = 2
+export const QUESTION_PARSE_VERSION = 2
 
 function normalizeText(value: unknown): string {
   return typeof value === 'string'
@@ -388,10 +398,21 @@ export class VaultService {
   private watchTimer?: ReturnType<typeof setTimeout>
   private watchDebounceMs = AUTO_REINDEX_DEBOUNCE_MS
   private ignoreWatchUntil = 0
+  private manifestCache?: { root: string; mtimeMs: number; manifest: AssetManifest }
   /** 最近一次由磁盘变更触发的自动重索引结果，供设置页展示与诊断 */
   lastAutoIndex?: VaultIndexResult
 
   constructor(private readonly database: DatabaseService) {}
+
+  clearManifestCache(): void {
+    this.manifestCache = undefined
+  }
+
+  isCatalogVault(vault: VaultInfo | undefined): boolean {
+    if (!vault || vault.isBuiltin) return false
+    if (vault.readOnly) return true
+    return Boolean(vault.path && existsSync(join(vault.path, ASSET_MANIFEST_FILE)))
+  }
 
   /**
    * 监听活动知识库目录：Markdown 文件变动后防抖自动做一次增量重索引，
@@ -401,7 +422,9 @@ export class VaultService {
   startWatching(debounceMs = AUTO_REINDEX_DEBOUNCE_MS): void {
     const vault = this.database.getActiveVault()
     const target =
-      vault && !vault.isBuiltin && existsSync(vault.path) ? realpathSync(vault.path) : undefined
+      vault && !vault.isBuiltin && !this.isCatalogVault(vault) && existsSync(vault.path)
+        ? realpathSync(vault.path)
+        : undefined
     this.watchDebounceMs = debounceMs
     if (this.watcher && this.watchedPath === target) return
     this.stopWatching()
@@ -629,7 +652,13 @@ export class VaultService {
    */
   reindexIfParseVersionStale(): VaultIndexResult | undefined {
     const vault = this.database.getActiveVault()
-    if (!vault || vault.isBuiltin || !this.isParseVersionStale(vault.id)) return undefined
+    if (
+      !vault ||
+      vault.isBuiltin ||
+      this.isCatalogVault(vault) ||
+      !this.isParseVersionStale(vault.id)
+    )
+      return undefined
     return this.reindex()
   }
 
@@ -661,6 +690,11 @@ export class VaultService {
         warnings: vault.warnings
       }
     }
+    if (this.isCatalogVault(vault)) {
+      throw new Error(
+        '当前为线上导入的公共真题库（无本地 Markdown 源文件），请在「设置 → 知识库」点击更新公共题库'
+      )
+    }
     return this.connect(vault.path)
   }
 
@@ -669,6 +703,10 @@ export class VaultService {
     const vault = this.database.getActiveVault()
     if (!vault || vault.isBuiltin)
       throw new Error('内置示例题库为只读，请先连接本地 Markdown 知识库后再勘误')
+    if (this.isCatalogVault(vault))
+      throw new Error(
+        '线上公共真题库为只读，暂不支持就地修改源文件；如需自行编辑请连接本地 Markdown 目录'
+      )
     const existing = this.database.getQuestion(input.id)
     if (!existing) throw new Error('题目不存在')
     if (!existing.filePath) throw new Error('该题目没有关联源 Markdown 文件，无法就地勘误')
@@ -809,6 +847,9 @@ export class VaultService {
     // 与外部库一致走路径包含校验，不再按 isBuiltin 一票拒绝
     if (!vault) throw new Error('当前没有激活的知识库')
     const root = realpathSync(vault.path)
+    if (this.isCatalogVault(vault)) {
+      return this.readCatalogAssetDataUrl(root, sourceFilePath, assetPath)
+    }
     const source = realpathSync(resolve(sourceFilePath))
     if (!isWithin(root, source)) throw new Error('附件来源文档不属于当前知识库')
     let decoded: string
@@ -836,6 +877,55 @@ export class VaultService {
     const size = statSync(file).size
     if (size > 15 * 1024 * 1024) throw new Error('单个图片附件不能超过 15 MB')
     return `data:${mime};base64,${readFileSync(file).toString('base64')}`
+  }
+
+  private readCatalogAssetDataUrl(
+    realRoot: string,
+    sourceFilePath: string,
+    assetPath: string
+  ): string {
+    const manifestPath = resolve(realRoot, ASSET_MANIFEST_FILE)
+    if (!existsSync(manifestPath) || lstatSync(manifestPath).isSymbolicLink()) {
+      throw new Error('公共题库缺少附件清单，请重新导入公共题库')
+    }
+    const manifestStat = statSync(manifestPath)
+    if (
+      !this.manifestCache ||
+      this.manifestCache.root !== realRoot ||
+      this.manifestCache.mtimeMs !== manifestStat.mtimeMs
+    ) {
+      const parsed: unknown = JSON.parse(readFileSync(manifestPath, 'utf8'))
+      if (!isAssetManifest(parsed)) {
+        throw new Error('公共题库附件清单格式异常，请重新导入公共题库')
+      }
+      this.manifestCache = { root: realRoot, mtimeMs: manifestStat.mtimeMs, manifest: parsed }
+    }
+    const key = resolveVaultAssetPath(sourceFilePath, assetPath)
+    const entry = Object.hasOwn(this.manifestCache.manifest.assets, key)
+      ? this.manifestCache.manifest.assets[key]
+      : undefined
+    if (!entry || !isSafeManifestFile(entry.file)) {
+      throw new Error('附件文件不存在')
+    }
+    const assetsDir = resolve(realRoot, ASSETS_DIR_NAME)
+    if (!existsSync(assetsDir) || lstatSync(assetsDir).isSymbolicLink()) {
+      throw new Error('公共题库缺少附件目录')
+    }
+    const realAssetsRoot = realpathSync(assetsDir)
+    const candidate = resolve(realAssetsRoot, ...entry.file.split('/'))
+    if (!existsSync(candidate) || lstatSync(candidate).isSymbolicLink()) {
+      throw new Error('附件文件不存在')
+    }
+    const realFile = realpathSync(candidate)
+    if (!isWithin(realAssetsRoot, realFile) || !statSync(realFile).isFile()) {
+      throw new Error('附件路径超出当前知识库')
+    }
+    const mime = imageMimeFor(extname(realFile))
+    if (!mime) throw new Error('附件类型不在图片白名单中')
+    if (statSync(realFile).size > MAX_ASSET_BYTES) {
+      throw new Error('单个图片附件不能超过 15 MB')
+    }
+    return `data:${mime};base64,${readFileSync(realFile).toString('base64')}`
   }
 
   private walkMarkdown(root: string, warnings: string[]): string[] {

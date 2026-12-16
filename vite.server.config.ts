@@ -19,7 +19,8 @@ export default defineConfig({
       // index：HTTP 服务端；build-bank：题库发布脚本（npm run server:build-bank）
       input: {
         index: resolve('src/server/index.ts'),
-        'build-bank': resolve('src/server/build-bank.ts')
+        'build-bank': resolve('src/server/build-bank.ts'),
+        'pack-public-bank': resolve('src/server/pack-public-bank.ts')
       },
       output: {
         format: 'es',

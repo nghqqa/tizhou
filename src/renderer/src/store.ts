@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { AppSettings, BootstrapData } from '@shared/contracts'
+import type { AppSettings, BootstrapData, PublicBankImportStatus } from '@shared/contracts'
 import { invoke } from './api'
 import { TransportError } from './transport/http-transport'
 
@@ -10,11 +10,16 @@ interface AppState {
   /** 初始化失败是因为连不上服务器：网页端此时仍可打开已缓存的离线题包 */
   offline: boolean
   toast?: string
+  publicBankStatus?: PublicBankImportStatus
   zenMode: boolean
   isFullscreen: boolean
   initialize: () => Promise<void>
   refreshDashboard: () => Promise<void>
   refreshVault: () => Promise<void>
+  refreshPublicBankStatus: (checkRemote?: boolean) => Promise<void>
+  startPublicBankImport: (force?: boolean) => Promise<void>
+  cancelPublicBankImport: () => Promise<void>
+  setPublicBankStatus: (status: PublicBankImportStatus) => void
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>
   syncSettings: (settings: AppSettings) => void
   toggleZenMode: () => void
@@ -69,6 +74,79 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch {
       // 焦点刷新失败不打扰用户，下次焦点再试
     }
+  },
+  async refreshPublicBankStatus(checkRemote = false) {
+    try {
+      const status = await invoke<PublicBankImportStatus>({
+        method: 'publicBank.status',
+        params: { checkRemote }
+      })
+      set({ publicBankStatus: status })
+    } catch {
+      // 非桌面端或未就绪时静默忽略
+    }
+  },
+  async startPublicBankImport(force = false) {
+    const token = Date.now()
+    set((state) => ({
+      publicBankStatus: {
+        phase: 'checking',
+        running: true,
+        installed: Boolean(state.publicBankStatus?.installed),
+        ...(state.publicBankStatus?.installedBank
+          ? { installedBank: state.publicBankStatus.installedBank }
+          : {}),
+        ...(state.publicBankStatus?.remoteManifest
+          ? { remoteManifest: state.publicBankStatus.remoteManifest }
+          : {}),
+        updateAvailable: Boolean(state.publicBankStatus?.updateAvailable),
+        progress: 0,
+        message: '正在准备导入线上公共题库…'
+      }
+    }))
+    try {
+      const status = await invoke<PublicBankImportStatus>({
+        method: 'publicBank.import',
+        params: { force }
+      })
+      void token
+      set((state) => {
+        // 若事件通道已先一步推来终态或实际下载进度，避免被启动 RPC 的初始状态覆盖
+        if (
+          state.publicBankStatus &&
+          !state.publicBankStatus.running &&
+          (state.publicBankStatus.phase === 'completed' || state.publicBankStatus.phase === 'error')
+        ) {
+          return state
+        }
+        return { publicBankStatus: status }
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '启动公共题库导入失败'
+      set((state) => ({
+        publicBankStatus: {
+          phase: 'error',
+          running: false,
+          installed: Boolean(state.publicBankStatus?.installed),
+          ...(state.publicBankStatus?.installedBank
+            ? { installedBank: state.publicBankStatus.installedBank }
+            : {}),
+          updateAvailable: Boolean(state.publicBankStatus?.updateAvailable),
+          error: message
+        }
+      }))
+    }
+  },
+  async cancelPublicBankImport() {
+    try {
+      const status = await invoke<PublicBankImportStatus>({ method: 'publicBank.cancel' })
+      set({ publicBankStatus: status })
+    } catch {
+      /* 忽略取消失败 */
+    }
+  },
+  setPublicBankStatus(status) {
+    set({ publicBankStatus: status })
   },
   async updateSettings(patch) {
     if (!get().data) return

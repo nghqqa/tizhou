@@ -57,6 +57,7 @@ function makeIpcContext(overrides: Partial<IpcContext> = {}): IpcContext {
     knowledgeBuilder: {} as IpcContext['knowledgeBuilder'],
     diagnostics: {} as IpcContext['diagnostics'],
     updater: {} as IpcContext['updater'],
+    publicBank: {} as IpcContext['publicBank'],
     dataDirectory: '/tmp/tizhou-test',
     getMainWindow: () => null,
     applyWindowZoom: vi.fn(),

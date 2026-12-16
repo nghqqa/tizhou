@@ -228,6 +228,28 @@ function AppShell(): React.JSX.Element {
   const updateBusyRef = useRef(false)
 
   useEffect(() => {
+    if (!capabilities.localVault) return () => {}
+    let cancelled = false
+    void useAppStore.getState().refreshPublicBankStatus(false)
+    const unsubscribe = getTransport().onPublicBankStatus((status) => {
+      if (cancelled) return
+      const store = useAppStore.getState()
+      const prev = store.publicBankStatus
+      store.setPublicBankStatus(status)
+      if (prev?.running && status.phase === 'completed') {
+        void store.initialize()
+        store.showToast(status.message || '公共题库导入完成，已启用完整真题库')
+      } else if (prev?.running && status.phase === 'error' && status.error) {
+        store.showToast(status.error)
+      }
+    })
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [capabilities.localVault])
+
+  useEffect(() => {
     if (!capabilities.autoUpdate) return () => {}
     let cancelled = false
     void invoke<AppUpdateStatus>({ method: 'app.update.status' })
@@ -602,7 +624,7 @@ function AppShell(): React.JSX.Element {
           />
         </div>
         <div className="vault-summary">
-          <StatusIndicator builtin={data.vault.isBuiltin} />
+          <StatusIndicator builtin={data.vault.isBuiltin} readOnly={data.vault.readOnly} />
           <div>
             <span>{data.vault.name}</span>
             <small>
@@ -956,11 +978,17 @@ function AppShell(): React.JSX.Element {
   )
 }
 
-function StatusIndicator({ builtin }: { builtin: boolean }): React.JSX.Element {
+function StatusIndicator({
+  builtin,
+  readOnly
+}: {
+  builtin: boolean
+  readOnly?: boolean
+}): React.JSX.Element {
   return (
     <span
       className={`vault-indicator ${builtin ? 'builtin' : 'connected'}`}
-      aria-label={builtin ? '内置题库' : '用户知识库已连接'}
+      aria-label={builtin ? '内置题库' : readOnly ? '线上公共真题库已启用' : '用户知识库已连接'}
     />
   )
 }

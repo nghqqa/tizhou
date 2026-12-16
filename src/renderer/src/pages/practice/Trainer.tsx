@@ -1214,9 +1214,9 @@ export function Trainer({
   const useSplit = Boolean(current.material && materialSplit) && !mobile
   const sharedMaterialKey =
     siblingIndices.length > 1 ? `mat-group:${questions[siblingIndices[0]!]!.id}` : `q:${current.id}`
-  // questions.update 只在桌面端可用：网页端（只读题库）隐藏就地勘误入口
+  // questions.update 只在可编辑的本地 Markdown 库可用：网页端与只读公共题库隐藏就地勘误入口
   const canEditQuestion = Boolean(
-    getCapabilities().localVault && !vault?.isBuiltin && current.filePath
+    getCapabilities().localVault && !vault?.isBuiltin && !vault?.readOnly && current.filePath
   )
   // 速查卡是行测模块公式卡，对申论主观题无意义：申论题不展示入口与面板
   const formulaCardAvailable = current.subject !== 'shenlun'
@@ -1465,7 +1465,9 @@ export function Trainer({
                     title={
                       canEditQuestion
                         ? '就地修改题干/选项/答案/解析并写回源 Markdown'
-                        : '内置示例题库为只读，连接本地 Markdown 知识库后可就地勘误'
+                        : vault?.readOnly && !vault?.isBuiltin
+                          ? '线上公共真题库为只读，连接本地 Markdown 知识库后可就地勘误'
+                          : '内置示例题库为只读，连接本地 Markdown 知识库后可就地勘误'
                     }
                     onClick={() => {
                       cancelRapidAdvance()

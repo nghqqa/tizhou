@@ -118,7 +118,8 @@ describe('Node 服务端的边界', () => {
       'services/secret-cipher',
       'services/study',
       'services/vault',
-      'utils/common'
+      'utils/common',
+      'utils/tar-gzip'
     ]
     const offenders = serverFiles.filter((path) => {
       const imported = [...readSource(path).matchAll(/from\s+['"]([^'"]*main\/[^'"]*)['"]/g)].map(

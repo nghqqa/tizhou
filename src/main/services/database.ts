@@ -221,17 +221,43 @@ export class DatabaseService {
     questionRepo.clearVaultQueryCaches(this.caches, this.catalogDb)
   }
 
+  private annotateVault(vault: VaultInfo): VaultInfo {
+    const publicVaultId = this.getMeta('public_bank_vault_id')
+    return publicVaultId && vault.id === publicVaultId ? { ...vault, readOnly: true } : vault
+  }
+
   getActiveVault(): VaultInfo | undefined {
-    return questionRepo.getActiveVault(this.catalogDb)
+    const active = questionRepo.getActiveVault(this.catalogDb)
+    return active ? this.annotateVault(active) : undefined
   }
 
   listVaults(): VaultInfo[] {
-    return questionRepo.listVaults(this.catalogDb)
+    return questionRepo.listVaults(this.catalogDb).map((vault) => this.annotateVault(vault))
   }
 
   switchVault(id: string): VaultInfo {
     this.assertCatalogWritable()
-    return questionRepo.switchVault(this.handle, id, this.caches)
+    return this.annotateVault(questionRepo.switchVault(this.handle, id, this.caches))
+  }
+
+  importCatalogVault(params: {
+    catalogPath: string
+    vault: VaultInfo
+    parseVersion: number
+    publicBankStateJson: string
+  }): {
+    added: number
+    updated: number
+    removed: number
+    questionCount: number
+    documentCount: number
+  } {
+    this.assertCatalogWritable()
+    return questionRepo.importCatalogVault(this.handle, this.caches, params)
+  }
+
+  clearVaultQueryCaches(): void {
+    questionRepo.clearVaultQueryCaches(this.caches, this.catalogDb)
   }
 
   clearActiveVaultWarnings(): void {

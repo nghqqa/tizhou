@@ -117,6 +117,8 @@ export interface VaultInfo {
   >
   warnings: string[]
   isBuiltin: boolean
+  /** 只读题库标记（内置示例或从线上导入的公共真题库，不支持就地编辑源文件） */
+  readOnly?: boolean
 }
 
 export interface VaultIndexResult {
@@ -1048,6 +1050,57 @@ export interface AppUpdateStatus {
   currentVersion: string
 }
 
+export interface PublicBankManifest {
+  version: 1
+  bankId: string
+  name: string
+  fingerprint: string
+  builtAt: string
+  questionCount: number
+  documentCount: number
+  assetCount: number
+  bundleFile: string
+  sha256: string
+  bytes: number
+  uncompressedBytes?: number
+}
+
+export type PublicBankImportPhase =
+  | 'idle'
+  | 'checking'
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'importing'
+  | 'completed'
+  | 'cancelled'
+  | 'error'
+
+export interface PublicBankInstalledInfo {
+  bankId: string
+  vaultId: string
+  name: string
+  fingerprint: string
+  builtAt: string
+  questionCount: number
+  documentCount: number
+  importedAt: string
+}
+
+export interface PublicBankImportStatus {
+  phase: PublicBankImportPhase
+  running: boolean
+  installed: boolean
+  installedBank?: PublicBankInstalledInfo
+  remoteManifest?: PublicBankManifest
+  updateAvailable: boolean
+  progress?: number
+  downloadedBytes?: number
+  totalBytes?: number
+  message?: string
+  error?: string
+}
+
 export interface WorkbenchMethodMap {
   bootstrap: { params?: undefined; result: BootstrapData }
   'dashboard.get': { params?: undefined; result: DashboardData }
@@ -1344,6 +1397,9 @@ export interface WorkbenchMethodMap {
   'app.update.check': { params?: undefined; result: AppUpdateStatus }
   'app.update.download': { params?: undefined; result: AppUpdateStatus }
   'app.update.install': { params?: undefined; result: AppUpdateStatus }
+  'publicBank.status': { params?: { checkRemote?: boolean }; result: PublicBankImportStatus }
+  'publicBank.import': { params?: { force?: boolean }; result: PublicBankImportStatus }
+  'publicBank.cancel': { params?: undefined; result: PublicBankImportStatus }
   'window.fullscreen.toggle': { params?: undefined; result: boolean }
   'window.fullscreen.get': { params?: undefined; result: boolean }
 }
@@ -1368,4 +1424,5 @@ export interface WorkbenchAPI {
   onAgentEvent?: (listener: (event: AgentStreamEvent) => void) => () => void
   onFullscreenChanged?: (listener: (fullscreen: boolean) => void) => () => void
   onUpdateStatus?: (listener: (status: AppUpdateStatus) => void) => () => void
+  onPublicBankStatus?: (listener: (status: PublicBankImportStatus) => void) => () => void
 }

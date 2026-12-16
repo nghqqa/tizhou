@@ -13,6 +13,7 @@ import type { DiagnosticService } from '../services/diagnostics'
 import type { IntegrationService } from '../services/integrations'
 import type { KnowledgeBuilderService } from '../services/knowledge-builder'
 import type { MigrationService } from '../services/migration'
+import type { PublicBankImporter } from '../services/public-bank-import'
 import type { StudyService } from '../services/study'
 import type { UpdateManager } from '../services/updater'
 import type { VaultService } from '../services/vault'
@@ -45,6 +46,7 @@ export interface IpcContext extends BusinessContext {
   knowledgeBuilder: KnowledgeBuilderService
   diagnostics: DiagnosticService
   updater: UpdateManager
+  publicBank: PublicBankImporter
   dataDirectory: string
   getMainWindow: () => BrowserWindow | null
   applyWindowZoom: (uiScale: number) => void

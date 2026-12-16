@@ -3,6 +3,7 @@ import type {
   AiStreamEvent,
   AppSettings,
   AppUpdateStatus,
+  PublicBankImportStatus,
   WorkbenchRequest
 } from '@shared/contracts'
 import type { PlatformCapabilities } from '@shared/platform'
@@ -74,6 +75,7 @@ export interface WorkbenchTransport {
   onAgentEvent(listener: (event: AgentStreamEvent) => void): () => void
   onFullscreenChanged(listener: (fullscreen: boolean) => void): () => void
   onUpdateStatus(listener: (status: AppUpdateStatus) => void): () => void
+  onPublicBankStatus(listener: (status: PublicBankImportStatus) => void): () => void
   /** 题库图片等附件的可访问地址；仅在 capabilities.assetUrlMode 为 http-url 时调用 */
   resolveAssetUrl(sourceFilePath: string, assetPath: string): string
   readonly account?: AccountClient

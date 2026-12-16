@@ -21,7 +21,16 @@ import { BackupMigrationSection } from './BackupMigrationSection'
 import { VaultManagementSection } from './VaultManagementSection'
 
 export function SettingsPage(): React.JSX.Element {
-  const { data, updateSettings, initialize, showToast } = useAppStore()
+  const {
+    data,
+    updateSettings,
+    initialize,
+    showToast,
+    publicBankStatus,
+    refreshPublicBankStatus,
+    startPublicBankImport,
+    cancelPublicBankImport
+  } = useAppStore()
   const capabilities = getCapabilities()
   const mobile = useMobileShell()
   const desktopVault = capabilities.localVault
@@ -103,6 +112,7 @@ export function SettingsPage(): React.JSX.Element {
         method: 'vault.snapshots',
         params: { vaultId: data!.vault.id }
       }).then(setSnapshots)
+      void refreshPublicBankStatus(false)
     }
     void invoke<QuestionFacets>({ method: 'vault.facets' })
       .then(setFacets)
@@ -115,6 +125,11 @@ export function SettingsPage(): React.JSX.Element {
         .catch(() => setCacheStats(undefined))
     }
   }, [])
+
+  useEffect(() => {
+    if (!desktopVault || !data?.vault.id) return
+    void refreshVaultState(data.vault.id).catch(() => {})
+  }, [desktopVault, data?.vault.id, data?.vault.lastIndexedAt])
 
   async function clearVaultWarnings(): Promise<void> {
     setBusy(true)
@@ -700,6 +715,10 @@ export function SettingsPage(): React.JSX.Element {
           onRequestRollback={(snapshotId) =>
             setPendingConfirm({ kind: 'rollbackSnapshot', snapshotId })
           }
+          publicBankStatus={publicBankStatus}
+          onImportPublicBank={(force) => void startPublicBankImport(Boolean(force))}
+          onCancelPublicBankImport={() => void cancelPublicBankImport()}
+          onCheckPublicBankUpdate={() => void refreshPublicBankStatus(true)}
         />
       </div>
       {desktopFileDialog && (

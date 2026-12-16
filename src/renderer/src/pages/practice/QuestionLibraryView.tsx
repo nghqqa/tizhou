@@ -423,16 +423,19 @@ export function QuestionLibraryView({
                           {q.year && <span className="pill">{q.year}</span>}
                         </div>
                         <div className="button-row">
-                          {capabilities.localVault && !vault?.isBuiltin && q.filePath && (
-                            <Button
-                              size="small"
-                              appearance="subtle"
-                              icon={<PencilSimpleIcon />}
-                              onClick={() => setEditingQuestion(q)}
-                            >
-                              勘误
-                            </Button>
-                          )}
+                          {capabilities.localVault &&
+                            !vault?.isBuiltin &&
+                            !vault?.readOnly &&
+                            q.filePath && (
+                              <Button
+                                size="small"
+                                appearance="subtle"
+                                icon={<PencilSimpleIcon />}
+                                onClick={() => setEditingQuestion(q)}
+                              >
+                                勘误
+                              </Button>
+                            )}
                           <Button
                             size="small"
                             appearance="subtle"

@@ -4,6 +4,7 @@ import type {
   AiStreamEvent,
   AppSettings,
   AppUpdateStatus,
+  PublicBankImportStatus,
   WorkbenchAPI,
   WorkbenchRequest
 } from '../shared/contracts'
@@ -56,6 +57,15 @@ const api: WorkbenchAPI = {
     ipcRenderer.on('workbench:update-status', handler)
     return () => {
       ipcRenderer.removeListener('workbench:update-status', handler)
+    }
+  },
+  onPublicBankStatus(listener: (status: PublicBankImportStatus) => void): () => void {
+    const handler = (_event: Electron.IpcRendererEvent, status: PublicBankImportStatus): void => {
+      listener(status)
+    }
+    ipcRenderer.on('workbench:public-bank-status', handler)
+    return () => {
+      ipcRenderer.removeListener('workbench:public-bank-status', handler)
     }
   }
 }
