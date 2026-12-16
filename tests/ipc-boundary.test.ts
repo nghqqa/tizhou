@@ -350,4 +350,60 @@ describe('IPC 路由边界', () => {
     expect(database.listQuestionLibrary).toHaveBeenCalledTimes(1)
     expect(writeFileSync).not.toHaveBeenCalled()
   })
+
+  it('questions.library.export：HTML 导出优先异步补取未落盘配图并内嵌', async () => {
+    const showSaveDialog = vi.mocked(dialog.showSaveDialog)
+    vi.mocked(writeFileSync).mockClear()
+    const database = {
+      listQuestionLibrary: vi.fn(() => [
+        {
+          question: {
+            id: 'bank:q-1',
+            vaultId: 'bank',
+            subject: 'xingce',
+            category: '判断推理',
+            type: 'single',
+            stem: '题干 ![图](../attachments/q1.png)',
+            options: [{ key: 'A', text: '甲', image: '../attachments/a.png' }],
+            answer: ['A'],
+            explanation: '解析',
+            difficulty: 2,
+            tags: [],
+            filePath: 'xingce/q1.md'
+          },
+          wrongCount: 1,
+          isFavorite: false,
+          note: ''
+        }
+      ])
+    }
+    const readAssetDataUrlAsync = vi.fn(
+      async (_source: string, assetPath: string) =>
+        `data:image/png;base64,${Buffer.from(assetPath).toString('base64')}`
+    )
+    const readAssetDataUrl = vi.fn(() => {
+      throw new Error('不应在预取命中时退回同步读盘')
+    })
+    const handlers = createDesktopHandlers(
+      makeIpcContext({
+        database: database as unknown as IpcContext['database'],
+        vaults: {
+          readAssetDataUrlAsync,
+          readAssetDataUrl
+        } as unknown as IpcContext['vaults']
+      })
+    )
+    showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: 'E:/tmp/export.html' })
+    const params = {
+      tab: 'wrong',
+      format: 'html',
+      includeAnswers: true,
+      includeNotes: false
+    } as unknown as Parameters<(typeof handlers)['questions.library.export']>[0]
+    await expect(handlers['questions.library.export'](params)).resolves.toBe('E:/tmp/export.html')
+    expect(readAssetDataUrlAsync).toHaveBeenCalledTimes(2)
+    expect(readAssetDataUrl).not.toHaveBeenCalled()
+    const html = vi.mocked(writeFileSync).mock.calls[0]?.[1] as string
+    expect(html).toContain('data:image/png;base64,')
+  })
 })

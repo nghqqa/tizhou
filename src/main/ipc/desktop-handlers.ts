@@ -20,6 +20,70 @@ type DesktopHandlerKeys =
   | 'reports.exportMarkdown'
   | 'reports.exportObsidian'
 
+function extractMarkdownAssetRefs(text: string | undefined): string[] {
+  if (!text) return []
+  const refs: string[] = []
+  const imgRe = /!\[[^\]]*\]\(([^)]+)\)/g
+  let match: RegExpExecArray | null
+  while ((match = imgRe.exec(text)) !== null) {
+    const assetPath = (match[1] ?? '')
+      .trim()
+      .replace(/\s+["'][^"']*["']\s*$/, '')
+      .replace(/^<|>$/g, '')
+      .trim()
+    if (assetPath) refs.push(assetPath)
+  }
+  return refs
+}
+
+/** HTML/PDF 导出前先异步补全可能尚未后台同步落盘的公共题库配图 */
+async function prefetchLibraryExportAssets(
+  vaults: IpcContext['vaults'],
+  items: Awaited<ReturnType<IpcContext['database']['listQuestionLibrary']>>
+): Promise<Map<string, string>> {
+  const pending: Array<{ key: string; sourceFilePath: string; assetPath: string }> = []
+  const seen = new Set<string>()
+  const pushRef = (sourceFilePath: string | undefined, assetPath: string | undefined): void => {
+    if (!sourceFilePath || !assetPath) return
+    const key = `${sourceFilePath}\0${assetPath}`
+    if (seen.has(key)) return
+    seen.add(key)
+    pending.push({ key, sourceFilePath, assetPath })
+  }
+  for (const item of items) {
+    const q = item.question
+    for (const ref of extractMarkdownAssetRefs(q.material)) pushRef(q.filePath, ref)
+    for (const ref of extractMarkdownAssetRefs(q.stem)) pushRef(q.filePath, ref)
+    for (const opt of q.options) {
+      pushRef(q.filePath, opt.image)
+      for (const ref of extractMarkdownAssetRefs(opt.text)) pushRef(q.filePath, ref)
+    }
+    for (const ref of extractMarkdownAssetRefs(q.explanation)) pushRef(q.filePath, ref)
+    for (const ref of extractMarkdownAssetRefs(item.note)) pushRef(q.filePath, ref)
+  }
+  const resolved = new Map<string, string>()
+  if (pending.length === 0) return resolved
+  const workerCount = Math.min(8, pending.length)
+  let cursor = 0
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < pending.length) {
+        const current = pending[cursor]!
+        cursor += 1
+        try {
+          resolved.set(
+            current.key,
+            await vaults.readAssetDataUrlAsync(current.sourceFilePath, current.assetPath)
+          )
+        } catch {
+          /* 单图不可用时保留为空，交由渲染器展示占位提示 */
+        }
+      }
+    })
+  )
+  return resolved
+}
+
 export function createDesktopHandlers(ctx: IpcContext): Pick<IpcHandlerMap, DesktopHandlerKeys> {
   const { vaults, knowledgeBuilder, integrations } = ctx
   return {
@@ -84,10 +148,15 @@ export function createDesktopHandlers(ctx: IpcContext): Pick<IpcHandlerMap, Desk
         ? await dialog.showSaveDialog(win, options)
         : await dialog.showSaveDialog(options)
       if (selected.canceled || !selected.filePath) return undefined
-      // 桌面端把题图读成 data URL 内嵌进导出内容；网页端由渲染层传入服务端 HTTP 地址，渲染器两者都认
+      // 桌面端把题图读成 data URL 内嵌进导出内容；公共题库配图若尚未后台补齐，先行按需异步拉取再注入
+      const prefetched =
+        isPdf || isHtml ? await prefetchLibraryExportAssets(ctx.vaults, items) : undefined
       const resolveAssetUrl = (sourceFilePath: string, assetPath: string): string | null => {
+        if (!sourceFilePath) return null
+        const cached = prefetched?.get(`${sourceFilePath}\0${assetPath}`)
+        if (cached) return cached
         try {
-          return sourceFilePath ? ctx.vaults.readAssetDataUrl(sourceFilePath, assetPath) : null
+          return ctx.vaults.readAssetDataUrl(sourceFilePath, assetPath)
         } catch {
           return null
         }

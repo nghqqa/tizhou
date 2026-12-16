@@ -267,6 +267,37 @@ describe('release.ts 版本替换', () => {
       applyReleaseTsReplacement(RELEASE_TS_SAMPLE, { oldVersion: 'abc', newVersion: '1.0.17' })
     ).toThrow(/格式非法/)
   })
+
+  it('包含 androidPreview 区块时保留其独立 APK 版本、地址与 sizeHint 不被桌面发版误改', () => {
+    const withAndroid = `export const release = {
+  version: '1.0.62',
+  androidPreview: {
+    enabled: true,
+    version: '1.0.62-preview',
+    fileName: 'tizhou-v1.0.62-android-preview.apk',
+    sizeHint: '4.95 MB',
+    url: '/downloads/tizhou-v1.0.62-android-preview.apk'
+  },
+  asset: {
+    name: 'tizhou-setup-1.0.62.exe',
+    sizeHint: '约 108 MB'
+  },
+  directDownload: {
+    url: 'https://cnb.cool/nghqqa/tizhou/-/releases/download/v1.0.62/tizhou-setup-1.0.62.exe'
+  }
+}`
+    const nextWithAndroid = applyReleaseTsReplacement(withAndroid, {
+      oldVersion: '1.0.62',
+      newVersion: '1.0.63',
+      sizeHint: '约 110 MB'
+    })
+    expect(nextWithAndroid).toContain("version: '1.0.63'")
+    expect(nextWithAndroid).toContain("name: 'tizhou-setup-1.0.63.exe'")
+    expect(nextWithAndroid).toContain("sizeHint: '约 110 MB'")
+    expect(nextWithAndroid).toContain("version: '1.0.62-preview'")
+    expect(nextWithAndroid).toContain("url: '/downloads/tizhou-v1.0.62-android-preview.apk'")
+    expect(nextWithAndroid).toContain("sizeHint: '4.95 MB'")
+  })
 })
 
 describe('Content-Range 总长度校验', () => {

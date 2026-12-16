@@ -9,6 +9,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  type WriteStream,
   writeFileSync
 } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
@@ -152,7 +153,10 @@ function validateArtifact(value: unknown): PublicBankArtifact | undefined {
   }
 }
 
-function validateAssetPacks(value: unknown): PublicBankAssetPack[] | undefined {
+function validateAssetPacks(value: unknown, assetCount: number): PublicBankAssetPack[] | undefined {
+  if (assetCount === 0 && (value === undefined || (Array.isArray(value) && value.length === 0))) {
+    return []
+  }
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ASSET_PACKS) {
     return undefined
   }
@@ -166,8 +170,12 @@ function validateAssetPacks(value: unknown): PublicBankAssetPack[] | undefined {
       return undefined
     }
     ids.add(id)
-    const assetCount = (item as Record<string, unknown>).assetCount
-    packs.push({ ...artifact, id, assetCount: isNonNegativeInteger(assetCount) ? assetCount : 0 })
+    const assetCountVal = (item as Record<string, unknown>).assetCount
+    packs.push({
+      ...artifact,
+      id,
+      assetCount: isNonNegativeInteger(assetCountVal) ? assetCountVal : 0
+    })
   }
   return packs
 }
@@ -233,8 +241,9 @@ export function validatePublicBankManifest(value: unknown): PublicBankManifest {
   ) {
     throw new Error('公共题库压缩包体积异常或超出限制')
   }
-  // 拆分布局是可选字段：缺了或写坏了都退回整包路径，不影响旧清单
+  // 拆分布局是可选字段：任一核心字段缺省或写坏都整组退回整包路径（不能保留 core 却丢掉 assetPacks）
   const core = validateArtifact(raw.core)
+  const assetPacks = core ? validateAssetPacks(raw.assetPacks, raw.assetCount) : undefined
   const assetBase =
     typeof raw.assetBase === 'string' &&
     SAFE_ASSET_BASE_RE.test(raw.assetBase) &&
@@ -256,10 +265,10 @@ export function validatePublicBankManifest(value: unknown): PublicBankManifest {
     ...(isNonNegativeInteger(raw.uncompressedBytes)
       ? { uncompressedBytes: raw.uncompressedBytes }
       : {}),
-    ...(core
+    ...(core && assetPacks !== undefined
       ? {
           core,
-          assetPacks: validateAssetPacks(raw.assetPacks) ?? [],
+          assetPacks,
           ...(assetBase ? { assetBase } : {})
         }
       : {})
@@ -336,19 +345,64 @@ function pathKey(filePath: string): string {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
-/** 清理上一次异常中断遗留的临时目录或未下完分片 */
+const HASHED_DOWNLOAD_PART_RE = /^\.download-[0-9a-f]{16}\.part$/
+
+function partFileNameForSha256(expectedSha256: string): string {
+  return `.download-${expectedSha256.slice(0, 16).toLowerCase()}.part`
+}
+
+async function closeWriteStreamSafe(stream: WriteStream, destroyFirst: boolean): Promise<void> {
+  if (destroyFirst) {
+    if (!stream.closed) {
+      await new Promise<void>((resolveClosed) => {
+        stream.once('close', () => resolveClosed())
+        stream.once('error', () => resolveClosed())
+        if (!stream.destroyed) stream.destroy()
+      })
+    }
+    return
+  }
+  await new Promise<void>((resolveEnd, rejectEnd) => {
+    const cleanup = (): void => {
+      stream.off('error', onError)
+      stream.off('close', onClose)
+    }
+    const onError = (err: Error): void => {
+      cleanup()
+      rejectEnd(err)
+    }
+    const onClose = (): void => {
+      cleanup()
+      resolveEnd()
+    }
+    stream.once('error', onError)
+    stream.once('close', onClose)
+    stream.end()
+  })
+}
+
+/** 清理上一次异常中断遗留的临时目录；按内容指纹命名的断点分片保留供续传 */
 function cleanupStaleTempEntries(root: string): void {
   if (!existsSync(root)) return
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (
       entry.name.startsWith('.staging-') ||
-      entry.name.startsWith('.download-') ||
       entry.name.startsWith('.backup-') ||
       entry.name.startsWith('.catalog-') ||
-      entry.name.startsWith('.failed-')
+      entry.name.startsWith('.failed-') ||
+      (entry.name.startsWith('.download-') && !HASHED_DOWNLOAD_PART_RE.test(entry.name))
     ) {
       rmSync(join(root, entry.name), { recursive: true, force: true })
     }
+  }
+}
+
+/** 清理不再需要的下载分片文件（保留名单以外的全部移除，防旧版本残留占空间） */
+function cleanupUnusedDownloadParts(root: string, keepFileNames: Set<string> = new Set()): void {
+  if (!existsSync(root)) return
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.name.startsWith('.download-') || keepFileNames.has(entry.name)) continue
+    rmSync(join(root, entry.name), { recursive: true, force: true })
   }
 }
 
@@ -372,7 +426,7 @@ export class PublicBankImporter {
   // 按需取图的并发上限与去重：同一张图被多个题目同时请求时只取一次
   private assetFetchActive = 0
   private readonly assetFetchQueue: Array<() => void> = []
-  private readonly assetFetchInFlight = new Map<string, Promise<string>>()
+  private readonly assetFetchInFlight = new Map<string, Promise<string | undefined>>()
   // 正在后台写入磁盘的图片：读者须等写入完成，避免读到半截文件
   private readonly pendingAssetWrites = new Map<string, Array<() => void>>()
   // 前台按需取图优先于后台分包下载：取图进行中时打断当前分包连接（已下载的字节保留），
@@ -380,6 +434,7 @@ export class PublicBankImporter {
   private assetSyncLink = new AbortController()
   private onDemandActive = 0
   private readonly onDemandIdleWaiters: Array<() => void> = []
+  private switchingBankDir = false
 
   constructor(
     private readonly database: DatabaseService,
@@ -442,7 +497,7 @@ export class PublicBankImporter {
         !parsed ||
         typeof parsed.fingerprint !== 'string' ||
         !Array.isArray(parsed.assetPacks) ||
-        parsed.assetPacks.length === 0
+        (parsed.assetPacks.length === 0 && !parsed.assetBase)
       ) {
         return undefined
       }
@@ -666,8 +721,13 @@ export class PublicBankImporter {
           // 这次尝试是给前台按需取图让路才中断的：不算失败，回到循环顶部等让路结束后续传
           continue
         }
-        if (error instanceof DownloadFatalError) throw error
+        if (error instanceof DownloadFatalError) {
+          // 不可恢复或内容校验失败：删掉已损坏分片，防止下次继续基于坏分片续传
+          rmSync(partPath, { force: true })
+          throw error
+        }
         if (error instanceof DownloadHttpError && DOWNLOAD_FATAL_STATUS.has(error.status)) {
+          rmSync(partPath, { force: true })
           throw error
         }
         lastError = error
@@ -787,26 +847,33 @@ export class PublicBankImporter {
         }
         if (!out.write(chunk)) {
           await new Promise<void>((resolveDrain, rejectDrain) => {
-            const onDrain = (): void => {
+            const cleanupDrain = (): void => {
+              out.off('drain', onDrain)
               out.off('error', onError)
+              signal.removeEventListener('abort', onAbortDrain)
+            }
+            const onDrain = (): void => {
+              cleanupDrain()
               resolveDrain()
             }
             const onError = (error: Error): void => {
-              out.off('drain', onDrain)
+              cleanupDrain()
               rejectDrain(error)
+            }
+            const onAbortDrain = (): void => {
+              cleanupDrain()
+              rejectDrain(new Error('导入已取消'))
             }
             out.once('drain', onDrain)
             out.once('error', onError)
+            signal.addEventListener('abort', onAbortDrain, { once: true })
           })
         }
         params.onProgress?.(startOffset + received)
       }
-      await new Promise<void>((resolveClose, rejectClose) => {
-        out.once('error', rejectClose)
-        out.end(() => resolveClose())
-      })
+      await closeWriteStreamSafe(out, false)
     } catch (error) {
-      out.destroy()
+      await closeWriteStreamSafe(out, true)
       await reader.cancel().catch(() => {})
       throw error
     }
@@ -824,7 +891,7 @@ export class PublicBankImporter {
     let remoteManifest: PublicBankManifest | undefined
     const jobId = randomUUID()
     mkdirSync(this.publicBanksRoot, { recursive: true })
-    const partPath = join(this.publicBanksRoot, `.download-${jobId}.part`)
+    let activePartPath: string | undefined
     const stagingDir = join(this.publicBanksRoot, `.staging-${jobId}`)
     const stagingCatalogPath = join(this.publicBanksRoot, `.catalog-${jobId}.sqlite`)
     const backupDir = join(this.publicBanksRoot, `.backup-${jobId}`)
@@ -846,6 +913,10 @@ export class PublicBankImporter {
         if (!currentVault || currentVault.id !== installed.vaultId) {
           this.database.switchVault(installed.vaultId)
           this.vaults.startWatching()
+        }
+        const activeLayout = this.readAssetLayout()
+        if (!activeLayout || activeLayout.fingerprint !== installed.fingerprint) {
+          this.assetSyncProgress = undefined
         }
         const switched = this.emit({
           phase: 'completed',
@@ -888,6 +959,7 @@ export class PublicBankImporter {
             }
           }
       let artifact = plan.kind === 'split' ? plan.core : plan.bundle
+      activePartPath = join(this.publicBanksRoot, partFileNameForSha256(artifact.sha256))
       let lastEmitTime = 0
       const emitProgress = (downloadedBytes: number): void => {
         const nowMs = Date.now()
@@ -914,7 +986,7 @@ export class PublicBankImporter {
       try {
         await this.downloadArtifact({
           url: this.artifactUrl(artifact),
-          partPath,
+          partPath: activePartPath,
           expectedBytes: artifact.bytes,
           expectedSha256: artifact.sha256,
           signal,
@@ -941,6 +1013,7 @@ export class PublicBankImporter {
           }
         }
         artifact = plan.bundle
+        activePartPath = join(this.publicBanksRoot, partFileNameForSha256(artifact.sha256))
         inProgress({
           progress: 0,
           downloadedBytes: 0,
@@ -949,7 +1022,7 @@ export class PublicBankImporter {
         })
         await this.downloadArtifact({
           url: this.artifactUrl(artifact),
-          partPath,
+          partPath: activePartPath,
           expectedBytes: artifact.bytes,
           expectedSha256: artifact.sha256,
           signal,
@@ -967,7 +1040,7 @@ export class PublicBankImporter {
       let lastExtractEmit = 0
       // 分片文件名不带后缀，压缩编码按清单里的产物名识别
       await extractTarArchive({
-        archivePath: partPath,
+        archivePath: activePartPath,
         codec: detectTarCodec(artifact.file),
         destDir: stagingDir,
         signal,
@@ -988,7 +1061,8 @@ export class PublicBankImporter {
           )
         }
       })
-      rmSync(partPath, { force: true })
+      rmSync(activePartPath, { force: true })
+      activePartPath = undefined
       if (signal.aborted) throw new Error('导入已取消')
       if (plan.kind === 'split') {
         // 主体包不带图片：先建好空附件目录，图片随后由后台补齐与按需直取
@@ -1045,24 +1119,29 @@ export class PublicBankImporter {
       this.vaults.stopWatching()
       this.vaults.clearManifestCache()
 
-      if (existsSync(targetDir)) {
-        if (lstatSync(targetDir).isSymbolicLink()) {
-          throw new Error('检测到公共题库目录为符号链接，已拒绝覆盖')
+      this.switchingBankDir = true
+      try {
+        if (existsSync(targetDir)) {
+          if (lstatSync(targetDir).isSymbolicLink()) {
+            throw new Error('检测到公共题库目录为符号链接，已拒绝覆盖')
+          }
+          renameSync(targetDir, backupDir)
+          movedOldToBackup = true
         }
-        renameSync(targetDir, backupDir)
-        movedOldToBackup = true
-      }
-      // 更新已有题库时把旧配图目录整体带进新目录：文件名即内容哈希，没变的图片不必重新下载
-      if (plan.kind === 'split' && movedOldToBackup) {
-        const oldAssets = join(backupDir, ASSETS_DIR_NAME)
-        if (existsSync(oldAssets) && !lstatSync(oldAssets).isSymbolicLink()) {
-          rmSync(join(stagingDir, ASSETS_DIR_NAME), { recursive: true, force: true })
-          renameSync(oldAssets, join(stagingDir, ASSETS_DIR_NAME))
-          movedAssetsForward = true
+        // 更新已有题库时把旧配图目录整体带进新目录：文件名即内容哈希，没变的图片不必重新下载
+        if (plan.kind === 'split' && movedOldToBackup) {
+          const oldAssets = join(backupDir, ASSETS_DIR_NAME)
+          if (existsSync(oldAssets) && !lstatSync(oldAssets).isSymbolicLink()) {
+            rmSync(join(stagingDir, ASSETS_DIR_NAME), { recursive: true, force: true })
+            renameSync(oldAssets, join(stagingDir, ASSETS_DIR_NAME))
+            movedAssetsForward = true
+          }
         }
+        renameSync(stagingDir, targetDir)
+        movedToTarget = true
+      } finally {
+        this.switchingBankDir = false
       }
-      renameSync(stagingDir, targetDir)
-      movedToTarget = true
 
       const targetVault: VaultInfo = {
         id: summary.vault.id,
@@ -1083,14 +1162,22 @@ export class PublicBankImporter {
         parseVersion: QUESTION_PARSE_VERSION,
         publicBankStateJson: JSON.stringify(nextInstalled)
       })
+      // 清除上一版本的同步进度快照；若本次落为整包（或回退整包），同时清空旧拆分布局，防止重启后误下分包
+      this.assetSyncProgress = undefined
       if (plan.kind === 'split') {
-        // 记下线上拆分布局：后台补齐与按需取图都靠它拼出下载地址
         const layout: PublicBankAssetLayout = {
           fingerprint: manifest.fingerprint,
           ...(manifest.assetBase ? { assetBase: manifest.assetBase } : {}),
           assetPacks: manifest.assetPacks ?? []
         }
         this.database.setMeta(PUBLIC_BANK_LAYOUT_META_KEY, JSON.stringify(layout))
+        cleanupUnusedDownloadParts(
+          this.publicBanksRoot,
+          new Set(layout.assetPacks.map((pack) => partFileNameForSha256(pack.sha256)))
+        )
+      } else {
+        this.database.setMeta(PUBLIC_BANK_LAYOUT_META_KEY, '')
+        cleanupUnusedDownloadParts(this.publicBanksRoot)
       }
 
       rmSync(stagingCatalogPath, { force: true })
@@ -1119,27 +1206,32 @@ export class PublicBankImporter {
       return completed
     } catch (error) {
       if (movedToTarget && targetDir && existsSync(targetDir)) {
-        const failedDir = join(this.publicBanksRoot, `.failed-${jobId}`)
-        // 带进来的旧配图先还给备份目录，回滚后旧题库仍是完整的
-        if (movedAssetsForward && movedOldToBackup && existsSync(backupDir)) {
-          try {
-            renameSync(join(targetDir, ASSETS_DIR_NAME), join(backupDir, ASSETS_DIR_NAME))
-          } catch {
-            /* 还不回去就随失败目录一起清理，下次导入会重新补齐 */
-          }
-        }
+        this.switchingBankDir = true
         try {
-          renameSync(targetDir, failedDir)
-          rmSync(failedDir, { recursive: true, force: true })
-        } catch {
-          rmSync(targetDir, { recursive: true, force: true })
-        }
-        if (movedOldToBackup && existsSync(backupDir)) {
-          try {
-            renameSync(backupDir, targetDir)
-          } catch {
-            /* 若无法回退保留备份目录供后续恢复 */
+          const failedDir = join(this.publicBanksRoot, `.failed-${jobId}`)
+          // 带进来的旧配图先还给备份目录，回滚后旧题库仍是完整的
+          if (movedAssetsForward && movedOldToBackup && existsSync(backupDir)) {
+            try {
+              renameSync(join(targetDir, ASSETS_DIR_NAME), join(backupDir, ASSETS_DIR_NAME))
+            } catch {
+              /* 还不回去就随失败目录一起清理，下次导入会重新补齐 */
+            }
           }
+          try {
+            renameSync(targetDir, failedDir)
+            rmSync(failedDir, { recursive: true, force: true })
+          } catch {
+            rmSync(targetDir, { recursive: true, force: true })
+          }
+          if (movedOldToBackup && existsSync(backupDir)) {
+            try {
+              renameSync(backupDir, targetDir)
+            } catch {
+              /* 若无法回退保留备份目录供后续恢复 */
+            }
+          }
+        } finally {
+          this.switchingBankDir = false
         }
       }
       this.vaults.clearManifestCache()
@@ -1158,7 +1250,7 @@ export class PublicBankImporter {
         ...(cancelled ? { message: '已取消公共题库导入' } : { error: msg })
       })
     } finally {
-      rmSync(partPath, { force: true })
+      // 取消或网络中断后保留未完成的分片供下次 Range 续传；其余暂存目录和临时 catalog 一律清理
       rmSync(stagingDir, { recursive: true, force: true })
       rmSync(stagingCatalogPath, { force: true })
     }
@@ -1255,10 +1347,8 @@ export class PublicBankImporter {
       let lastEmitTime = 0
       const message = `正在后台补齐配图（${done.size + 1}/${packs.length}）…`
       emit('running', { message })
-      const partPath = join(
-        this.publicBanksRoot,
-        `.download-assets-${pack.id}-${randomUUID().slice(0, 8)}.part`
-      )
+      const partPath = join(this.publicBanksRoot, partFileNameForSha256(pack.sha256))
+      let extractedPack = false
       try {
         await this.downloadArtifact({
           url: this.artifactUrl(pack),
@@ -1289,6 +1379,7 @@ export class PublicBankImporter {
             this.noteAssetWrite(join(vaultDir, ...relPath.split('/')), event)
         })
         if (signal.aborted) return
+        extractedPack = true
         done.add(pack.id)
         this.writeAssetSyncDone(vaultDir, installed.fingerprint, done)
       } catch (error) {
@@ -1296,11 +1387,12 @@ export class PublicBankImporter {
         throw error
       } finally {
         this.flushPendingAssetWrites()
-        rmSync(partPath, { force: true })
+        if (extractedPack) rmSync(partPath, { force: true })
       }
     }
 
     const removedOrphans = this.removeOrphanAssets(vaultDir)
+    cleanupUnusedDownloadParts(this.publicBanksRoot)
     emit('done', {
       message:
         removedOrphans > 0
@@ -1335,6 +1427,7 @@ export class PublicBankImporter {
     realRoot: string,
     entry: AssetManifestEntry
   ): Promise<string | undefined> {
+    if (this.switchingBankDir) return undefined
     const installed = this.readInstalledInfo()
     const expectedSize = entry?.size
     if (
@@ -1378,6 +1471,7 @@ export class PublicBankImporter {
       if (createHash('sha256').update(buffer).digest('hex') !== expectedSha) {
         throw new DownloadSizeMismatchError('配图内容校验失败')
       }
+      if (this.switchingBankDir) return undefined
       mkdirSync(dirname(target), { recursive: true })
       const tempPath = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.part`
       writeFileSync(tempPath, buffer)

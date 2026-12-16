@@ -652,14 +652,15 @@ export async function extractTarArchive(params: TarExtractOptions): Promise<TarE
   }
   params.signal?.addEventListener('abort', onAbort, { once: true })
 
+  let streamError: Error | undefined
   const streamPromise = pipeline(reader, decompressor, sink)
     .then(() => {
       queue.finish()
     })
     .catch((err: unknown) => {
       const error = err instanceof Error ? err : new Error(String(err))
+      streamError = error
       queue.finish(error)
-      throw error
     })
 
   let entries = 0
@@ -766,17 +767,30 @@ export async function extractTarArchive(params: TarExtractOptions): Promise<TarE
       params.onEntry?.(relPath, 'start')
       await new Promise<void>((resolveWrite, rejectWrite) => {
         const out = createWriteStream(writePath, { flags: 'w' })
+        const closedPromise = new Promise<void>((resolveClosed) => {
+          if (out.closed) resolveClosed()
+          else out.once('close', () => resolveClosed())
+        })
         let settled = false
         const fail = (err: Error): void => {
           if (settled) return
           settled = true
           out.destroy()
-          // 原子模式下中断的半截临时文件不能留在题库目录里
-          if (params.atomic) rmSync(writePath, { force: true })
-          rejectWrite(err)
+          void closedPromise.then(() => {
+            // 等文件句柄关闭后再清理临时文件，避免 Windows EBUSY；即使删除失败也不能阻断 reject
+            if (params.atomic) {
+              try {
+                rmSync(writePath, { force: true })
+              } catch {
+                /* 后续清理或覆盖写入会兜底移除 */
+              }
+            }
+            rejectWrite(err)
+          })
         }
         out.once('error', fail)
-        out.once('finish', () => {
+        // 等待 close 而非仅 finish，保证 Windows 下句柄彻底关闭后再 renameSync
+        out.once('close', () => {
           if (settled) return
           settled = true
           resolveWrite()
@@ -791,7 +805,28 @@ export async function extractTarArchive(params: TarExtractOptions): Promise<TarE
               if (chunk === null) throw new Error(`文件内容截断：${relPath}`)
               remaining -= chunk.length
               if (!out.write(chunk)) {
-                await new Promise<void>((resDrain) => out.once('drain', resDrain))
+                await new Promise<void>((resolveDrain, rejectDrain) => {
+                  const cleanupDrain = (): void => {
+                    out.off('drain', onDrain)
+                    out.off('close', onCloseDrain)
+                    params.signal?.removeEventListener('abort', onAbortDrain)
+                  }
+                  const onDrain = (): void => {
+                    cleanupDrain()
+                    resolveDrain()
+                  }
+                  const onCloseDrain = (): void => {
+                    cleanupDrain()
+                    rejectDrain(new Error(params.signal?.aborted ? '导入已取消' : '文件写入中断'))
+                  }
+                  const onAbortDrain = (): void => {
+                    cleanupDrain()
+                    rejectDrain(new Error('导入已取消'))
+                  }
+                  out.once('drain', onDrain)
+                  out.once('close', onCloseDrain)
+                  params.signal?.addEventListener('abort', onAbortDrain, { once: true })
+                })
               }
             }
             const rem = effectiveSize % TAR_BLOCK_SIZE
@@ -813,6 +848,7 @@ export async function extractTarArchive(params: TarExtractOptions): Promise<TarE
       }
     }
     await streamPromise
+    if (streamError) throw streamError
     params.onProgress?.({ entries, files, bytes: totalBytes, skipped })
     return { entries, files, bytes: totalBytes, skipped }
   } finally {

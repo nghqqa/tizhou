@@ -241,6 +241,47 @@ describe('tar-gzip（流式打包、解包与路径安全）', () => {
     expect(bytesByCodec.zstd!).toBeLessThan(bytesByCodec.gzip!)
     expect(bytesByCodec.none!).toBeGreaterThan(bytesByCodec.gzip!)
   })
+
+  it('atomic 模式下频繁中止解包不会产生 unhandledRejection 或死锁残留', async () => {
+    const work = makeTempDir('tizhou-tar-abort-')
+    const src = join(work, 'src')
+    mkdirSync(src, { recursive: true })
+    const big = Buffer.alloc(4 * 1024 * 1024, 0x41)
+    writeFileSync(join(src, 'a.bin'), big)
+    writeFileSync(join(src, 'b.bin'), big)
+    const tarPath = join(work, 'pack.tar')
+    await packTarArchive({
+      entries: [
+        { name: 'assets/00/a.bin', fullPath: join(src, 'a.bin') },
+        { name: 'assets/00/b.bin', fullPath: join(src, 'b.bin') }
+      ],
+      outPath: tarPath,
+      codec: 'none'
+    })
+    const unhandled: unknown[] = []
+    const onUnhandled = (err: unknown): void => {
+      unhandled.push(err)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        const ac = new AbortController()
+        const dst = join(work, `dst-${i}`)
+        const p = extractTarArchive({
+          archivePath: tarPath,
+          destDir: dst,
+          codec: 'none',
+          atomic: true,
+          signal: ac.signal
+        })
+        setTimeout(() => ac.abort(), 1 + (i % 4))
+        await expect(p).rejects.toThrow(/取消/)
+      }
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
 })
 
 describe('PublicBankImporter（打包、流式导入、重复更新与回滚）', () => {
@@ -330,17 +371,32 @@ describe('PublicBankImporter（打包、流式导入、重复更新与回滚）'
       expect(fallback.assetPacks).toBeUndefined()
       expect(fallback.bundleFile).toBe(legacyManifest.bundleFile)
     }
-    // 分包 id 重复或越界同样整体丢弃
+    // 分包 id 重复或越界且 assetCount > 0 时应整组丢弃拆分布局并回退整包（避免只下主体却锁死图片）
     const duplicatedPacks = validatePublicBankManifest({
       ...legacyManifest,
       core,
       assetPacks: [assetPacks[0], assetPacks[0]]
     })
-    expect(duplicatedPacks.core).toEqual(core)
-    expect(duplicatedPacks.assetPacks).toEqual([])
+    expect(duplicatedPacks.core).toBeUndefined()
+    expect(duplicatedPacks.assetPacks).toBeUndefined()
+    expect(duplicatedPacks.assetBase).toBeUndefined()
+    // 0 附件题库允许空分包并保留主体拆分布局
+    const emptyAssetSplit = validatePublicBankManifest({
+      ...legacyManifest,
+      assetCount: 0,
+      core,
+      assetPacks: []
+    })
+    expect(emptyAssetSplit.core).toEqual(core)
+    expect(emptyAssetSplit.assetPacks).toEqual([])
     // 单图目录前缀只接受同指纹的相对目录
     expect(
-      validatePublicBankManifest({ ...legacyManifest, core, assetBase: '../../etc/' }).assetBase
+      validatePublicBankManifest({
+        ...legacyManifest,
+        core,
+        assetPacks,
+        assetBase: '../../etc/'
+      }).assetBase
     ).toBeUndefined()
   })
 
@@ -982,6 +1038,141 @@ describe('PublicBankImporter（拆分发布与断点续传）', () => {
       expect(ranges.some((r) => r.path === corePath)).toBe(true)
       expect(database.getActiveVault()?.id).toBe('bank-norange')
     } finally {
+      await teardownRelease(context, network)
+    }
+  })
+
+  it('回退整包时清理旧拆分布局，重启不再重下分包', async () => {
+    const network = createNetwork()
+    const context = await setupRelease(network, 'bank-fallback-clean')
+    const { hits, importer, database, userDataDir } = context
+    const coreFile = context.packed.manifest.core!.file
+    const coreUrlPath = `/downloads/${coreFile}`
+    try {
+      importer.startImport()
+      const first = await importer.waitForIdle()
+      expect(first.phase).toBe('completed')
+      await importer.waitForAssetSyncIdle()
+      expect(database.getMeta('public_bank_asset_layout')).toBeTruthy()
+
+      // 让主体包从服务器上 404，触发强制重导回退到整包
+      const origCorePath = join(context.releaseDir, coreFile)
+      const coreBackup = `${origCorePath}.bak`
+      writeFileSync(coreBackup, readFileSync(origCorePath))
+      rmSync(origCorePath)
+      try {
+        hits.clear()
+        importer.startImport({ force: true })
+        const fallback = await importer.waitForIdle()
+        expect(fallback.phase).toBe('completed')
+        expect(hits.get(coreUrlPath)).toBe(1)
+        expect(hits.get(`/downloads/${context.packed.manifest.bundleFile}`)).toBe(1)
+        expect(database.getMeta('public_bank_asset_layout')).toBe('')
+        expect(fallback.assetSync).toBeUndefined()
+
+        // 新建实例模拟重启，resumeAssetSync 不应再拉任何图片分包
+        hits.clear()
+        const restarted = new PublicBankImporter(database, context.vaults, userDataDir, {
+          manifestUrl: `http://127.0.0.1:${(context.server.address() as AddressInfo).port}/downloads/tizhou-public-bank.json`
+        })
+        await restarted.resumeAssetSync()
+        expect(hits.size).toBe(0)
+      } finally {
+        writeFileSync(origCorePath, readFileSync(coreBackup))
+        rmSync(coreBackup, { force: true })
+      }
+    } finally {
+      await teardownRelease(context, network)
+    }
+  })
+
+  it('主体包取消中断后保留指纹分片，再次导入用 Range 从断点续传并最终清理', async () => {
+    const network = createNetwork()
+    const context = await setupRelease(network, 'bank-cross-cancel')
+    const { hits, ranges, releaseDir, userDataDir, database, vaults } = context
+    const coreFile = context.packed.manifest.core!.file
+    const corePath = `/downloads/${coreFile}`
+    const fullBuf = readFileSync(join(releaseDir, coreFile))
+    const half = Math.max(128, Math.floor(fullBuf.length / 2))
+    let firstAttempt = true
+    let releaseSecondHalf: (() => void) | undefined
+    const pauseSrv = createServer((req, res) => {
+      const pathName = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/')
+      hits.set(pathName, (hits.get(pathName) ?? 0) + 1)
+      if (req.headers.range) {
+        ranges.push({ path: pathName, range: req.headers.range })
+      }
+      if (pathName === corePath && firstAttempt) {
+        firstAttempt = false
+        res.writeHead(200, { 'Content-Length': String(fullBuf.length) })
+        res.write(fullBuf.subarray(0, half))
+        void new Promise<void>((r) => {
+          releaseSecondHalf = r
+        }).then(() => {
+          if (!res.destroyed) res.end()
+        })
+        return
+      }
+      const key = pathName.replace(/^\/downloads\//, '')
+      try {
+        const buf = readFileSync(join(releaseDir, ...key.split('/')))
+        const m = /^bytes=(\d+)-$/.exec(req.headers.range ?? '')
+        if (m) {
+          const start = Number(m[1])
+          res.writeHead(206, {
+            'Content-Length': String(buf.length - start),
+            'Content-Range': `bytes ${start}-${buf.length - 1}/${buf.length}`
+          })
+          res.end(buf.subarray(start))
+          return
+        }
+        res.writeHead(200, { 'Content-Length': String(buf.length) })
+        res.end(buf)
+      } catch {
+        res.writeHead(404)
+        res.end('nf')
+      }
+    })
+    await new Promise<void>((r) => pauseSrv.listen(0, '127.0.0.1', r))
+    const port = (pauseSrv.address() as AddressInfo).port
+    const crossImporter = new PublicBankImporter(database, vaults, userDataDir, {
+      manifestUrl: `http://127.0.0.1:${port}/downloads/tizhou-public-bank.json`,
+      retryDelayScale: 0.01
+    })
+    try {
+      hits.clear()
+      ranges.length = 0
+      crossImporter.startImport()
+      await new Promise((r) => setTimeout(r, 80))
+      const cancelled = crossImporter.cancelImport()
+      expect(cancelled.phase).toBe('cancelled')
+      releaseSecondHalf?.()
+      await crossImporter.waitForIdle()
+
+      // 分片应保留在磁盘上（按内容 sha256 命名），重新点导入直接携带非零 Range 续传
+      const partsAfterCancel = readdirSync(join(userDataDir, 'public-banks')).filter((n) =>
+        /^\.download-[0-9a-f]{16}\.part$/.test(n)
+      )
+      expect(partsAfterCancel).toHaveLength(1)
+      expect(
+        statSync(join(userDataDir, 'public-banks', partsAfterCancel[0]!)).size
+      ).toBeGreaterThanOrEqual(half)
+
+      crossImporter.startImport()
+      const completed = await crossImporter.waitForIdle()
+      expect(completed.phase).toBe('completed')
+      expect(ranges.some((r) => r.path === corePath && /^bytes=[1-9]\d*-$/.test(r.range))).toBe(
+        true
+      )
+      await crossImporter.waitForAssetSyncIdle()
+      expect(
+        readdirSync(join(userDataDir, 'public-banks')).filter((n) => n.startsWith('.'))
+      ).toEqual([])
+    } finally {
+      releaseSecondHalf?.()
+      await crossImporter.waitForAssetSyncIdle().catch(() => {})
+      pauseSrv.closeAllConnections()
+      await new Promise<void>((r) => pauseSrv.close(() => r()))
       await teardownRelease(context, network)
     }
   })

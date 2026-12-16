@@ -93,6 +93,10 @@ server {
             application/json json;
             application/gzip gz;
             application/x-tar tar;
+            image/png png;
+            image/jpeg jpg jpeg jfif;
+            image/webp webp;
+            image/gif gif;
         }
         default_type application/octet-stream;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;

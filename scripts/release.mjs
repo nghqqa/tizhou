@@ -231,7 +231,7 @@ export function distPath(...names) {
   )
 }
 
-/** release.ts 版本替换：带数字/点边界的全量替换 + sizeHint 更新，未命中/残留即抛错（幂等安全） */
+/** release.ts 版本替换：带数字/点边界的全量替换 + sizeHint 更新，保留独立发布的 androidPreview 区块并做未命中/残留校验 */
 export function applyReleaseTsReplacement(source, { oldVersion, newVersion, sizeHint }) {
   if (!VERSION_RE.test(oldVersion) || !VERSION_RE.test(newVersion)) {
     throw new Error(`版本号格式非法：old=${oldVersion} new=${newVersion}（期望 X.Y.Z）`)
@@ -239,15 +239,25 @@ export function applyReleaseTsReplacement(source, { oldVersion, newVersion, size
   // 边界语义：前面不能是数字（11.0.16 不算 1.0.16 的落点）；后面不能是数字或「.数字」
   // （1.0.161 / 1.0.16.5 视为更长版本号），但「.exe」这类「.非数字」必须放行
   const boundary = (ver) => new RegExp(`(?<!\\d)${ver.replace(/\./g, '\\.')}(?!\\d)(?!\\.\\d)`, 'g')
-  if (!boundary(oldVersion).test(source)) {
+  // androidPreview 有自己独立的 APK 版本与 SHA-256，不能在桌面端发版时被连带改写或命中它的 sizeHint
+  let preservedAndroid = ''
+  const marker = '__TIZHOU_ANDROID_PREVIEW_BLOCK__'
+  const masked = source.replace(/\n\s*androidPreview:\s*\{[\s\S]*?\n\s*\},?/, (block) => {
+    preservedAndroid = block
+    return `\n  ${marker}`
+  })
+  if (!boundary(oldVersion).test(masked)) {
     throw new Error(
       `release.ts 未找到版本 ${oldVersion}，替换中止（请先人工核对 website/src/release.ts）`
     )
   }
-  let next = source.replace(boundary(oldVersion), newVersion)
+  let next = masked.replace(boundary(oldVersion), newVersion)
   if (sizeHint) next = next.replace(/sizeHint:\s*'[^']*'/, `sizeHint: '${sizeHint}'`)
   if (oldVersion !== newVersion && boundary(oldVersion).test(next)) {
     throw new Error(`release.ts 替换后仍残留 ${oldVersion}，中止（防止半版本号误替换）`)
+  }
+  if (preservedAndroid) {
+    next = next.replace(`\n  ${marker}`, preservedAndroid)
   }
   return next
 }

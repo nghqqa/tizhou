@@ -218,7 +218,8 @@ export function VaultManagementSection({
                       />
                       {publicBankStatus.assetSync.error && (
                         <p className="warning" style={{ margin: '6px 0 0', fontSize: 12 }}>
-                          {publicBankStatus.assetSync.error}（下次启动或重新导入时自动续传）
+                          {publicBankStatus.assetSync.error}
+                          （可点击下方「继续补齐配图」或下次启动时自动续传）
                         </p>
                       )}
                     </>
@@ -246,7 +247,8 @@ export function VaultManagementSection({
                     appearance={
                       !publicBankStatus?.installed ||
                       publicBankStatus.updateAvailable ||
-                      activeVault.isBuiltin
+                      activeVault.isBuiltin ||
+                      publicBankStatus?.assetSync?.state === 'error'
                         ? 'primary'
                         : 'secondary'
                     }
@@ -258,7 +260,8 @@ export function VaultManagementSection({
                         Boolean(
                           publicBankStatus?.installed &&
                           !publicBankStatus.updateAvailable &&
-                          publicBankStatus.installedBank?.vaultId === activeVault.id
+                          publicBankStatus.installedBank?.vaultId === activeVault.id &&
+                          publicBankStatus.assetSync?.state !== 'error'
                         )
                       )
                     }
@@ -273,7 +276,9 @@ export function VaultManagementSection({
                           }`
                         : publicBankStatus.installedBank?.vaultId !== activeVault.id
                           ? '切换到公共题库'
-                          : '重新导入公共题库'}
+                          : publicBankStatus.assetSync?.state === 'error'
+                            ? '继续补齐配图'
+                            : '重新导入公共题库'}
                   </Button>
                   <Button
                     appearance="subtle"
