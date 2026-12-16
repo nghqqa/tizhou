@@ -50,23 +50,23 @@
     "website:stats:ui": "node scripts/website-stats.mjs --ui"
   },
   "dependencies": {
-    "@capacitor/app": "^9.0.2",
-    "@capacitor/core": "^9.2.0",
-    "@capacitor/filesystem": "^9.0.0",
-    "@capacitor/haptics": "^9.0.0",
-    "@capacitor/keyboard": "^9.0.0",
-    "@capacitor/network": "^9.0.2",
-    "@capacitor/preferences": "^9.0.2",
-    "@capacitor/share": "^9.0.2",
-    "@capacitor/status-bar": "^9.0.2",
     "electron-updater": "^6.8.9",
     "gray-matter": "4.0.3",
     "remark-math": "^6.0.0"
   },
   "devDependencies": {
     "@capacitor/android": "^9.2.0",
+    "@capacitor/app": "^9.0.2",
     "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/haptics": "^9.0.0",
     "@capacitor/ios": "^9.2.0",
+    "@capacitor/keyboard": "^9.0.0",
+    "@capacitor/network": "^9.0.2",
+    "@capacitor/preferences": "^9.0.2",
+    "@capacitor/share": "^9.0.2",
+    "@capacitor/status-bar": "^9.0.2",
     "@fluentui/react-components": "9.74.6",
     "@phosphor-icons/react": "2.1.10",
     "@types/node": "26.2.0",
@@ -109,7 +109,11 @@
     "files": [
       "out/**/*",
       "package.json",
-      "node_modules/electron-updater/**/*"
+      "node_modules/electron-updater/**/*",
+      "!node_modules/@capacitor/**",
+      "!node_modules/**/.gradle/**",
+      "!node_modules/**/android/build/**",
+      "!node_modules/**/ios/**"
     ],
     "extraResources": [
       {
