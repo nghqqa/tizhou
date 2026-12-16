@@ -75,7 +75,7 @@
    - **GitHub Releases**：[github.com/nghqqa/tizhou/releases/latest](https://github.com/nghqqa/tizhou/releases/latest)
    - 下载后可用同页 `SHA256SUMS.txt` 校验完整性
 2. 双击运行。Windows SmartScreen 提示"未知发布者"时，点击**更多信息 → 仍要运行**（应用未购买商业代码签名证书）
-3. 安装完成即启动，**内置示例题库**可直接体验全部功能；正式刷题可在「今日工作台」或「应用设置 → 知识库」**一键导入线上 7 万+ 公共真题库**到本地离线使用，也可以导入你自己的 PDF / Markdown 资料
+3. 安装完成即启动，**内置示例题库**可直接体验全部功能；正式刷题可在「今日工作台」或「应用设置 → 知识库」**一键导入线上 7 万+ 公共真题库**（先下约 35 MB 题库主体即可刷题，配图后台自动补齐）到本地离线使用，也可以导入你自己的 PDF / Markdown 资料
 
 ## 快速上手
 
