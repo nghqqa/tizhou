@@ -10,9 +10,17 @@ import {
   statSync
 } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
-import { Transform, Writable } from 'node:stream'
+import { PassThrough, Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { createGunzip, createGzip } from 'node:zlib'
+import {
+  constants as zlibConstants,
+  createBrotliCompress,
+  createBrotliDecompress,
+  createGunzip,
+  createGzip,
+  createZstdCompress,
+  createZstdDecompress
+} from 'node:zlib'
 import { isWithin } from './common'
 
 const TAR_BLOCK_SIZE = 512
@@ -44,6 +52,76 @@ export interface TarExtractResult {
   entries: number
   files: number
   bytes: number
+  /** 被 filter 跳过（磁盘上已存在）而未落盘的文件数 */
+  skipped: number
+}
+
+/**
+ * 归档外层压缩编码：
+ * - gzip：`.tar.gz`，1.0.62 及更早桌面端唯一认得的整包格式
+ * - brotli：`.tar.br`，题库文本压缩率最高（同体积约为 gzip 的 53%），用于题库主体包
+ * - zstd：`.tar.zst`，保留备用
+ * - none：`.tar`，图片本身已压缩，再压只是白耗 CPU，用于图片分包
+ */
+export type TarCodec = 'gzip' | 'brotli' | 'zstd' | 'none'
+
+/** 按归档文件名后缀识别外层压缩编码 */
+export function detectTarCodec(fileName: string): TarCodec {
+  const lower = fileName.toLowerCase()
+  if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) return 'gzip'
+  if (lower.endsWith('.tar.br')) return 'brotli'
+  if (lower.endsWith('.tar.zst') || lower.endsWith('.tsz')) return 'zstd'
+  if (lower.endsWith('.tar')) return 'none'
+  throw new Error(`无法识别归档压缩格式：${fileName}`)
+}
+
+const DEFAULT_BROTLI_QUALITY = 11
+/** brotli 窗口对数（2^24 = 16 MiB），足以覆盖同一篇材料下相邻题目的重复正文 */
+const BROTLI_WINDOW_LOG = 24
+
+function createCompressor(
+  codec: TarCodec,
+  gzipLevel: number,
+  brotliQuality: number,
+  sizeHint: number
+): Transform {
+  switch (codec) {
+    case 'gzip':
+      return createGzip({ level: gzipLevel })
+    case 'zstd': {
+      // TS 的 zlib 类型声明里尚未收录 ZSTD_c_compressionLevel，运行时（Node 22.15+）是有的
+      const compressionLevel = (zlibConstants as Record<string, number | undefined>)
+        .ZSTD_c_compressionLevel
+      return createZstdCompress({
+        params: compressionLevel === undefined ? {} : { [compressionLevel]: 19 }
+      })
+    }
+    case 'brotli':
+      return createBrotliCompress({
+        params: {
+          [zlibConstants.BROTLI_PARAM_QUALITY]: brotliQuality,
+          [zlibConstants.BROTLI_PARAM_LGWIN]: BROTLI_WINDOW_LOG,
+          ...(sizeHint > 0 && sizeHint <= 0x7fffffff
+            ? { [zlibConstants.BROTLI_PARAM_SIZE_HINT]: sizeHint }
+            : {})
+        }
+      })
+    case 'none':
+      return new PassThrough()
+  }
+}
+
+function createDecompressor(codec: TarCodec): Transform {
+  switch (codec) {
+    case 'gzip':
+      return createGunzip()
+    case 'zstd':
+      return createZstdDecompress()
+    case 'brotli':
+      return createBrotliDecompress()
+    case 'none':
+      return new PassThrough()
+  }
 }
 
 const DEFAULT_MAX_ENTRIES = 200_000
@@ -213,6 +291,18 @@ async function writeChunkToStream(stream: NodeJS.WritableStream, chunk: Buffer):
   }
 }
 
+export interface TarPackOptions {
+  entries: TarPackEntry[]
+  outPath: string
+  /** 外层压缩编码，默认 gzip */
+  codec?: TarCodec
+  /** gzip 压缩级别（codec=gzip 时生效） */
+  gzipLevel?: number
+  /** brotli 压缩质量 0-11（codec=brotli 时生效），默认 11 */
+  brotliQuality?: number
+  onProgress?: (done: number, total: number) => void
+}
+
 /** 流式打包一组文件到 `.tar.gz`（原子落盘 + 返回精确字节数与 SHA-256；内存占用常驻 O(1)） */
 export async function packTarGz(params: {
   entries: TarPackEntry[]
@@ -220,11 +310,36 @@ export async function packTarGz(params: {
   gzipLevel?: number
   onProgress?: (done: number, total: number) => void
 }): Promise<TarPackResult> {
+  return packTarArchive({ ...params, codec: 'gzip' })
+}
+
+/**
+ * 流式打包一组文件为 tar 归档，外层压缩编码由 codec 决定
+ * （原子落盘 + 返回精确字节数与 SHA-256；内存占用常驻 O(1)）
+ */
+export async function packTarArchive(params: TarPackOptions): Promise<TarPackResult> {
   const outPath = resolve(params.outPath)
+  const codec = params.codec ?? 'gzip'
   const tempPath = `${outPath}.${process.pid}.${Date.now()}.tmp`
   mkdirSync(dirname(outPath), { recursive: true })
 
-  const gzip = createGzip({ level: params.gzipLevel ?? 6 })
+  // brotli 预先知道总大小能更好地规划分块，只在这一种编码下多付一次 statSync 的代价
+  const sizeHint =
+    codec === 'brotli'
+      ? params.entries.reduce((sum, entry) => {
+          try {
+            return sum + statSync(entry.fullPath).size
+          } catch {
+            return sum
+          }
+        }, 0)
+      : 0
+  const compressor = createCompressor(
+    codec,
+    params.gzipLevel ?? 6,
+    params.brotliQuality ?? DEFAULT_BROTLI_QUALITY,
+    sizeHint
+  )
   const hash = createHash('sha256')
   let compressedBytes = 0
   const hashMeter = new Transform({
@@ -235,7 +350,7 @@ export async function packTarGz(params: {
     }
   })
   const fileOut = createWriteStream(tempPath)
-  const pipeDone = pipeline(gzip, hashMeter, fileOut)
+  const pipeDone = pipeline(compressor, hashMeter, fileOut)
 
   let uncompressedBytes = 0
   let count = 0
@@ -250,7 +365,7 @@ export async function packTarGz(params: {
       const size = stat.size
       const mtimeSec = Math.max(0, Math.floor(stat.mtimeMs / 1000))
       for (const block of buildHeadersForEntry(entryName, size, mtimeSec)) {
-        await writeChunkToStream(gzip, block)
+        await writeChunkToStream(compressor, block)
       }
       if (size > 0) {
         let writtenForFile = 0
@@ -259,9 +374,9 @@ export async function packTarGz(params: {
           reader.on('data', (chunk: string | Buffer) => {
             const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
             writtenForFile += buf.length
-            if (!gzip.write(buf)) {
+            if (!compressor.write(buf)) {
               reader.pause()
-              gzip.once('drain', () => reader.resume())
+              compressor.once('drain', () => reader.resume())
             }
           })
           reader.once('end', () => {
@@ -279,7 +394,7 @@ export async function packTarGz(params: {
         })
         const rem = size % TAR_BLOCK_SIZE
         if (rem !== 0) {
-          await writeChunkToStream(gzip, Buffer.alloc(TAR_BLOCK_SIZE - rem))
+          await writeChunkToStream(compressor, Buffer.alloc(TAR_BLOCK_SIZE - rem))
         }
       }
       uncompressedBytes += size
@@ -289,9 +404,9 @@ export async function packTarGz(params: {
       }
     }
     // TAR 标准两块全 0 尾帧
-    await writeChunkToStream(gzip, ZERO_BLOCK)
-    await writeChunkToStream(gzip, ZERO_BLOCK)
-    gzip.end()
+    await writeChunkToStream(compressor, ZERO_BLOCK)
+    await writeChunkToStream(compressor, ZERO_BLOCK)
+    compressor.end()
     await pipeDone
     renameSync(tempPath, outPath)
     return {
@@ -301,7 +416,7 @@ export async function packTarGz(params: {
       uncompressedBytes
     }
   } catch (error) {
-    gzip.destroy()
+    compressor.destroy()
     await pipeDone.catch(() => {})
     rmSync(tempPath, { force: true })
     throw error
@@ -442,22 +557,52 @@ class ChunkQueue {
   }
 }
 
-/**
- * 纯 Node 流式解压 `.tar.gz` 到目标目录：
- * - 严格拒绝符号链接、硬链接、设备文件与任何 `../` / 绝对路径逃逸
- * - 限制条目数、单文件体积与解压总字节数，防 gzip 炸弹
- * - 支持 USTAR prefix、PAX `x` 与 GNU `L` 长文件名
- */
+export interface TarExtractStats {
+  entries: number
+  files: number
+  bytes: number
+  /** 被 skip 判定为「磁盘上已完整存在」而未落盘的文件数 */
+  skipped: number
+}
+
+export interface TarExtractOptions {
+  archivePath: string
+  destDir: string
+  /** 外层压缩编码，默认按 archivePath 后缀识别 */
+  codec?: TarCodec
+  signal?: AbortSignal
+  limits?: TarExtractLimits
+  onProgress?: (stats: TarExtractStats) => void
+  /** 返回 true 的条目只读取并丢弃内容、不落盘（断点续传时跳过磁盘上已完整的文件） */
+  skip?: (relPath: string, size: number) => boolean
+  /** 常规文件写入前后回调（relPath 为归档内相对路径），供并发读者避开正在写入的文件 */
+  onEntry?: (relPath: string, event: 'start' | 'done' | 'skipped') => void
+  /** 先写同目录临时文件再原子改名，保证读者不会读到半截文件（图片分包后台解包用） */
+  atomic?: boolean
+}
+
+/** 纯 Node 流式解压 `.tar.gz`（等价于 codec=gzip 的 extractTarArchive） */
 export async function extractTarGz(params: {
   archivePath: string
   destDir: string
   signal?: AbortSignal
   limits?: TarExtractLimits
-  onProgress?: (stats: { entries: number; files: number; bytes: number }) => void
+  onProgress?: (stats: TarExtractStats) => void
 }): Promise<TarExtractResult> {
+  return extractTarArchive({ ...params, codec: 'gzip' })
+}
+
+/**
+ * 纯 Node 流式解包 tar 归档到目标目录（外层编码见 TarCodec）：
+ * - 严格拒绝符号链接、硬链接、设备文件与任何 `../` / 绝对路径逃逸
+ * - 限制条目数、单文件体积与解压总字节数，防解压炸弹
+ * - 支持 USTAR prefix、PAX `x` 与 GNU `L` 长文件名
+ */
+export async function extractTarArchive(params: TarExtractOptions): Promise<TarExtractResult> {
   if (params.signal?.aborted) {
     throw new Error('导入已取消')
   }
+  const codec = params.codec ?? detectTarCodec(params.archivePath)
   const destRoot = resolve(params.destDir)
   mkdirSync(destRoot, { recursive: true })
   const realDestRoot = realpathSync(destRoot)
@@ -490,7 +635,7 @@ export async function extractTarGz(params: {
 
   const queue = new ChunkQueue()
   const reader = createReadStream(params.archivePath, { highWaterMark: 256 * 1024 })
-  const gunzip = createGunzip()
+  const decompressor = createDecompressor(codec)
   const sink = new Writable({
     highWaterMark: 1024 * 1024,
     write(chunk: Buffer, _encoding, callback) {
@@ -501,13 +646,13 @@ export async function extractTarGz(params: {
   const onAbort = (): void => {
     const cancelErr = new Error('导入已取消')
     reader.destroy(cancelErr)
-    gunzip.destroy(cancelErr)
+    decompressor.destroy(cancelErr)
     sink.destroy(cancelErr)
     queue.finish(cancelErr)
   }
   params.signal?.addEventListener('abort', onAbort, { once: true })
 
-  const streamPromise = pipeline(reader, gunzip, sink)
+  const streamPromise = pipeline(reader, decompressor, sink)
     .then(() => {
       queue.finish()
     })
@@ -519,9 +664,27 @@ export async function extractTarGz(params: {
 
   let entries = 0
   let files = 0
+  let skipped = 0
   let totalBytes = 0
   let nextPax: { path?: string; size?: number } | undefined
   let nextGnuLongPath: string | undefined
+
+  /** 不落盘的条目仍须把内容与尾块填充从队列里读干净，保持后续条目对齐 */
+  const discardEntryContent = async (size: number, relPath: string): Promise<void> => {
+    let remaining = size
+    while (remaining > 0) {
+      if (params.signal?.aborted) throw new Error('导入已取消')
+      const toRead = Math.min(remaining, 256 * 1024)
+      const chunk = await queue.readExact(toRead)
+      if (chunk === null) throw new Error(`文件内容截断：${relPath}`)
+      remaining -= chunk.length
+    }
+    const rem = size % TAR_BLOCK_SIZE
+    if (rem !== 0) {
+      const pad = await queue.readExact(TAR_BLOCK_SIZE - rem)
+      if (pad === null) throw new Error(`文件尾块填充截断：${relPath}`)
+    }
+  }
 
   try {
     while (true) {
@@ -591,14 +754,25 @@ export async function extractTarGz(params: {
         throw new Error(`归档包含不受支持的非常规条目类型（${typeflag}）：${effectivePath}`)
       }
 
+      if (params.skip?.(relPath, effectiveSize)) {
+        await discardEntryContent(effectiveSize, relPath)
+        skipped += 1
+        params.onEntry?.(relPath, 'skipped')
+        continue
+      }
+
       ensureSafeDir(dirname(targetPath))
+      const writePath = params.atomic ? `${targetPath}.${process.pid}.${entries}.part` : targetPath
+      params.onEntry?.(relPath, 'start')
       await new Promise<void>((resolveWrite, rejectWrite) => {
-        const out = createWriteStream(targetPath, { flags: 'w' })
+        const out = createWriteStream(writePath, { flags: 'w' })
         let settled = false
         const fail = (err: Error): void => {
           if (settled) return
           settled = true
           out.destroy()
+          // 原子模式下中断的半截临时文件不能留在题库目录里
+          if (params.atomic) rmSync(writePath, { force: true })
           rejectWrite(err)
         }
         out.once('error', fail)
@@ -631,18 +805,20 @@ export async function extractTarGz(params: {
           }
         })()
       })
+      if (writePath !== targetPath) renameSync(writePath, targetPath)
       files += 1
+      params.onEntry?.(relPath, 'done')
       if (params.onProgress && (files % 400 === 0 || files === 1)) {
-        params.onProgress({ entries, files, bytes: totalBytes })
+        params.onProgress({ entries, files, bytes: totalBytes, skipped })
       }
     }
     await streamPromise
-    params.onProgress?.({ entries, files, bytes: totalBytes })
-    return { entries, files, bytes: totalBytes }
+    params.onProgress?.({ entries, files, bytes: totalBytes, skipped })
+    return { entries, files, bytes: totalBytes, skipped }
   } finally {
     params.signal?.removeEventListener('abort', onAbort)
     reader.destroy()
-    gunzip.destroy()
+    decompressor.destroy()
     sink.destroy()
     queue.finish()
     await streamPromise.catch(() => {})

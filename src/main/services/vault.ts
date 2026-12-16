@@ -18,6 +18,7 @@ import {
   ASSETS_DIR_NAME,
   MAX_ASSET_BYTES,
   type AssetManifest,
+  type AssetManifestEntry,
   imageMimeFor,
   isAssetManifest,
   isSafeManifestFile,
@@ -392,6 +393,20 @@ const BUILTIN_DOCUMENTS: KnowledgeDocument[] = [
   }
 ]
 
+/** 公共题库附件清单里有、但本地磁盘尚未落盘的图片（后台补齐还没到，可联网按需补取） */
+export class MissingCatalogAssetError extends Error {
+  constructor(readonly entry: AssetManifestEntry) {
+    super('附件文件不存在')
+    this.name = 'MissingCatalogAssetError'
+  }
+}
+
+/** 公共题库配图缺失时的补取器：返回落盘后的图片绝对路径，无法补取时返回 undefined */
+export type MissingCatalogAssetResolver = (context: {
+  realRoot: string
+  entry: AssetManifestEntry
+}) => Promise<string | undefined>
+
 export class VaultService {
   private watcher?: FSWatcher
   private watchedPath?: string
@@ -399,6 +414,7 @@ export class VaultService {
   private watchDebounceMs = AUTO_REINDEX_DEBOUNCE_MS
   private ignoreWatchUntil = 0
   private manifestCache?: { root: string; mtimeMs: number; manifest: AssetManifest }
+  private missingCatalogAssetResolver?: MissingCatalogAssetResolver
   /** 最近一次由磁盘变更触发的自动重索引结果，供设置页展示与诊断 */
   lastAutoIndex?: VaultIndexResult
 
@@ -406,6 +422,10 @@ export class VaultService {
 
   clearManifestCache(): void {
     this.manifestCache = undefined
+  }
+
+  setMissingCatalogAssetResolver(resolver: MissingCatalogAssetResolver | undefined): void {
+    this.missingCatalogAssetResolver = resolver
   }
 
   isCatalogVault(vault: VaultInfo | undefined): boolean {
@@ -879,6 +899,28 @@ export class VaultService {
     return `data:${mime};base64,${readFileSync(file).toString('base64')}`
   }
 
+  /**
+   * 同步读取失败且原因仅是「公共题库配图尚未落盘」时，交给补取器联网按需取这一张图片，
+   * 落盘后按原有白名单与路径规则重新读取；其余错误原样抛出。
+   */
+  async readAssetDataUrlAsync(sourceFilePath: string, assetPath: string): Promise<string> {
+    try {
+      return this.readAssetDataUrl(sourceFilePath, assetPath)
+    } catch (error) {
+      if (!(error instanceof MissingCatalogAssetError) || !this.missingCatalogAssetResolver) {
+        throw error
+      }
+      const vault = this.database.getActiveVault()
+      if (!vault) throw error
+      const resolved = await this.missingCatalogAssetResolver({
+        realRoot: realpathSync(vault.path),
+        entry: error.entry
+      })
+      if (!resolved) throw error
+      return this.readAssetDataUrl(sourceFilePath, assetPath)
+    }
+  }
+
   private readCatalogAssetDataUrl(
     realRoot: string,
     sourceFilePath: string,
@@ -914,7 +956,7 @@ export class VaultService {
     const realAssetsRoot = realpathSync(assetsDir)
     const candidate = resolve(realAssetsRoot, ...entry.file.split('/'))
     if (!existsSync(candidate) || lstatSync(candidate).isSymbolicLink()) {
-      throw new Error('附件文件不存在')
+      throw new MissingCatalogAssetError(entry)
     }
     const realFile = realpathSync(candidate)
     if (!isWithin(realAssetsRoot, realFile) || !statSync(realFile).isFile()) {

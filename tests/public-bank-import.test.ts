@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,7 +23,14 @@ import {
   validatePublicBankManifest
 } from '../src/main/services/public-bank-import'
 import { QUESTION_PARSE_VERSION, VaultService } from '../src/main/services/vault'
-import { extractTarGz, packTarGz, sanitizeArchiveEntryPath } from '../src/main/utils/tar-gzip'
+import {
+  detectTarCodec,
+  extractTarArchive,
+  extractTarGz,
+  packTarArchive,
+  packTarGz,
+  sanitizeArchiveEntryPath
+} from '../src/main/utils/tar-gzip'
 import { buildBank } from '../src/server/build-bank'
 import { packPublicBank } from '../src/server/pack-public-bank'
 import type { PublicBankImportStatus } from '../src/shared/contracts'
@@ -167,6 +175,72 @@ describe('tar-gzip（流式打包、解包与路径安全）', () => {
       })
     ).rejects.toThrow(/超过上限/)
   })
+
+  it('brotli / zstd / 不压缩三种编码都能无损往返，解包可跳过已完整存在的文件并原子落盘', async () => {
+    const work = makeTempDir('tizhou-tar-codec-')
+    const src = join(work, 'src')
+    mkdirSync(src, { recursive: true })
+    // 高重复度的长文本：模拟题库里同一篇材料被多道题反复引用
+    const text = Buffer.from(
+      '资料分析材料：某年某省地区生产总值增长百分之七点二。\n'.repeat(6000),
+      'utf8'
+    )
+    const binary = Buffer.alloc(300 * 1024)
+    for (let i = 0; i < binary.length; i += 1) binary[i] = i % 251
+    writeFileSync(join(src, 'text.txt'), text)
+    writeFileSync(join(src, 'binary.bin'), binary)
+    const entries = [
+      { name: 'assets/01/text.txt', fullPath: join(src, 'text.txt') },
+      { name: 'assets/01/binary.bin', fullPath: join(src, 'binary.bin') }
+    ]
+    const bytesByCodec: Record<string, number> = {}
+    for (const [codec, ext] of [
+      ['gzip', '.tar.gz'],
+      ['brotli', '.tar.br'],
+      ['zstd', '.tar.zst'],
+      ['none', '.tar']
+    ] as const) {
+      expect(detectTarCodec(`bundle${ext}`)).toBe(codec)
+      const archive = join(work, `bundle${ext}`)
+      const packed = await packTarArchive({
+        entries,
+        outPath: archive,
+        codec,
+        brotliQuality: 9
+      })
+      bytesByCodec[codec] = packed.bytes
+      const dst = join(work, `dst-${codec}`)
+      const extracted = await extractTarArchive({
+        archivePath: archive,
+        destDir: dst,
+        atomic: true
+      })
+      expect(extracted).toMatchObject({ files: 2, skipped: 0 })
+      expect(readFileSync(join(dst, 'assets/01/text.txt')).equals(text)).toBe(true)
+      expect(readFileSync(join(dst, 'assets/01/binary.bin')).equals(binary)).toBe(true)
+
+      // 再解一次：两个文件都已完整存在，全部跳过且内容不变
+      const again = await extractTarArchive({
+        archivePath: archive,
+        destDir: dst,
+        atomic: true,
+        skip: (relPath, size) => {
+          const target = join(dst, ...relPath.split('/'))
+          return existsSync(target) && statSync(target).size === size
+        }
+      })
+      expect(again).toMatchObject({ files: 0, skipped: 2 })
+      expect(readFileSync(join(dst, 'assets/01/text.txt')).equals(text)).toBe(true)
+      // 原子模式不留半截临时文件
+      expect(readdirSync(join(dst, 'assets/01')).filter((name) => name.includes('.part'))).toEqual(
+        []
+      )
+    }
+    // brotli 与 zstd 对高重复文本的压缩率都应明显优于 gzip
+    expect(bytesByCodec.brotli!).toBeLessThan(bytesByCodec.gzip! * 0.8)
+    expect(bytesByCodec.zstd!).toBeLessThan(bytesByCodec.gzip!)
+    expect(bytesByCodec.none!).toBeGreaterThan(bytesByCodec.gzip!)
+  })
 })
 
 describe('PublicBankImporter（打包、流式导入、重复更新与回滚）', () => {
@@ -202,6 +276,72 @@ describe('PublicBankImporter（打包、流式导入、重复更新与回滚）'
         bytes: 100
       })
     ).toThrow(/下载地址/)
+
+    // 拆分布局是可选字段：合法时被保留，供新客户端只下主体包
+    const legacyManifest = {
+      version: 1,
+      bankId: 'bank-ok',
+      name: 'ok',
+      fingerprint: 'a'.repeat(64),
+      builtAt: '2026-12-15T00:00:00Z',
+      questionCount: 1,
+      documentCount: 0,
+      assetCount: 3,
+      bundleFile: 'tizhou-public-bank-aaaaaaaaaaaa.tar.gz',
+      sha256: 'b'.repeat(64),
+      bytes: 100
+    }
+    const core = {
+      file: 'tizhou-public-bank-aaaaaaaaaaaa-core.tar.br',
+      bytes: 40,
+      sha256: 'c'.repeat(64),
+      uncompressedBytes: 200
+    }
+    const assetPacks = [
+      {
+        id: '00',
+        file: 'tizhou-public-bank-aaaaaaaaaaaa-assets-00.tar',
+        bytes: 50,
+        sha256: 'd'.repeat(64),
+        assetCount: 3
+      }
+    ]
+    const assetBase = 'tizhou-public-bank-aaaaaaaaaaaa-assets/'
+    const split = validatePublicBankManifest({ ...legacyManifest, core, assetPacks, assetBase })
+    expect(split.core).toEqual(core)
+    expect(split.assetPacks).toEqual(assetPacks)
+    expect(split.assetBase).toBe(assetBase)
+    // 旧客户端仍能从同一份清单里读到整包
+    expect(split.bundleFile).toBe(legacyManifest.bundleFile)
+
+    // 主体包字段写坏（越界路径、非指纹文件名、体积越界）→ 丢弃拆分布局而不是让导入失败
+    for (const brokenCore of [
+      { ...core, file: '../evil.tar.br' },
+      { ...core, file: 'bank-core.tar.br' },
+      { ...core, bytes: 0 },
+      { ...core, sha256: 'not-hex' }
+    ]) {
+      const fallback = validatePublicBankManifest({
+        ...legacyManifest,
+        core: brokenCore,
+        assetPacks
+      })
+      expect(fallback.core).toBeUndefined()
+      expect(fallback.assetPacks).toBeUndefined()
+      expect(fallback.bundleFile).toBe(legacyManifest.bundleFile)
+    }
+    // 分包 id 重复或越界同样整体丢弃
+    const duplicatedPacks = validatePublicBankManifest({
+      ...legacyManifest,
+      core,
+      assetPacks: [assetPacks[0], assetPacks[0]]
+    })
+    expect(duplicatedPacks.core).toEqual(core)
+    expect(duplicatedPacks.assetPacks).toEqual([])
+    // 单图目录前缀只接受同指纹的相对目录
+    expect(
+      validatePublicBankManifest({ ...legacyManifest, core, assetBase: '../../etc/' }).assetBase
+    ).toBeUndefined()
   })
 
   it('一键导入公共题库后可读取配图、保留重导入前的用户错题收藏笔记，并支持本地缓存秒切', async () => {
@@ -279,9 +419,11 @@ describe('PublicBankImporter（打包、流式导入、重复更新与回滚）'
     expect(database.getActiveVault()?.isBuiltin).toBe(true)
 
     const emitted: PublicBankImportStatus[] = []
+    // 这个夹具源只托管整包：顺带覆盖「主体包 404 → 自动回退整包」的旧清单兼容路径
     const importer = new PublicBankImporter(database, vaults, userDataDir, {
       manifestUrl,
-      onStatusChange: (status) => emitted.push(status)
+      onStatusChange: (status) => emitted.push(status),
+      retryDelayScale: 0.01
     })
 
     try {
@@ -453,6 +595,394 @@ describe('PublicBankImporter（打包、流式导入、重复更新与回滚）'
       releaseSlowChunk?.()
       database.close()
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+    }
+  })
+})
+
+interface ReleaseNetwork {
+  /** 这些文件首次请求时只发一半就断开（模拟断线） */
+  dropOnce: Set<string>
+  /** 无视 Range，一律回 200 整包 */
+  ignoreRange: boolean
+  /** 图片分包请求挂起，直到 release() 被调用 */
+  holdPacks: boolean
+  /** 单图直取一律失败（模拟离线） */
+  failAssets: boolean
+  release: () => void
+}
+
+/** 把发布目录当静态源托管：支持 Range，并按需注入断线 / 挂起 / 失败等网络状况 */
+function createReleaseServer(params: {
+  releaseDir: string
+  hits: Map<string, number>
+  ranges: Array<{ path: string; range: string }>
+  network: ReleaseNetwork
+}): ReturnType<typeof createServer> {
+  const held: Array<() => void> = []
+  params.network.release = (): void => {
+    while (held.length > 0) held.shift()?.()
+  }
+  return createServer((req, res) => {
+    void (async () => {
+      const pathName = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/')
+      const key = pathName.replace(/^\/downloads\//, '')
+      params.hits.set(pathName, (params.hits.get(pathName) ?? 0) + 1)
+      let buf: Buffer
+      try {
+        buf = readFileSync(join(params.releaseDir, ...key.split('/')))
+      } catch {
+        res.writeHead(404)
+        res.end('not found')
+        return
+      }
+      const rangeHeader = req.headers.range
+      if (rangeHeader) params.ranges.push({ path: pathName, range: rangeHeader })
+      if (params.network.failAssets && /-assets\/./.test(key)) {
+        res.writeHead(503)
+        res.end('unavailable')
+        return
+      }
+      if (params.network.holdPacks && /-assets-\d+\.tar$/.test(key)) {
+        await new Promise<void>((resolveHold) => {
+          held.push(resolveHold)
+        })
+        // 被客户端打断让路的挂起请求：连接已关，直接结束
+        if (req.destroyed || res.destroyed) return
+      }
+      if (params.network.dropOnce.has(key)) {
+        params.network.dropOnce.delete(key)
+        const half = Math.floor(buf.length / 2)
+        // 声明完整长度、发出前一半后直接掐断连接：客户端收到半截字节后立刻报错并续传
+        res.writeHead(200, { 'Content-Length': String(buf.length), Connection: 'close' })
+        res.write(buf.subarray(0, half), () => {
+          setTimeout(() => res.destroy(), 50)
+        })
+        return
+      }
+      const match = params.network.ignoreRange ? null : /^bytes=(\d+)-$/.exec(rangeHeader ?? '')
+      if (match) {
+        const start = Number(match[1])
+        res.writeHead(206, {
+          'Content-Length': String(buf.length - start),
+          'Content-Range': `bytes ${start}-${buf.length - 1}/${buf.length}`
+        })
+        res.end(buf.subarray(start))
+        return
+      }
+      res.writeHead(200, { 'Content-Length': String(buf.length) })
+      res.end(buf)
+    })().catch(() => {
+      res.destroy()
+    })
+  })
+}
+
+function countFilesRecursively(dir: string): number {
+  if (!existsSync(dir)) return 0
+  let count = 0
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    count += entry.isDirectory() ? countFilesRecursively(join(dir, entry.name)) : 1
+  }
+  return count
+}
+
+function newSplitQuestionMarkdown(): Buffer {
+  return Buffer.from(
+    [
+      '---',
+      'kind: question',
+      'id: q-split-new',
+      'subject: xingce',
+      'category: 数量关系',
+      'type: single',
+      'answer: A',
+      'difficulty: 2',
+      '---',
+      '# 题目',
+      '',
+      '拆分发布后新增题目。',
+      '',
+      'A. 一',
+      'B. 二',
+      ''
+    ].join('\n'),
+    'utf8'
+  )
+}
+
+describe('PublicBankImporter（拆分发布与断点续传）', () => {
+  function createNetwork(): ReleaseNetwork {
+    return {
+      dropOnce: new Set<string>(),
+      ignoreRange: false,
+      holdPacks: false,
+      failAssets: false,
+      release: () => {}
+    }
+  }
+
+  async function setupRelease(network: ReleaseNetwork, bankId: string) {
+    const fixture = createFixtureVault()
+    tempDirs.push(fixture.dir)
+    const bankOutDir = makeTempDir(`tizhou-cat-${bankId}-`)
+    const releaseDir = makeTempDir('tizhou-rel-split-')
+    const userDataDir = makeTempDir('tizhou-userdata-split-')
+    const report = buildBank({ vaultPath: fixture.root, outDir: bankOutDir, bankId, log: () => {} })
+    const packed = await packPublicBank({
+      bankDir: bankOutDir,
+      outDir: releaseDir,
+      displayName: `题舟公共真题库（${bankId}）`,
+      log: () => {}
+    })
+    const hits = new Map<string, number>()
+    const ranges: Array<{ path: string; range: string }> = []
+    const server = createReleaseServer({ releaseDir, hits, ranges, network })
+    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
+    const port = (server.address() as AddressInfo).port
+    const manifestUrl = `http://127.0.0.1:${port}/downloads/tizhou-public-bank.json`
+    const database = new DatabaseService(
+      join(userDataDir, 'workbench.sqlite'),
+      userDataDir,
+      join(userDataDir, 'backups')
+    )
+    const vaults = new VaultService(database)
+    vaults.ensureBuiltinVault()
+    const emitted: PublicBankImportStatus[] = []
+    const importer = new PublicBankImporter(database, vaults, userDataDir, {
+      manifestUrl,
+      onStatusChange: (status) => emitted.push(status),
+      retryDelayScale: 0.01
+    })
+    vaults.setMissingCatalogAssetResolver((context) =>
+      importer.fetchMissingCatalogAsset(context.realRoot, context.entry)
+    )
+    return {
+      fixture,
+      bankOutDir,
+      releaseDir,
+      userDataDir,
+      report,
+      packed,
+      hits,
+      ranges,
+      server,
+      database,
+      vaults,
+      importer,
+      emitted
+    }
+  }
+
+  async function teardownRelease(
+    context: Awaited<ReturnType<typeof setupRelease>>,
+    network: ReleaseNetwork
+  ): Promise<void> {
+    network.release()
+    try {
+      await context.importer.waitForAssetSyncIdle()
+    } finally {
+      // 数据库句柄必须先关，否则 Windows 下临时目录删不掉
+      context.database.close()
+      context.server.closeAllConnections()
+      await new Promise<void>((resolveClose) => context.server.close(() => resolveClose()))
+    }
+  }
+
+  it('只下主体包即可刷题：缺图按需直取，图片分包后台补齐，更新题库时沿用已有配图', async () => {
+    const network = createNetwork()
+    const context = await setupRelease(network, 'bank-split')
+    const { fixture, bankOutDir, releaseDir, report, hits, importer, database, vaults, emitted } =
+      context
+    let { packed } = context
+    const core = packed.manifest.core!
+
+    try {
+      // 同一指纹重复发布：已存在的产物一律复用（这些地址是永久缓存的，字节不能变）
+      const legacyStat = statSync(packed.archivePath)
+      const republished = await packPublicBank({
+        bankDir: context.bankOutDir,
+        outDir: context.releaseDir,
+        displayName: '题舟公共真题库（重复发布）',
+        log: () => {}
+      })
+      expect(republished.manifest.sha256).toBe(packed.manifest.sha256)
+      expect(republished.manifest.bytes).toBe(packed.manifest.bytes)
+      expect(republished.manifest.core?.sha256).toBe(core.sha256)
+      expect(republished.assetPackPaths).toEqual(packed.assetPackPaths)
+      expect(statSync(packed.archivePath).mtimeMs).toBe(legacyStat.mtimeMs)
+      // 复用的整包沿用上一版清单登记的解压体积：旧客户端的解包进度才有百分比
+      expect(packed.manifest.uncompressedBytes).toBeGreaterThan(0)
+      expect(republished.manifest.uncompressedBytes).toBe(packed.manifest.uncompressedBytes)
+      expect(republished.manifest.assetPacks?.map((pack) => pack.sha256)).toEqual(
+        packed.manifest.assetPacks?.map((pack) => pack.sha256)
+      )
+
+      // 发布产物形态：主体包 + 图片分包 + 单图快照目录 + 旧客户端整包，四样齐全
+      const base = `tizhou-public-bank-${report.fingerprint.slice(0, 12)}`
+      expect(core.file).toBe(`${base}-core.tar.br`)
+      expect(core.uncompressedBytes).toBeGreaterThan(core.bytes)
+      expect(packed.manifest.assetPacks?.length).toBeGreaterThan(0)
+      expect(packed.manifest.assetBase).toBe(`${base}-assets/`)
+      expect(packed.manifest.bundleFile).toBe(`${base}.tar.gz`)
+      expect(existsSync(packed.archivePath)).toBe(true)
+      expect(existsSync(packed.assetSnapshotDir!)).toBe(true)
+      for (const pack of packed.manifest.assetPacks ?? []) {
+        expect(pack.file).toMatch(new RegExp(`^${base}-assets-\\d+\\.tar$`))
+        expect(existsSync(join(releaseDir, pack.file))).toBe(true)
+      }
+      // 夹具里 5 处图片引用按内容去重后是 3 个文件
+      expect(countFilesRecursively(packed.assetSnapshotDir!)).toBe(3)
+      // 主体包只有题库与清单，不含任何图片
+      const coreDir = makeTempDir('tizhou-core-check-')
+      const coreExtracted = await extractTarArchive({
+        archivePath: packed.corePath,
+        destDir: coreDir
+      })
+      expect(coreExtracted.files).toBe(3)
+      expect(existsSync(join(coreDir, 'assets'))).toBe(false)
+      expect(existsSync(join(coreDir, 'catalog.sqlite'))).toBe(true)
+
+      // 分包先挂起：验证「只下主体包就完成导入」
+      network.holdPacks = true
+      importer.startImport()
+      const done = await importer.waitForIdle()
+      expect(done.error).toBeUndefined()
+      expect(done.phase).toBe('completed')
+      expect(done.message).toContain('后台自动补齐')
+      expect(hits.get(`/downloads/${core.file}`)).toBe(1)
+      expect(hits.get(`/downloads/${packed.manifest.bundleFile}`)).toBeUndefined()
+      const activeVault = database.getActiveVault()!
+      expect(activeVault.id).toBe('bank-split')
+      expect(activeVault.questionCount).toBe(report.questions)
+      const assetsDir = join(activeVault.path, 'assets')
+      expect(countFilesRecursively(assetsDir)).toBe(0)
+      expect(emitted.find((s) => s.assetSync?.state === 'running')?.assetSync).toMatchObject({
+        totalPacks: packed.manifest.assetPacks?.length,
+        completedPacks: 0
+      })
+
+      // 离线时缺图：补取失败如实报错，且不落盘
+      network.failAssets = true
+      const imageQ = database.getQuestion('bank-split:q-image')!
+      await expect(
+        vaults.readAssetDataUrlAsync(imageQ.filePath!, '../attachments/fig1.png')
+      ).rejects.toThrow(/下载配图失败/)
+      expect(countFilesRecursively(assetsDir)).toBe(0)
+
+      // 联网后缺图按需直取这一张，并落盘供之后离线读取
+      network.failAssets = false
+      const dataUrl = await vaults.readAssetDataUrlAsync(
+        imageQ.filePath!,
+        '../attachments/fig1.png'
+      )
+      expect(Buffer.from(dataUrl.split(',')[1]!, 'base64')).toEqual(PNG_BYTES)
+      expect(countFilesRecursively(assetsDir)).toBe(1)
+      expect([...hits.keys()].filter((p) => /-assets\/./.test(p))).toHaveLength(1)
+      expect(vaults.readAssetDataUrl(imageQ.filePath!, '../attachments/fig1.png')).toMatch(
+        /^data:image\/png;base64,/
+      )
+      // 按需补取只走异步通道：同步读取另一张尚未落盘的图仍然报缺失
+      expect(() => vaults.readAssetDataUrl(imageQ.filePath!, '../attachments/opt-a.png')).toThrow(
+        /附件文件不存在/
+      )
+
+      // 放行分包：后台补齐完成，全部图片离线可用，且不再有新的单图请求
+      network.holdPacks = false
+      network.release()
+      await importer.waitForAssetSyncIdle()
+      expect(await importer.getStatus()).toMatchObject({
+        assetSync: { state: 'done', completedPacks: packed.manifest.assetPacks?.length }
+      })
+      expect(countFilesRecursively(assetsDir)).toBe(3)
+      for (const pack of packed.manifest.assetPacks ?? []) {
+        // 每次按需取图都会打断挂起的分包下载让它让路，取完后重新发起并续传完成：请求数不少于 2
+        expect(hits.get(`/downloads/${pack.file}`) ?? 0).toBeGreaterThanOrEqual(2)
+      }
+      expect(vaults.readAssetDataUrl(imageQ.filePath!, '../attachments/opt-a.png')).toMatch(
+        /^data:image\/png;base64,/
+      )
+      expect([...hits.keys()].filter((p) => /-assets\/./.test(p))).toHaveLength(1)
+
+      // 发布新版（新增一题 → 指纹变化）：已有配图整体沿用，重新导入不需要再联网取图
+      fixture.write('xingce/q-split-new.md', newSplitQuestionMarkdown())
+      const report2 = buildBank({
+        vaultPath: fixture.root,
+        outDir: bankOutDir,
+        bankId: 'bank-split',
+        log: () => {}
+      })
+      packed = await packPublicBank({
+        bankDir: bankOutDir,
+        outDir: releaseDir,
+        displayName: '题舟公共真题库（拆分 v2）',
+        log: () => {}
+      })
+      expect(report2.fingerprint).not.toBe(report.fingerprint)
+      network.holdPacks = true
+      importer.startImport()
+      const done2 = await importer.waitForIdle()
+      expect(done2.phase).toBe('completed')
+      expect(done2.installedBank?.fingerprint).toBe(report2.fingerprint)
+      expect(database.getQuestion('bank-split:q-split-new')).toBeDefined()
+      expect(countFilesRecursively(assetsDir)).toBe(3)
+      expect(vaults.readAssetDataUrl(imageQ.filePath!, '../attachments/fig1.png')).toMatch(
+        /^data:image\/png;base64,/
+      )
+      expect([...hits.keys()].filter((p) => /-assets\/./.test(p))).toHaveLength(1)
+
+      // 新指纹的分包里都是已有文件：全部跳过，仍然收敛到「已全部同步」
+      network.holdPacks = false
+      network.release()
+      await importer.waitForAssetSyncIdle()
+      expect(await importer.getStatus()).toMatchObject({ assetSync: { state: 'done' } })
+      expect(countFilesRecursively(assetsDir)).toBe(3)
+      expect(
+        readdirSync(join(context.userDataDir, 'public-banks')).filter((n) => n.startsWith('.'))
+      ).toEqual([])
+    } finally {
+      await teardownRelease(context, network)
+    }
+  })
+
+  it('下载途中断线时用 Range 从断点续传完成导入，而不是从零重下', async () => {
+    const network = createNetwork()
+    const context = await setupRelease(network, 'bank-resume')
+    const { hits, ranges, importer, database } = context
+    const corePath = `/downloads/${context.packed.manifest.core!.file}`
+    try {
+      network.dropOnce.add(context.packed.manifest.core!.file)
+      importer.startImport()
+      const done = await importer.waitForIdle()
+      expect(done.error).toBeUndefined()
+      expect(done.phase).toBe('completed')
+      // 第一次请求发了半截就断；第二次带着非零偏移的 Range 续上
+      expect(hits.get(corePath)).toBe(2)
+      const coreRanges = ranges.filter((r) => r.path === corePath)
+      expect(coreRanges).toHaveLength(1)
+      expect(coreRanges[0]!.range).toMatch(/^bytes=[1-9]\d*-$/)
+      expect(database.getActiveVault()?.id).toBe('bank-resume')
+    } finally {
+      await teardownRelease(context, network)
+    }
+  })
+
+  it('服务端无视 Range 时自动改为整包重下并完成导入', async () => {
+    const network = createNetwork()
+    network.ignoreRange = true
+    const context = await setupRelease(network, 'bank-norange')
+    const { hits, ranges, importer, database } = context
+    const corePath = `/downloads/${context.packed.manifest.core!.file}`
+    try {
+      network.dropOnce.add(context.packed.manifest.core!.file)
+      importer.startImport()
+      const done = await importer.waitForIdle()
+      expect(done.error).toBeUndefined()
+      expect(done.phase).toBe('completed')
+      expect(hits.get(corePath)).toBe(2)
+      expect(ranges.some((r) => r.path === corePath)).toBe(true)
+      expect(database.getActiveVault()?.id).toBe('bank-norange')
+    } finally {
+      await teardownRelease(context, network)
     }
   })
 })

@@ -34,9 +34,10 @@ export function createDesktopHandlers(ctx: IpcContext): Pick<IpcHandlerMap, Desk
         : await dialog.showOpenDialog(options)
       return selected.canceled ? undefined : selected.filePaths[0]
     },
-    'vault.asset': (params) => {
+    'vault.asset': async (params) => {
       try {
-        return vaults.readAssetDataUrl(params.sourceFilePath, params.assetPath)
+        // 公共题库配图可能还在后台补齐：缺图时由导入器按需联网取这一张，取到即返回
+        return await vaults.readAssetDataUrlAsync(params.sourceFilePath, params.assetPath)
       } catch {
         // 暂存产物（任务 raw 目录）不在知识库内——回退到任务目录校验读取
         return knowledgeBuilder.readJobAssetDataUrl(params.sourceFilePath, params.assetPath)

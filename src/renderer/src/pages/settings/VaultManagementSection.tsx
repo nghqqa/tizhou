@@ -141,8 +141,8 @@ export function VaultManagementSection({
                   {publicBankStatus?.installedBank
                     ? `已导入 ${publicBankStatus.installedBank.questionCount} 题 · ${publicBankStatus.installedBank.documentCount} 文档（指纹 ${publicBankStatus.installedBank.fingerprint.slice(0, 8)}）`
                     : publicBankStatus?.remoteManifest
-                      ? `线上最新：${publicBankStatus.remoteManifest.questionCount} 题 · ${publicBankStatus.remoteManifest.documentCount} 文档（约 ${formatBytes(publicBankStatus.remoteManifest.bytes)}）`
-                      : '一次性下载导入线上 7 万+ 行测/申论真题、知识方法文档及配图，导入后离线可用'}
+                      ? `线上最新：${publicBankStatus.remoteManifest.questionCount} 题 · ${publicBankStatus.remoteManifest.documentCount} 文档（题库主体约 ${formatBytes(publicBankStatus.remoteManifest.core?.bytes ?? publicBankStatus.remoteManifest.bytes)}，配图后台补齐）`
+                      : '下载题库主体即可开始刷题，线上 7 万+ 行测/申论真题与知识方法文档的配图随后在后台自动补齐，导入后离线可用'}
                 </div>
               </div>
               {publicBankStatus?.updateAvailable ? (
@@ -180,6 +180,51 @@ export function VaultManagementSection({
                 />
               </div>
             )}
+            {publicBankStatus?.assetSync &&
+              !publicBankStatus.running &&
+              publicBankStatus.assetSync.totalPacks > 0 && (
+                <div style={{ marginTop: 10 }} data-testid="public-bank-asset-sync">
+                  {publicBankStatus.assetSync.state === 'done' ? (
+                    <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                      {publicBankStatus.assetSync.message ?? '配图已全部同步，可离线使用'}
+                    </p>
+                  ) : (
+                    <>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          fontSize: 12,
+                          marginBottom: 4
+                        }}
+                      >
+                        <span>
+                          {publicBankStatus.assetSync.state === 'error'
+                            ? '配图尚未补齐（题目可正常练习，缺图会在查看时联网加载）'
+                            : (publicBankStatus.assetSync.message ?? '正在后台补齐配图…')}
+                        </span>
+                        <span>
+                          {formatBytes(publicBankStatus.assetSync.downloadedBytes)} /{' '}
+                          {formatBytes(publicBankStatus.assetSync.totalBytes)}
+                        </span>
+                      </div>
+                      <ProgressBar
+                        value={
+                          publicBankStatus.assetSync.totalBytes > 0
+                            ? publicBankStatus.assetSync.downloadedBytes /
+                              publicBankStatus.assetSync.totalBytes
+                            : undefined
+                        }
+                      />
+                      {publicBankStatus.assetSync.error && (
+                        <p className="warning" style={{ margin: '6px 0 0', fontSize: 12 }}>
+                          {publicBankStatus.assetSync.error}（下次启动或重新导入时自动续传）
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             {publicBankStatus?.error && !publicBankStatus.running && (
               <p className="warning" style={{ margin: '8px 0 0', fontSize: 12 }}>
                 {publicBankStatus.error}

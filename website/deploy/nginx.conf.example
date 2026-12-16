@@ -5,6 +5,18 @@
 #   nginx -t && systemctl reload nginx
 # HTTPS：certbot --nginx -d tizhou.nghqqa.cn 会自动补齐证书路径与 80 -> 443 跳转
 
+# >>> TIZHOU_DOWNLOADS_CACHE_BEGIN
+# /downloads/ 缓存策略。本段必须位于 http 层（本文件被 include 进 http {} 时才生效）：
+# 带版本号或内容指纹的文件永久缓存（内容变了文件名就变）；公共题库清单每次回源校验
+# （桌面端一键导入靠它发现新版本）；其余文件缓存 1 小时。
+map $uri $tizhou_download_cache_control {
+    default                                                                    "public, max-age=3600";
+    /downloads/tizhou-public-bank.json                                         "no-cache";
+    ~^/downloads/tizhou-public-bank-[0-9a-f]+(-assets/|[a-z0-9.-]*\.(tar|gz|br|zst)$) "public, max-age=31536000, immutable";
+    ~^/downloads/tizhou-v[0-9][0-9A-Za-z.-]*\.apk$                              "public, max-age=31536000, immutable";
+}
+# <<< TIZHOU_DOWNLOADS_CACHE_END
+
 server {
     listen 80;
     listen [::]:80;
@@ -73,13 +85,14 @@ server {
     # 自动生成的 /go/* 302 跳转片段（deploy.sh 每次发布自动更新并 reload）
     include /etc/nginx/snippets/tizhou-redirects.conf;
 
-    # ── Android 预览版 APK 等自托管直链下载（独立于官网目录，原子发版不被清空） ──
+    # ── 自托管直链下载（Android 预览版 APK、公共题库产物等，独立于官网目录，原子发版不被清空） ──
     location ^~ /downloads/ {
         alias /var/www/tizhou-downloads/;
         types {
             application/vnd.android.package-archive apk;
             application/json json;
             application/gzip gz;
+            application/x-tar tar;
         }
         default_type application/octet-stream;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -88,7 +101,8 @@ server {
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-        add_header Cache-Control "public, max-age=3600" always;
+        # 不加 always：404 不下发缓存头，避免 CDN 把「文件尚未发布」永久缓存
+        add_header Cache-Control $tizhou_download_cache_control;
         autoindex off;
     }
 

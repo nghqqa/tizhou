@@ -294,6 +294,14 @@ async function initialize(): Promise<void> {
       }
     }
   })
+  // 公共题库配图缺图时按需联网补取：题库主体导入后即可刷题，图片随后到位
+  vaults.setMissingCatalogAssetResolver((context) =>
+    publicBank.fetchMissingCatalogAsset(context.realRoot, context.entry)
+  )
+  // 上次没补齐的配图在启动后静默续传，不阻塞任何界面
+  if (!isSmokeTest) {
+    setTimeout(() => void publicBank.resumeAssetSync().catch(() => {}), 3_000).unref()
+  }
   const diagnostics = new DiagnosticService(database, ai, integrations, app.getVersion())
   vaults.ensureBuiltinVault()
   // 烟雾测试会立即退出，不必挂磁盘监听

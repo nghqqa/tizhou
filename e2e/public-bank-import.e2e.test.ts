@@ -1,6 +1,6 @@
 // 桌面端「一键导入线上公共题库」真实 Electron UI 端到端验收：
-// 启动本地 HTTP 静态源托管真实打包出的公共题库归档 → 启动 Electron →
-// 工作台点击「一键导入公共题库」 → 验证侧栏题库切换与题数更新 → 设置页展示只读公共库状态 → 带图题目正常出图。
+// 启动本地 HTTP 静态源托管真实打包出的拆分发布目录（题库主体包 + 图片分包 + 单图快照）→ 启动 Electron →
+// 工作台点击「一键导入公共题库」 → 验证侧栏题库切换与题数更新 → 设置页展示只读公共库状态与配图后台补齐完成 → 带图题目正常出图。
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -56,21 +56,24 @@ describe('桌面端一键导入公共题库（Electron E2E）', () => {
       log: () => {}
     })
 
+    // 把发布目录整体托管成静态源（清单、主体包、图片分包、单图快照目录），走真实的拆分发布路径
     const server = createServer((req, res) => {
-      const urlPath = (req.url ?? '/').split('?')[0]!
-      if (urlPath === '/downloads/tizhou-public-bank.json') {
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(readFileSync(packed.manifestPath))
+      const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/')
+      if (!urlPath.startsWith('/downloads/')) {
+        res.writeHead(404)
+        res.end('not found')
         return
       }
-      if (urlPath === `/downloads/${packed.manifest.bundleFile}`) {
-        const buf = readFileSync(packed.archivePath)
+      try {
+        const buf = readFileSync(
+          join(releaseDir, ...urlPath.slice('/downloads/'.length).split('/'))
+        )
         res.writeHead(200, { 'Content-Length': String(buf.length) })
         res.end(buf)
-        return
+      } catch {
+        res.writeHead(404)
+        res.end('not found')
       }
-      res.writeHead(404)
-      res.end('not found')
     })
     await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
     const port = (server.address() as AddressInfo).port
@@ -108,6 +111,10 @@ describe('桌面端一键导入公共题库（Electron E2E）', () => {
       expect(await card.textContent()).toContain('已导入')
       await page.getByText('只读公共库').waitFor({ state: 'visible', timeout: 10_000 })
       expect(await page.getByRole('button', { name: '重新索引' }).isDisabled()).toBe(true)
+      // 主体包导入后配图在后台补齐：设置页展示补齐进度，最终显示「配图已全部同步」
+      const assetSync = page.getByTestId('public-bank-asset-sync')
+      await assetSync.waitFor({ state: 'visible', timeout: 15_000 })
+      await assetSync.getByText('配图已全部同步').waitFor({ state: 'visible', timeout: 30_000 })
 
       // 进入专项练习页核对按公共库索引的带图真题可以正常出图，且只读公共库禁用「勘误」
       await page.evaluate(() => {

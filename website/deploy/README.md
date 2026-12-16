@@ -83,9 +83,46 @@ npm run website:stats -- --days 30    # 查看近 30 天
 
 > 如站长需要实时页面统计，可在运维层通过 Nginx `sub_filter` 注入自建隐私友好脚本（例如 `pulse.js` / Umami），与官网仓库源码保持解耦，发版覆盖目录不会相互干扰。
 
-## 4. 自托管直链目录 `/downloads/`（Android 预览版 APK 与可选桌面镜像）
+## 4. 自托管直链目录 `/downloads/`（Android 预览版 APK、公共题库与可选桌面镜像）
 
-当前服务器 `/var/www/tizhou-downloads/`（对外路径 `/downloads/`）已用于托管 **Android 预览版 APK**（与官网目录独立，原子发版不被清空）。
+服务器上除官网目录外另有一个独立的下载目录 `/var/www/tizhou-downloads/`（对外路径 `/downloads/`），与官网目录互不影响，原子发版不会清空它。目前托管的文件与缓存策略：
+
+| 文件                                        | 用途                                                              | 缓存策略                                     |
+| ------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------- |
+| `tizhou-vX.Y.Z-android-preview.apk`         | Android 预览版                                                    | 永久缓存（文件名带版本号）                   |
+| `tizhou-public-bank.json`                   | 公共题库清单                                                      | 不缓存，每次回源校验（桌面端靠它发现新版本） |
+| `tizhou-public-bank-<指纹12>.tar.gz`        | 公共题库整包，供 1.0.62 及更早桌面端使用                          | 永久缓存（文件名带内容指纹）                 |
+| `tizhou-public-bank-<指纹12>-core.tar.br`   | 题库主体包（brotli 压缩，约为整包的 5%），1.0.63 起只下它即可刷题 | 永久缓存                                     |
+| `tizhou-public-bank-<指纹12>-assets-NN.tar` | 配图分包，桌面端在题库可用后于后台补齐                            | 永久缓存                                     |
+| `tizhou-public-bank-<指纹12>-assets/`       | 配图快照目录，桌面端查看题目时按需直取单张图片                    | 永久缓存                                     |
+| 其它文件                                    | 可选的桌面安装包镜像                                              | 1 小时                                       |
+
+缓存策略由 `nginx.conf.example` 顶部的 `map` 统一下发（必须位于 http 层），并且只对成功响应生效：404 不带缓存头，不会被 CDN 永久缓存。服务器真实配置若与模板有出入，以模板为准同步。
+
+### 4.1 发布公共题库
+
+打包在服务器上完成（题库产物与下载目录在同一块磁盘时，快照目录用硬链接，不占额外空间）：
+
+```bash
+# 前置：npm run build:server 的产物已同步到 /opt/tizhou-server/dist-server
+docker run --rm \
+  -v /opt/tizhou-server/dist-server:/app/dist-server:ro \
+  -v /opt/tizhou-server/package.json:/app/package.json:ro \
+  -v /opt/tizhou-server/deps/node_modules:/app/node_modules:ro \
+  -v /opt/tizhou-server/catalog:/catalog:ro \
+  -v /var/www/tizhou-downloads:/out \
+  -w /app node:24-slim \
+  node --enable-source-maps /app/dist-server/pack-public-bank.js \
+    --bank-dir /catalog --out-dir /out --name 题舟公共真题库
+```
+
+要点：
+
+1. 四类产物先全部落盘，清单最后原子改名：客户端任何时候都不会读到指向缺失文件的清单。
+2. 主体包用 brotli 最高质量压缩，大题库需要数分钟；发布机较慢时可加 `--brotli-quality 9`，体积差异很小。
+3. 发布中途主体包尚未就绪时，新桌面端会自动退回整包；1.0.62 及更早桌面端只认整包。两者都不受发布过程影响。
+4. 新指纹发布后，建议在 EdgeOne 控制台对主体包做一次 URL 预热，避免第一位用户命中冷节点回源。
+5. 确认桌面端升到 1.0.63 及以上的比例足够后，可加 `--no-legacy-bundle` 不再产出整包以节省磁盘（要求同指纹整包已存在）。
 
 Windows 桌面安装包默认走 CNB / GitHub Releases 分流，不占用这台服务器带宽。日后带宽充足时，也可以同样方式启用桌面端自托管直链：
 

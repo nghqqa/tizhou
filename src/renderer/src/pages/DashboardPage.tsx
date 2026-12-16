@@ -541,7 +541,7 @@ export function DashboardPage(): React.JSX.Element {
                   }`
                 : publicBankStatus?.error
                   ? publicBankStatus.error
-                  : '一次性下载行测、申论真题及知识方法文档（含配图），导入后离线全量可用。'}
+                  : '先下载题库主体即可开始刷题，行测、申论真题及知识方法文档的配图随后在后台自动补齐，导入后离线全量可用。'}
             </span>
             {publicBankStatus?.running && (
               <ProgressBar
