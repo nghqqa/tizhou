@@ -689,14 +689,29 @@ function replaceCatalogFile(buildPath: string, catalogPath: string): void {
   }
 }
 
+/** 解析到磁盘上已存在的最深祖先目录并调用 realpathNative，消除 Windows 8.3 短文件名与大小写差异 */
+function resolvePathWithRealAncestor(target: string): string {
+  const abs = resolve(target)
+  const missing: string[] = []
+  let current = abs
+  while (!existsSync(current)) {
+    const parent = dirname(current)
+    if (parent === current) return abs
+    missing.unshift(basename(current))
+    current = parent
+  }
+  return join(realpathNative(current), ...missing)
+}
+
 /** 构建题库发布产物。任何一步失败都会清掉半成品并抛错，上一次的完整产物保持可用 */
 export function buildBank(options: BuildBankOptions): BuildBankReport {
   const startedAt = Date.now()
   const log = options.log ?? (() => {})
-  const realRoot = realpathSync(resolve(options.vaultPath))
+  // 与 publishAssets 的 realpathNative 保持同一底层实现，防止 Windows 8.3 短路径（RUNNER~1）被展开后误判为附件逃逸
+  const realRoot = realpathNative(resolve(options.vaultPath))
   if (!statSync(realRoot).isDirectory()) throw new Error('--vault 必须是一个目录')
   const outDir = resolve(options.outDir)
-  if (isWithin(realRoot, outDir))
+  if (isWithin(realRoot, resolvePathWithRealAncestor(outDir)))
     throw new Error('输出目录不能位于题库目录内，否则每次构建都会被重新索引')
   const builtAt = new Date().toISOString()
   const buildDir = join(outDir, '.build')

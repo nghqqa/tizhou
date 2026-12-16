@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -614,5 +615,29 @@ describe('server:build-bank（题库发布管线）', () => {
     } finally {
       db.close()
     }
+  })
+
+  it('Windows 8.3 短路径或非规范路径下仍正常收录附件并拦截库内 outDir', () => {
+    let vaultInput = fixture.root
+    if (process.platform === 'win32') {
+      const candidate = execFileSync(
+        'cmd.exe',
+        ['/d', '/c', `for %I in ("${fixture.root}") do @echo %~sI`],
+        { encoding: 'utf8', windowsVerbatimArguments: true }
+      ).trim()
+      if (candidate && candidate !== fixture.root) {
+        vaultInput = candidate
+      }
+    }
+    expect(() =>
+      buildBank({
+        vaultPath: vaultInput,
+        outDir: join(vaultInput, 'inside')
+      })
+    ).toThrow('输出目录不能位于题库目录内')
+
+    const report = buildBank({ vaultPath: vaultInput, outDir })
+    expect(report.assets).toBe(5)
+    expect(report.skippedAssets).toBe(2)
   })
 })
