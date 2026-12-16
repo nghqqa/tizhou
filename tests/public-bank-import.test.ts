@@ -665,6 +665,8 @@ interface ReleaseNetwork {
   /** 单图直取一律失败（模拟离线） */
   failAssets: boolean
   release: () => void
+  /** 等待分包下载请求确实到达服务器并被挂起，避免在慢速 CI 上还未发出就被打断 */
+  waitPackHeld: () => Promise<void>
 }
 
 /** 把发布目录当静态源托管：支持 Range，并按需注入断线 / 挂起 / 失败等网络状况 */
@@ -675,8 +677,18 @@ function createReleaseServer(params: {
   network: ReleaseNetwork
 }): ReturnType<typeof createServer> {
   const held: Array<() => void> = []
+  let heldCount = 0
+  const waiters: Array<() => void> = []
   params.network.release = (): void => {
     while (held.length > 0) held.shift()?.()
+  }
+  params.network.waitPackHeld = async (): Promise<void> => {
+    if (heldCount > 0) {
+      heldCount -= 1
+      return
+    }
+    await new Promise<void>((resolveWait) => waiters.push(resolveWait))
+    if (heldCount > 0) heldCount -= 1
   }
   return createServer((req, res) => {
     void (async () => {
@@ -701,6 +713,8 @@ function createReleaseServer(params: {
       if (params.network.holdPacks && /-assets-\d+\.tar$/.test(key)) {
         await new Promise<void>((resolveHold) => {
           held.push(resolveHold)
+          if (waiters.length > 0) waiters.shift()?.()
+          else heldCount += 1
         })
         // 被客户端打断让路的挂起请求：连接已关，直接结束
         if (req.destroyed || res.destroyed) return
@@ -773,7 +787,8 @@ describe('PublicBankImporter（拆分发布与断点续传）', () => {
       ignoreRange: false,
       holdPacks: false,
       failAssets: false,
-      release: () => {}
+      release: () => {},
+      waitPackHeld: async () => {}
     }
   }
 
@@ -916,6 +931,9 @@ describe('PublicBankImporter（拆分发布与断点续传）', () => {
         totalPacks: packed.manifest.assetPacks?.length,
         completedPacks: 0
       })
+
+      // 等后台分包请求真正到达静态源并挂起，再触发按需让路打断（避免在慢速环境还没建连就被取消）
+      await network.waitPackHeld()
 
       // 离线时缺图：补取失败如实报错，且不落盘
       network.failAssets = true
