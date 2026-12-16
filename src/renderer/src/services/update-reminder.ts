@@ -1,4 +1,7 @@
 import type { AppSettings, AppUpdateStatus } from '@shared/contracts'
+import { normalizeVersionTag } from '@shared/version'
+
+export { normalizeVersionTag }
 
 export interface UpdateReminderState {
   mode: 'none' | 'available' | 'downloaded'
@@ -6,10 +9,6 @@ export interface UpdateReminderState {
   dismissKey?: string
   showBanner: boolean
   showSidebarDot: boolean
-}
-
-export function normalizeVersionTag(version?: string): string {
-  return (version ?? '').trim().replace(/^v/i, '')
 }
 
 /** 计算工作区顶部更新提醒条与侧栏角标的显隐状态：

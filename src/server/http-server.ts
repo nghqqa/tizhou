@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path'
 import type { AppSettings, BootstrapData, ServerRuntimeInfo, VaultInfo } from '../shared/contracts'
 import { localDateKeyOf } from '../shared/datetime'
 import {
+  ANDROID_RELEASE_PATH,
   API_PREFIX,
   ASSETS_PATH,
   CLIENT_ID_HEADER,
@@ -27,6 +28,7 @@ import {
   type AuthIdentity,
   type RpcRequestBody
 } from '../shared/server-protocol'
+import { createAndroidReleaseReader, resolveAndroidReleaseFilePath } from './android-release'
 import { isWebRpcAllowed } from '../shared/rpc-policy'
 import type { WorkbenchPushEvent } from '../main/ipc/types'
 import { AiService } from '../main/services/ai'
@@ -132,6 +134,8 @@ export interface WorkbenchServerOptions {
   /** 测试注入：替换每个用户的业务服务装配 */
   createServices?: UserServicesFactory
   auth?: AuthServerOptions
+  /** 移动端最新版本清单文件（缺省读取 dataDir/android-release.json） */
+  androidReleaseFile?: string
 }
 
 export interface WorkbenchServerHandle {
@@ -352,6 +356,9 @@ export async function createWorkbenchServer(
     warnInsecureSecret(process.env, host, log, options.cipher !== undefined)
 
     // ---- 账号、AI 策略与用户工作区 ----
+    const readAndroidRelease = createAndroidReleaseReader(
+      resolveAndroidReleaseFilePath(dataDir, options.androidReleaseFile)
+    )
     const authOptions = options.auth ?? {}
     const cipher = options.cipher ?? resolveSecretCipher(process.env, dataDir, log)
     const authStore = new AuthStore(join(dataDir, 'auth.sqlite'))
@@ -822,6 +829,16 @@ export async function createWorkbenchServer(
       if (pathname === HEALTH_PATH) {
         if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed(res, cors, 'GET, HEAD')
         return handleHealth(res, cors)
+      }
+      if (pathname === ANDROID_RELEASE_PATH) {
+        if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed(res, cors, 'GET, HEAD')
+        const release = readAndroidRelease()
+        return sendJson(
+          res,
+          200,
+          { ok: true, available: Boolean(release), ...(release ? { release } : {}) },
+          cors
+        )
       }
       // 账号接口自己决定哪些要登录：访客创建、注册、登录、恢复码认领对未登录开放
       if (pathname.startsWith(`${API_PREFIX}/auth/`)) {

@@ -17,6 +17,8 @@ export interface PlatformCapabilities {
   obsidian: boolean
   /** Electron 应用内自动更新 */
   autoUpdate: boolean
+  /** 移动端（Capacitor）版本检查与系统浏览器下载 APK */
+  mobileUpdate: boolean
   /** F11 系统全屏切换 */
   nativeFullscreen: boolean
   /** 界面缩放由桌面主进程应用到窗口（网页端缩放是浏览器原生能力，不提供该设置项） */
@@ -36,6 +38,7 @@ const SERVER_CLIENT_CAPABILITIES: Omit<PlatformCapabilities, 'target'> = {
   knowledgeBuilder: false,
   obsidian: false,
   autoUpdate: false,
+  mobileUpdate: false,
   nativeFullscreen: false,
   nativeUiScale: false,
   localFileDialog: false,
@@ -54,6 +57,7 @@ export function getDefaultCapabilities(target: PlatformTarget): PlatformCapabili
         knowledgeBuilder: true,
         obsidian: true,
         autoUpdate: true,
+        mobileUpdate: false,
         nativeFullscreen: true,
         nativeUiScale: true,
         localFileDialog: true,
@@ -62,8 +66,9 @@ export function getDefaultCapabilities(target: PlatformTarget): PlatformCapabili
         assetUrlMode: 'ipc-data-url'
       }
     case 'web':
-    case 'capacitor':
       return { ...SERVER_CLIENT_CAPABILITIES, target }
+    case 'capacitor':
+      return { ...SERVER_CLIENT_CAPABILITIES, target, mobileUpdate: true }
     default:
       throw new Error(`未知的平台目标：${String(target)}`)
   }

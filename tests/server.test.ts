@@ -1133,3 +1133,77 @@ describe('Markdown 数学公式检测与 remark-math + rehype-katex 渲染链路
     expect(html).toContain('class="katex-display"')
   })
 })
+
+describe('GET /api/android-release 移动端版本清单', () => {
+  it('默认无清单返回 available: false；写入清单实时生效且拒绝非法下载地址；放行 Capacitor 来源', async () => {
+    const fixture = createFixtureVault()
+    const bankDir = join(fixture.dir, 'bank')
+    const dataDir = join(fixture.dir, 'data')
+    buildBank({ vaultPath: fixture.root, outDir: bankDir })
+    const handle = await createWorkbenchServer({
+      bankDir,
+      dataDir,
+      port: 0,
+      cipher: testCipher,
+      aiPolicy: { mode: 'byok', guestDailyLimit: 5, userDailyLimit: 30 },
+      log: () => {}
+    })
+    try {
+      // 1. 无文件时安全返回 available: false
+      const emptyRes = await fetch(`${handle.origin}/api/android-release`, {
+        headers: { Origin: 'https://localhost' }
+      })
+      expect(emptyRes.status).toBe(200)
+      expect(emptyRes.headers.get('cache-control')).toBe('no-store')
+      expect(emptyRes.headers.get('access-control-allow-origin')).toBe('https://localhost')
+      expect(await emptyRes.json()).toEqual({ ok: true, available: false })
+
+      // 2. 写入合法 android-release.json 后实时热生效
+      const manifestPath = join(dataDir, 'android-release.json')
+      writeFileSync(
+        manifestPath,
+        JSON.stringify({
+          version: '1.0.64-preview',
+          minAndroid: 'Android 8.0+',
+          fileName: 'tizhou-v1.0.64-android-preview.apk',
+          downloadUrl: 'https://tizhou.nghqqa.cn/downloads/tizhou-v1.0.64-android-preview.apk',
+          sizeHint: '5.0 MB',
+          releaseNotes: '- 新增移动端应用内检查更新'
+        }),
+        'utf8'
+      )
+      const activeRes = await fetch(`${handle.origin}/api/android-release`)
+      expect(activeRes.status).toBe(200)
+      expect(await activeRes.json()).toMatchObject({
+        ok: true,
+        available: true,
+        release: {
+          version: '1.0.64-preview',
+          fileName: 'tizhou-v1.0.64-android-preview.apk',
+          sizeHint: '5.0 MB'
+        }
+      })
+
+      // 3. 写入危险协议下载链接时被服务端校验拦截，安全退回 available: false
+      writeFileSync(
+        manifestPath,
+        JSON.stringify({
+          version: '1.0.65-preview',
+          fileName: 'evil.apk',
+          downloadUrl: 'javascript:alert(1)'
+        }),
+        'utf8'
+      )
+      const invalidRes = await fetch(`${handle.origin}/api/android-release`)
+      expect(invalidRes.status).toBe(200)
+      expect(await invalidRes.json()).toEqual({ ok: true, available: false })
+
+      // 4. 非 GET/HEAD 请求拦截
+      const postRes = await fetch(`${handle.origin}/api/android-release`, { method: 'POST' })
+      expect(postRes.status).toBe(405)
+    } finally {
+      await handle.close()
+      fixture.cleanup()
+    }
+  })
+})

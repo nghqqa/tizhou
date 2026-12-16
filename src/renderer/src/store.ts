@@ -1,6 +1,13 @@
 import { create } from 'zustand'
 import type { AppSettings, BootstrapData, PublicBankImportStatus } from '@shared/contracts'
 import { invoke } from './api'
+import { getAppVersion } from './platform/capacitor-bridge'
+import {
+  checkAndroidRelease,
+  readSkippedMobileVersion,
+  writeSkippedMobileVersion,
+  type MobileUpdateState
+} from './services/mobile-update'
 import { TransportError } from './transport/http-transport'
 
 interface AppState {
@@ -11,6 +18,9 @@ interface AppState {
   offline: boolean
   toast?: string
   publicBankStatus?: PublicBankImportStatus
+  mobileUpdate?: MobileUpdateState
+  mobileUpdateDialogOpen: boolean
+  dismissedMobileBannerKey?: string
   zenMode: boolean
   isFullscreen: boolean
   initialize: () => Promise<void>
@@ -28,13 +38,19 @@ interface AppState {
   clearError: () => void
   showToast: (message: string) => void
   clearToast: () => void
+  checkMobileUpdate: (options?: { openDialog?: boolean; silent?: boolean }) => Promise<void>
+  setMobileUpdateDialogOpen: (open: boolean) => void
+  skipMobileUpdateVersion: (version: string) => void
+  dismissMobileUpdateBanner: (key: string) => void
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined
+let activeMobileCheck: Promise<void> | undefined
 
 export const useAppStore = create<AppState>((set, get) => ({
   loading: true,
   offline: false,
+  mobileUpdateDialogOpen: false,
   zenMode: false,
   isFullscreen: false,
   async initialize() {
@@ -184,5 +200,48 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (toastTimer) clearTimeout(toastTimer)
     toastTimer = undefined
     set({ toast: undefined })
+  },
+  async checkMobileUpdate(options) {
+    if (options?.openDialog) set({ mobileUpdateDialogOpen: true })
+    if (activeMobileCheck) {
+      await activeMobileCheck
+      return
+    }
+    const prev = get().mobileUpdate
+    if (!options?.silent) {
+      set({
+        mobileUpdate: {
+          status: 'checking',
+          currentVersion: prev?.currentVersion ?? getAppVersion(),
+          skippedVersion: readSkippedMobileVersion() || prev?.skippedVersion
+        }
+      })
+    }
+    activeMobileCheck = (async () => {
+      const result = await checkAndroidRelease()
+      // 后台静默检查失败且已有之前状态时不打扰用户
+      if (options?.silent && result.status === 'error' && prev) {
+        return
+      }
+      set({ mobileUpdate: result })
+    })().finally(() => {
+      activeMobileCheck = undefined
+    })
+    await activeMobileCheck
+  },
+  setMobileUpdateDialogOpen(open) {
+    set({ mobileUpdateDialogOpen: open })
+  },
+  skipMobileUpdateVersion(version) {
+    const skipped = writeSkippedMobileVersion(version)
+    set((state) => ({
+      mobileUpdateDialogOpen: false,
+      mobileUpdate: state.mobileUpdate
+        ? { ...state.mobileUpdate, skippedVersion: skipped }
+        : undefined
+    }))
+  },
+  dismissMobileUpdateBanner(key) {
+    set({ dismissedMobileBannerKey: key })
   }
 }))

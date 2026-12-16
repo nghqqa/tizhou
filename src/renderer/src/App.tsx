@@ -36,6 +36,7 @@ import { useOnlineStatus } from './services/online-status'
 import { resolveActiveTab } from './services/shell-mode'
 import { applyThemeColor } from './services/theme-color'
 import { getUpdateReminderState, normalizeVersionTag } from './services/update-reminder'
+import { getMobileUpdateBannerState } from './services/mobile-update'
 import { installKeyboardInset } from './services/viewport'
 import {
   installHardwareBackButton,
@@ -47,6 +48,7 @@ import { LoadingState } from './components/ui'
 import { CommandPalette } from './components/CommandPalette'
 import { ImageLightboxHost } from './components/ImageLightbox'
 import { MarkdownContent } from './components/MarkdownContent'
+import { MobileUpdateModal } from './components/MobileUpdateModal'
 import { OfflineBanner } from './components/OfflineBanner'
 import { RouteErrorBoundary } from './components/RouteErrorBoundary'
 import { ShortcutHelpDialog } from './components/ShortcutHelpDialog'
@@ -283,6 +285,32 @@ function AppShell(): React.JSX.Element {
       unsubscribe()
     }
   }, [capabilities.autoUpdate])
+
+  const mobileUpdate = useAppStore((state) => state.mobileUpdate)
+  const mobileUpdateDialogOpen = useAppStore((state) => state.mobileUpdateDialogOpen)
+  const dismissedMobileBannerKey = useAppStore((state) => state.dismissedMobileBannerKey)
+  const checkMobileUpdate = useAppStore((state) => state.checkMobileUpdate)
+  const setMobileUpdateDialogOpen = useAppStore((state) => state.setMobileUpdateDialogOpen)
+  const skipMobileUpdateVersion = useAppStore((state) => state.skipMobileUpdateVersion)
+  const dismissMobileUpdateBanner = useAppStore((state) => state.dismissMobileUpdateBanner)
+
+  useEffect(() => {
+    if (!capabilities.mobileUpdate) return () => {}
+    const timer = window.setTimeout(() => {
+      void checkMobileUpdate({ silent: true })
+    }, 2500)
+    return () => window.clearTimeout(timer)
+  }, [capabilities.mobileUpdate, checkMobileUpdate])
+
+  const mobileUpdateBanner = useMemo(
+    () =>
+      getMobileUpdateBannerState(mobileUpdate, {
+        dialogOpen: mobileUpdateDialogOpen,
+        pathname: location.pathname,
+        dismissedKey: dismissedMobileBannerKey
+      }),
+    [mobileUpdate, mobileUpdateDialogOpen, location.pathname, dismissedMobileBannerKey]
+  )
 
   const updateReminder = useMemo(
     () =>
@@ -767,6 +795,46 @@ function AppShell(): React.JSX.Element {
             </div>
           </div>
         )}
+        {capabilities.mobileUpdate && mobileUpdateBanner.showBanner && (
+          <div className="update-banner" role="status" aria-live="polite">
+            <div className="update-banner-main">
+              <SparkleIcon size={16} aria-hidden className="update-banner-icon" />
+              <div className="update-banner-copy">
+                <strong>发现新版本 v{mobileUpdateBanner.version}</strong>
+                <span>可在系统浏览器中下载新版 APK 覆盖安装，学习记录与账号保留</span>
+              </div>
+            </div>
+            <div className="update-banner-actions">
+              <Button
+                appearance="primary"
+                size="small"
+                onClick={() => setMobileUpdateDialogOpen(true)}
+              >
+                查看更新
+              </Button>
+              {mobileUpdateBanner.version && (
+                <Button
+                  appearance="subtle"
+                  size="small"
+                  onClick={() => skipMobileUpdateVersion(mobileUpdateBanner.version!)}
+                >
+                  跳过此版本
+                </Button>
+              )}
+              <Button
+                appearance="subtle"
+                size="small"
+                onClick={() => {
+                  if (mobileUpdateBanner.dismissKey) {
+                    dismissMobileUpdateBanner(mobileUpdateBanner.dismissKey)
+                  }
+                }}
+              >
+                稍后提醒
+              </Button>
+            </div>
+          </div>
+        )}
         <Suspense fallback={<LoadingState label="正在打开页面" />}>
           <RouteErrorBoundary key={location.pathname}>
             <Routes>
@@ -974,6 +1042,7 @@ function AppShell(): React.JSX.Element {
           </div>
         </div>
       )}
+      {capabilities.mobileUpdate && <MobileUpdateModal />}
     </div>
   )
 }

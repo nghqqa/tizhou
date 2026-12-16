@@ -15,6 +15,7 @@ import { useOfflineSnapshotState, type OfflineSnapshotState } from '../../hooks/
 import { useResolvedTheme } from '../../hooks/useResolvedTheme'
 import { getAppVersion } from '../../platform/capacitor-bridge'
 import { useAuthStore } from '../../services/auth-store'
+import { normalizeVersionTag } from '@shared/version'
 import { useOnlineStatus } from '../../services/online-status'
 import { buildMeGroups } from '../../services/shell-mode'
 import { useAppStore } from '../../store'
@@ -36,7 +37,14 @@ export function MePage(): React.JSX.Element {
   const offline = useOfflineSnapshotState()
   const { isDark, toggleTheme } = useResolvedTheme()
   const appData = useAppStore((state) => state.data)
+  const mobileUpdate = useAppStore((state) => state.mobileUpdate)
   const docBuckets = appData?.runtime ? appData.vault.documentBuckets : undefined
+  const hasMobileUpdate =
+    capabilities.mobileUpdate &&
+    mobileUpdate?.status === 'available' &&
+    Boolean(mobileUpdate.latest) &&
+    normalizeVersionTag(mobileUpdate.skippedVersion) !==
+      normalizeVersionTag(mobileUpdate.latest?.version)
 
   return (
     <div className="page me-page" data-testid="me-page">
@@ -104,8 +112,18 @@ export function MePage(): React.JSX.Element {
           <InfoIcon size={20} aria-hidden />
           <span className="me-item-text">
             <strong>关于与隐私</strong>
-            <small>版本 v{getAppVersion()} · 隐私政策与账号说明</small>
+            <small>
+              版本 v{getAppVersion()} ·{' '}
+              {hasMobileUpdate && mobileUpdate?.latest
+                ? `发现新版本 v${normalizeVersionTag(mobileUpdate.latest.version)}`
+                : '隐私政策与账号说明'}
+            </small>
           </span>
+          {hasMobileUpdate && (
+            <span className="pill is-warning" style={{ marginRight: 4 }}>
+              有新版
+            </span>
+          )}
           <CaretRightIcon size={16} className="me-chevron" aria-hidden />
         </Link>
       </Section>

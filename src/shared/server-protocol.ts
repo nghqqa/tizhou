@@ -13,6 +13,7 @@ export const EVENTS_TICKET_PATH = '/api/events/ticket'
 export const ASSETS_PATH = '/api/assets'
 export const OFFLINE_PACKS_PATH = '/api/offline-packs'
 export const QUESTION_FEEDBACK_PATH = '/api/feedback/question'
+export const ANDROID_RELEASE_PATH = '/api/android-release'
 
 /** 账号与同步接口。guest / register / login / recovery-code/claim / reset-password 无需登录，其余需要 Bearer 令牌 */
 export const AUTH_PATH = {
@@ -102,6 +103,25 @@ export interface RecoveryCodeResponse {
   /** 恢复码明文：只在生成时返回这一次，服务端只保存哈希 */
   code: string
   expiresAt: string
+}
+
+/** 离线题包里的图片附件：url 是服务端附件地址，客户端断网前预取缓存 */
+/** 移动端版本发布信息：由服务端 /api/android-release 返回，供 Capacitor App 检查更新与跳转浏览器下载 APK */
+export interface AndroidReleaseInfo {
+  version: string
+  fileName: string
+  downloadUrl: string
+  minAndroid?: string
+  sizeHint?: string
+  sha256?: string
+  releaseNotes?: string
+  publishedAt?: string
+}
+
+export interface AndroidReleaseResponse {
+  ok: true
+  available: boolean
+  release?: AndroidReleaseInfo
 }
 
 /** 离线题包里的图片附件：url 是服务端附件地址，客户端断网前预取缓存 */

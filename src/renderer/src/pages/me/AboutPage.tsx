@@ -1,12 +1,19 @@
 import { Link } from 'react-router-dom'
 import { Button } from '@fluentui/react-components'
-import { ArrowSquareOutIcon, ShieldCheckIcon, TrashIcon } from '@phosphor-icons/react'
+import {
+  ArrowClockwiseIcon,
+  ArrowSquareOutIcon,
+  ShieldCheckIcon,
+  TrashIcon
+} from '@phosphor-icons/react'
+import { normalizeVersionTag } from '@shared/version'
 import { PageHeader, Section } from '../../components/ui'
 import {
   getAppVersion,
   getCapacitorPlatform,
   isCapacitorNative
 } from '../../platform/capacitor-bridge'
+import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
 
 /** 隐私政策外部 URL：发版构建可通过 VITE_PRIVACY_POLICY_URL 覆盖，缺省为空时仅展示内置条款全文 */
@@ -40,6 +47,18 @@ export function AboutPage(): React.JSX.Element {
   const capabilities = getCapabilities()
   const version = getAppVersion()
   const privacyUrl = resolvePrivacyPolicyUrl()
+  const mobileUpdate = useAppStore((state) => state.mobileUpdate)
+  const checkMobileUpdate = useAppStore((state) => state.checkMobileUpdate)
+  const setMobileUpdateDialogOpen = useAppStore((state) => state.setMobileUpdateDialogOpen)
+  const checkingMobileUpdate = mobileUpdate?.status === 'checking'
+  const mobileUpdateBadge =
+    mobileUpdate?.status === 'available' && mobileUpdate.latest
+      ? `发现新版 v${normalizeVersionTag(mobileUpdate.latest.version)}`
+      : mobileUpdate?.status === 'up-to-date'
+        ? '已是最新版本'
+        : mobileUpdate?.status === 'error'
+          ? mobileUpdate.error
+          : undefined
 
   return (
     <div className="page" data-testid="about-page">
@@ -65,6 +84,35 @@ export function AboutPage(): React.JSX.Element {
             <span>{describeRuntime(capabilities.target)}</span>
           </div>
         </div>
+        {capabilities.mobileUpdate && (
+          <div className="data-row">
+            <div>
+              <strong>客户端更新</strong>
+              <span>{mobileUpdateBadge ?? '点击检查新版本，前往浏览器下载新版 APK 覆盖安装'}</span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              {mobileUpdate?.status === 'available' && mobileUpdate.resolvedDownloadUrl && (
+                <Button
+                  appearance="primary"
+                  size="small"
+                  onClick={() => setMobileUpdateDialogOpen(true)}
+                >
+                  查看更新
+                </Button>
+              )}
+              <Button
+                appearance={mobileUpdate?.status === 'available' ? 'secondary' : 'primary'}
+                size="small"
+                icon={<ArrowClockwiseIcon />}
+                disabled={checkingMobileUpdate}
+                data-testid="mobile-check-update"
+                onClick={() => void checkMobileUpdate({ openDialog: true })}
+              >
+                {checkingMobileUpdate ? '正在检查…' : '检查更新'}
+              </Button>
+            </div>
+          </div>
+        )}
       </Section>
 
       <Section

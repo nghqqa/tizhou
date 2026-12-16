@@ -161,8 +161,21 @@ cd android
    ```bash
    sha256sum android/app/build/outputs/apk/release/app-release.apk
    ```
-2. 重命名为语义化文件名，例如：`tizhou-android-v1.0.61.apk`。
-3. 在 GitHub Releases 创建对应 Tag（如 `v1.0.61`），上传 APK 与校验和，并写明支持的最低 Android 版本（Android 8.0 / API 26+）及更新日志。
+2. 重命名为语义化文件名，例如：`tizhou-v1.0.63-android-preview.apk`。
+3. 上传至服务器 `/var/www/tizhou-downloads/`，同步更新官网 `website/src/release.ts` 中的 `androidPreview` 字段，并在服务端数据目录写入或更新 `android-release.json`（如 `/opt/tizhou-server/data/android-release.json`，容器自动热读取无需重启）：
+   ```json
+   {
+     "version": "1.0.63-preview",
+     "minAndroid": "Android 8.0+",
+     "fileName": "tizhou-v1.0.63-android-preview.apk",
+     "downloadUrl": "https://tizhou.nghqqa.cn/downloads/tizhou-v1.0.63-android-preview.apk",
+     "sizeHint": "4.95 MB",
+     "sha256": "<64位小写sha256>",
+     "releaseNotes": "说明本次更新要点"
+   }
+   ```
+4. 移动端打开后会静默比对 `GET /api/android-release` 与内置版本号，并在「我的 → 关于与隐私」提供手动「检查更新」与一键跳系统浏览器下载按钮。
+5. 若同步归档到 GitHub Releases，创建对应 Tag（如 `v1.0.63`）并上传 APK 与校验和。
 
 ---
 

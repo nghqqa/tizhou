@@ -19,24 +19,9 @@ export function cnbFeedUrlFromTag(tag: string): string {
   return `${CNB_DOWNLOAD_BASE}/${tag}`
 }
 
-/** 宽松 semver 比较：a ≥ b 返回 true（只处理数字段，异常时返回 false 保守回退） */
-export function versionGte(a: string, b: string): boolean {
-  const parse = (v: string): number[] | undefined => {
-    const cleaned = v.replace(/^v/i, '').split(/[-+]/)[0] ?? ''
-    if (!/^[\d.]+$/.test(cleaned)) return undefined
-    return cleaned.split('.').map((part) => Number(part) || 0)
-  }
-  const left = parse(a)
-  const right = parse(b)
-  if (!left || !right) return false
-  const length = Math.max(left.length, right.length)
-  for (let index = 0; index < length; index += 1) {
-    const l = left[index] ?? 0
-    const r = right[index] ?? 0
-    if (l !== r) return l > r
-  }
-  return true
-}
+import { versionGte } from '../../shared/version'
+
+export { versionGte }
 
 async function fetchTag(
   url: string,

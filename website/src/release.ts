@@ -12,12 +12,12 @@ export const release = {
   androidPreview: {
     enabled: true,
     badge: '预览版',
-    version: '1.0.62-preview',
-    fileName: 'tizhou-v1.0.62-android-preview.apk',
+    version: '1.0.63-preview',
+    fileName: 'tizhou-v1.0.63-android-preview.apk',
     sizeHint: '4.95 MB',
     minAndroid: 'Android 8.0+',
-    url: '/downloads/tizhou-v1.0.62-android-preview.apk',
-    sha256: '6803CB506D3615644F59E31DBA9208F3E7C3EE22AC3C7784C663A181F3BD3166'
+    url: '/downloads/tizhou-v1.0.63-android-preview.apk',
+    sha256: 'FE1C2C22A87B84D7B659C2652494D7BE95DC8241A788C9D0000DFD9FC8B9078C'
   },
   asset: {
     name: 'tizhou-setup-1.0.63.exe',

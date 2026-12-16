@@ -110,14 +110,7 @@ function removeListener<T>(listeners: Array<Listener<T>>, listener: Listener<T>)
   if (index >= 0) listeners.splice(index, 1)
 }
 
-function normalizeBaseUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, '')
-}
-
-function defaultBaseUrl(): string {
-  const fromEnv = import.meta.env?.VITE_API_BASE_URL
-  return typeof fromEnv === 'string' ? normalizeBaseUrl(fromEnv) : ''
-}
+import { defaultApiBaseUrl, normalizeApiBaseUrl } from '../services/api-base'
 
 function defaultReadToken(): Token {
   if (typeof localStorage === 'undefined') return null
@@ -266,7 +259,9 @@ export class HttpTransport implements WorkbenchTransport {
     this.platform = options.platform ?? (target === 'capacitor' ? 'capacitor' : 'web')
     this.capabilities = getDefaultCapabilities(target)
     this.baseUrl =
-      options.apiBaseUrl !== undefined ? normalizeBaseUrl(options.apiBaseUrl) : defaultBaseUrl()
+      options.apiBaseUrl !== undefined
+        ? normalizeApiBaseUrl(options.apiBaseUrl)
+        : defaultApiBaseUrl()
     this.clientId = options.clientId ?? makeClientId()
     // 原生 fetch 必须以全局对象为 this 调用：直接存成字段再以 this.fetchImpl(…) 调用时，
     // this 变成了传输层实例，浏览器按 Web IDL 规则抛出 Illegal invocation（Node 的 fetch 不校验，单测发现不了）
