@@ -26,7 +26,10 @@ import {
 import {
   XINGCE_MODULE_ORDER,
   expandCategoryAliases,
+  expandCategoryFilter,
+  expandQuotaCategories,
   isShenlunCategoryName,
+  isWholeXingceModule,
   normalizeXingceModule
 } from '../../shared/study-constants'
 import { AiService } from './ai'
@@ -281,24 +284,7 @@ export function orderExamQuestionsByModule(questions: Question[]): Question[] {
     .flatMap((entry) => entry.unit)
 }
 
-/** 按配比抽题的类目范围：类目本身（含别名）+ 库中实际存在的二级子类目。
- *  配比是整个模块（判断推理 / 言语理解 等模块名或其别名）时按 normalizeXingceModule 归并，
- *  同时覆盖「判断推理-图形推理」前缀子类目与「图形推理」「表格资料」等独立子类目；
- *  配比本身是子类目（判断推理-图形推理）时只并入其更细的前缀子类目，不扩散到整个模块 */
-export function expandQuotaCategories(aliases: string[], existingCategories: string[]): string[] {
-  const merged = [...aliases]
-  const isWholeModule = aliases.some((alias) =>
-    (XINGCE_MODULE_ORDER as readonly string[]).includes(alias)
-  )
-  const module = isWholeModule ? normalizeXingceModule(aliases[0] ?? '') : ''
-  for (const name of existingCategories) {
-    const hit = isWholeModule
-      ? normalizeXingceModule(name) === module
-      : aliases.some((alias) => name.startsWith(`${alias}-`))
-    if (hit && !merged.includes(name)) merged.push(name)
-  }
-  return merged
-}
+export { expandQuotaCategories }
 
 const EXPLICIT_MATERIAL_REF_IN_STEM_RE =
   /(?:给定资料|给定材料|资料|材料)\s*[一二三四五六七八九十\d]+/
@@ -383,9 +369,23 @@ export class StudyService {
       return this.database.getDueReviews(count).map((item) => item.question)
     // 「只练未做题」不在 SQL 层逐题过滤：先取完整池再分组按单元判断，否则做过部分小题的一拖五/资料分析套题会被拆成残组
     const onlyUnattempted = Boolean(selection.filter?.onlyUnattempted)
-    const poolFilter: QuestionFilter | undefined = onlyUnattempted
+    let poolFilter: QuestionFilter | undefined = onlyUnattempted
       ? { ...selection.filter, onlyUnattempted: undefined }
       : selection.filter
+    // 整块父模块筛选（如 /practice?category=判断推理 或学习计划直达）：兼容二级子类化后的题库
+    if (
+      poolFilter?.category &&
+      !poolFilter.categories?.length &&
+      isWholeXingceModule(poolFilter.category)
+    ) {
+      const existing = this.database.listCategories({ subject: 'xingce' }).map((item) => item.name)
+      const expanded = expandCategoryFilter(poolFilter.category, existing)
+      poolFilter = {
+        ...poolFilter,
+        category: expanded.category,
+        categories: expanded.categories
+      }
+    }
     // 抽题池第一阶段只走轻量级分组与排序元数据，彻底避开 6 万+ 大字段水合；最终按胜出 id 精确回水合
     const includeTags = selection.mode === 'adaptive'
     let pool = this.database.listQuestionPoolMeta({ ...poolFilter }, { includeTags })

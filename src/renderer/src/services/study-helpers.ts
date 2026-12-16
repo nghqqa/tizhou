@@ -1,7 +1,11 @@
 import type { QuestionFacets } from '../../../shared/contracts'
 import { UNLABELED_REGION_FILTER, expandRegionAliases } from '../../../shared/region'
 import { splitSearchTerms } from '../../../shared/search'
-import { expandCategoryAliases, normalizeXingceModule } from '../../../shared/study-constants'
+import {
+  expandCategoryAliases,
+  isWholeXingceModule,
+  normalizeXingceModule
+} from '../../../shared/study-constants'
 import { type EssayWordLimit, extractWordLimit } from '../../../shared/shenlun-rubric'
 import {
   readLocalStorage,
@@ -182,6 +186,12 @@ export function reconcileCategory(category: string, names: readonly string[]): s
     const subCategory = splitSubCategory(category)
     const parentAliases = subCategory ? expandCategoryAliases(subCategory.parent) : []
     if (parentAliases.some((alias) => names.includes(alias))) return category
+  }
+  if (
+    isWholeXingceModule(category) &&
+    names.some((name) => normalizeXingceModule(name) === normalizeXingceModule(category))
+  ) {
+    return category
   }
   return ''
 }

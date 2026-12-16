@@ -640,6 +640,17 @@ describe('StudyService.selectPractice（抽题池与筛选）', () => {
         .map((item) => item.id)
         .sort()
     ).toEqual(['quota-tu-1', 'quota-tu-2'])
+
+    // 专项练习传入父模块名称（如学习计划直达 `/practice?category=判断推理`）时也自动囊括其二级子类
+    const parentPractice = study.selectPractice({
+      mode: 'sequence',
+      count: 20,
+      feedbackMode: 'immediate',
+      filter: { subject: 'xingce', category: '判断推理', query: '配比子类目题干' }
+    })
+    expect(parentPractice.map((item) => item.id)).toEqual(
+      expect.arrayContaining(['quota-tu-1', 'quota-tu-2', 'quota-luo-1', 'quota-luo-2'])
+    )
   })
 
   it('expandQuotaCategories：整模块配比按模块归并并入子类目，子类目配比只并入更细前缀', () => {

@@ -23,6 +23,7 @@ import {
   extractRegionFromText,
   normalizeRegionName
 } from '../../../shared/region'
+import { expandCategoryFilter, isWholeXingceModule } from '../../../shared/study-constants'
 import { inspectShenlunMaterialQuality } from '../../../shared/shenlun'
 import { now, sha256Hex } from '../../utils/common'
 import {
@@ -886,9 +887,16 @@ export function listQuestionLibrary(
       LEFT JOIN favorites f ON f.question_id = q.id`
     orderSql = 'n.updated_at DESC'
   }
-  const categories = [
+  let categories = [
     ...new Set((params.categories ?? []).map((item) => item.trim()).filter(Boolean))
   ]
+  if (categories.length === 0 && params.category?.trim() && isWholeXingceModule(params.category)) {
+    const expanded = expandCategoryFilter(
+      params.category.trim(),
+      listCategories(db, {}).map((item) => item.name)
+    )
+    if (expanded.categories?.length) categories = expanded.categories
+  }
   if (categories.length > 0) {
     where.push(`q.category IN (${categories.map(() => '?').join(',')})`)
     values.push(...categories)

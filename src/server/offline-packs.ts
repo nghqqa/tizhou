@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Question, Subject } from '../shared/contracts'
+import { expandCategoryFilter, isWholeXingceModule } from '../shared/study-constants'
 import { ASSETS_PATH, type OfflinePack, type OfflinePackAsset } from '../shared/server-protocol'
 import type { DatabaseService } from '../main/services/database'
 import type { QuestionPoolRef } from '../main/services/db/mappers'
@@ -117,13 +118,21 @@ export function buildOfflinePack(options: {
   if (subject !== 'xingce' && subject !== 'shenlun')
     throw new Error('subject 只能是 xingce 或 shenlun')
   const category = options.params.category?.trim().slice(0, 80) || undefined
+  const expanded =
+    category && subject === 'xingce' && isWholeXingceModule(category)
+      ? expandCategoryFilter(
+          category,
+          options.database.listCategories({ subject: 'xingce' }).map((item) => item.name)
+        )
+      : { category }
   const rawCount = Number(options.params.count ?? DEFAULT_COUNT)
   const count = Number.isFinite(rawCount)
     ? Math.max(1, Math.min(MAX_COUNT, Math.round(rawCount)))
     : DEFAULT_COUNT
   const poolRefs = options.database.listQuestionPoolRefs({
     subject: subject as Subject,
-    category
+    category: expanded.category,
+    categories: expanded.categories
   })
   const pickedIds = sampleOfflineQuestions(
     poolRefs,

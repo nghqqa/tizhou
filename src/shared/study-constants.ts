@@ -197,6 +197,48 @@ export function expandCategoryAliases(category: string): string[] {
   return raw ? [raw] : []
 }
 
+/** 是否为整块行测大模块名称（含常见别名「言语理解」） */
+export function isWholeXingceModule(category: string): boolean {
+  const raw = String(category ?? '').trim()
+  return (XINGCE_MODULE_ORDER as readonly string[]).includes(raw) || raw === '言语理解'
+}
+
+/** 按配比抽题的类目范围：类目本身（含别名）+ 库中实际存在的二级子类目。
+ *  配比是整个模块（判断推理 / 言语理解 等模块名或其别名）时按 normalizeXingceModule 归并，
+ *  同时覆盖「判断推理-图形推理」前缀子类目与「图形推理」「表格资料」等独立子类目；
+ *  配比本身是子类目（判断推理-图形推理）时只并入其更细的前缀子类目，不扩散到整个模块 */
+export function expandQuotaCategories(
+  aliases: readonly string[],
+  existingCategories: readonly string[]
+): string[] {
+  const merged = [...aliases]
+  const isWholeModule = aliases.some((alias) =>
+    (XINGCE_MODULE_ORDER as readonly string[]).includes(alias)
+  )
+  const module = isWholeModule ? normalizeXingceModule(aliases[0] ?? '') : ''
+  for (const name of existingCategories) {
+    const hit = isWholeModule
+      ? normalizeXingceModule(name) === module
+      : aliases.some((alias) => name.startsWith(`${alias}-`))
+    if (hit && !merged.includes(name)) merged.push(name)
+  }
+  return merged
+}
+
+/** 将整块行测父模块筛选（如 `/practice?category=判断推理`、离线题包按模块抽题、错题筛选）
+ *  展开为父模块及其下全部现存二级子类；子类筛选（如 `判断推理-图形推理`）保持原样 */
+export function expandCategoryFilter(
+  category: string | undefined,
+  existingCategories: readonly string[]
+): { category?: string; categories?: string[] } {
+  const trimmed = category?.trim() ?? ''
+  if (!trimmed) return {}
+  if (!isWholeXingceModule(trimmed)) return { category: trimmed }
+  const expanded = expandQuotaCategories(expandCategoryAliases(trimmed), existingCategories)
+  if (expanded.length > 1) return { categories: expanded }
+  return { category: expanded[0] ?? trimmed }
+}
+
 /** 行测各模块考场建议均题配速（秒/题） */
 export const XINGCE_PACE_SECONDS_PER_QUESTION: Record<string, number> = {
   常识判断: 35,

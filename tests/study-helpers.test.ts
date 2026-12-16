@@ -477,4 +477,11 @@ describe('study-helpers（专项练习 / 模考筛选联动）', () => {
     expect(formatRegionPaperScopeLabel('国考')).toBe('国考 · 全部试卷')
     expect(formatRegionPaperScopeLabel('')).toBe('全部试卷')
   })
+
+  it('reconcileCategory：题库仅存二级子类时仍保留父模块深链筛选值', () => {
+    const subOnly = ['判断推理-图形推理', '判断推理-逻辑判断', '常识判断-法律常识']
+    expect(reconcileCategory('判断推理', subOnly)).toBe('判断推理')
+    expect(reconcileCategory('常识判断', subOnly)).toBe('常识判断')
+    expect(reconcileCategory('数量关系', subOnly)).toBe('')
+  })
 })
