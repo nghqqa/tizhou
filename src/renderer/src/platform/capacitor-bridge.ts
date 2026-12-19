@@ -1,11 +1,9 @@
-import { App as CapApp, type BackButtonListenerEvent } from '@capacitor/app'
+import type { BackButtonListenerEvent } from '@capacitor/app'
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
-import { Directory, Encoding, Filesystem as CapFilesystem } from '@capacitor/filesystem'
-import { Haptics as CapHaptics, ImpactStyle } from '@capacitor/haptics'
-import { Network as CapNetwork, type ConnectionStatus } from '@capacitor/network'
-import { Preferences as CapPreferences } from '@capacitor/preferences'
-import { Share as CapShare } from '@capacitor/share'
-import { StatusBar as CapStatusBar, Style as StatusBarStyle } from '@capacitor/status-bar'
+import type { Directory, Encoding } from '@capacitor/filesystem'
+import type { ImpactStyle } from '@capacitor/haptics'
+import type { ConnectionStatus } from '@capacitor/network'
+import type { Style as StatusBarStyle } from '@capacitor/status-bar'
 import {
   AUTH_IDENTITY_STORAGE_KEY,
   AUTH_TOKEN_STORAGE_KEY,
@@ -98,6 +96,54 @@ export interface CapacitorPluginsAdapter {
   }
 }
 
+/** 与官方插件 enum 运行时取值保持一致，避免顶层静态引入原生插件包 */
+const STATUS_BAR_STYLE = {
+  Dark: 'DARK' as StatusBarStyle,
+  Light: 'LIGHT' as StatusBarStyle
+}
+const IMPACT_STYLE = {
+  Light: 'LIGHT' as ImpactStyle,
+  Medium: 'MEDIUM' as ImpactStyle
+}
+const FILESYSTEM_DIRECTORY_CACHE = 'CACHE' as Directory
+const FILESYSTEM_ENCODING_UTF8 = 'utf8' as Encoding
+
+/** 仅在真正进入 Capacitor 原生环境时按需加载插件实现，失败时允许后续重试 */
+function createLazyPlugin<T>(load: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | undefined
+  return () => {
+    if (!pending) {
+      pending = load().catch((error: unknown) => {
+        pending = undefined
+        throw error
+      })
+    }
+    return pending
+  }
+}
+
+const loadPreferences = createLazyPlugin<CapacitorPluginsAdapter['preferences']>(() =>
+  import('@capacitor/preferences').then((mod) => mod.Preferences)
+)
+const loadStatusBar = createLazyPlugin<CapacitorPluginsAdapter['statusBar']>(() =>
+  import('@capacitor/status-bar').then((mod) => mod.StatusBar)
+)
+const loadApp = createLazyPlugin<CapacitorPluginsAdapter['app']>(() =>
+  import('@capacitor/app').then((mod) => mod.App)
+)
+const loadHaptics = createLazyPlugin<CapacitorPluginsAdapter['haptics']>(() =>
+  import('@capacitor/haptics').then((mod) => mod.Haptics)
+)
+const loadFilesystem = createLazyPlugin<CapacitorPluginsAdapter['filesystem']>(() =>
+  import('@capacitor/filesystem').then((mod) => mod.Filesystem)
+)
+const loadShare = createLazyPlugin<CapacitorPluginsAdapter['share']>(() =>
+  import('@capacitor/share').then((mod) => mod.Share)
+)
+const loadNetwork = createLazyPlugin<CapacitorPluginsAdapter['network']>(() =>
+  import('@capacitor/network').then((mod) => mod.Network)
+)
+
 const defaultAdapter: CapacitorPluginsAdapter = {
   isNativePlatform: () => {
     try {
@@ -113,13 +159,36 @@ const defaultAdapter: CapacitorPluginsAdapter = {
       return 'web'
     }
   },
-  preferences: CapPreferences,
-  statusBar: CapStatusBar,
-  app: CapApp,
-  haptics: CapHaptics,
-  filesystem: CapFilesystem,
-  share: CapShare,
-  network: CapNetwork
+  preferences: {
+    get: async (options) => (await loadPreferences()).get(options),
+    set: async (options) => (await loadPreferences()).set(options),
+    remove: async (options) => (await loadPreferences()).remove(options)
+  },
+  statusBar: {
+    setStyle: async (options) => (await loadStatusBar()).setStyle(options),
+    setBackgroundColor: async (options) => (await loadStatusBar()).setBackgroundColor(options),
+    setOverlaysWebView: async (options) => (await loadStatusBar()).setOverlaysWebView(options)
+  },
+  app: {
+    addListener: async (eventName, listenerFunc) =>
+      (await loadApp()).addListener(eventName, listenerFunc),
+    exitApp: async () => (await loadApp()).exitApp()
+  },
+  haptics: {
+    impact: async (options) => (await loadHaptics()).impact(options)
+  },
+  filesystem: {
+    writeFile: async (options) => (await loadFilesystem()).writeFile(options),
+    getUri: async (options) => (await loadFilesystem()).getUri(options)
+  },
+  share: {
+    share: async (options) => (await loadShare()).share(options)
+  },
+  network: {
+    getStatus: async () => (await loadNetwork()).getStatus(),
+    addListener: async (eventName, listenerFunc) =>
+      (await loadNetwork()).addListener(eventName, listenerFunc)
+  }
 }
 
 let activeAdapter: CapacitorPluginsAdapter = defaultAdapter
@@ -127,13 +196,6 @@ let activeAdapter: CapacitorPluginsAdapter = defaultAdapter
 /** 仅供单元测试替换 Capacitor 插件实现；传 undefined 恢复默认官方插件 */
 export function setCapacitorAdapterForTest(adapter?: CapacitorPluginsAdapter): void {
   activeAdapter = adapter ?? defaultAdapter
-}
-
-/** 读取构建期注入的应用版本号（兜底返回 0.0.0） */
-export function getAppVersion(): string {
-  return typeof __TIZHOU_APP_VERSION__ === 'string' && __TIZHOU_APP_VERSION__.trim()
-    ? __TIZHOU_APP_VERSION__.trim()
-    : '0.0.0'
 }
 
 /** 当前是否运行在 Capacitor 原生壳（Android / iOS）中 */
@@ -281,7 +343,7 @@ export async function syncStatusBarTheme(
   adapter: CapacitorPluginsAdapter = activeAdapter
 ): Promise<void> {
   if (!isCapacitorNative(adapter)) return
-  const style = isDark ? StatusBarStyle.Dark : StatusBarStyle.Light
+  const style = isDark ? STATUS_BAR_STYLE.Dark : STATUS_BAR_STYLE.Light
   const color = isDark ? STATUS_BAR_COLOR_DARK : STATUS_BAR_COLOR_LIGHT
   // overlaysWebView 与 setBackgroundColor 在部分系统（如 iOS / Android 15+）可能不支持，逐项容错
   try {
@@ -485,7 +547,7 @@ export async function triggerHaptic(
   adapter: CapacitorPluginsAdapter = activeAdapter
 ): Promise<void> {
   if (!enabled || !isCapacitorNative(adapter)) return
-  const style = kind === 'submit' ? ImpactStyle.Medium : ImpactStyle.Light
+  const style = kind === 'submit' ? IMPACT_STYLE.Medium : IMPACT_STYLE.Light
   try {
     await adapter.haptics.impact({ style })
   } catch {
@@ -523,12 +585,13 @@ export async function shareTextFile(
   const written = await adapter.filesystem.writeFile({
     path,
     data: options.content,
-    directory: Directory.Cache,
-    encoding: Encoding.UTF8,
+    directory: FILESYSTEM_DIRECTORY_CACHE,
+    encoding: FILESYSTEM_ENCODING_UTF8,
     recursive: true
   })
   const uri =
-    written.uri || (await adapter.filesystem.getUri({ path, directory: Directory.Cache })).uri
+    written.uri ||
+    (await adapter.filesystem.getUri({ path, directory: FILESYSTEM_DIRECTORY_CACHE })).uri
   try {
     await adapter.share.share({
       title: options.title ?? safeName,

@@ -8,11 +8,8 @@ import {
 } from '@phosphor-icons/react'
 import { normalizeVersionTag } from '@shared/version'
 import { PageHeader, Section } from '../../components/ui'
-import {
-  getAppVersion,
-  getCapacitorPlatform,
-  isCapacitorNative
-} from '../../platform/capacitor-bridge'
+import { getCapacitorPlatform, isCapacitorNative } from '../../platform/capacitor-bridge'
+import { getAppVersion } from '../../services/app-info'
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
 

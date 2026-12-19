@@ -13,7 +13,7 @@ import {
 import { PageHeader, Section } from '../../components/ui'
 import { useOfflineSnapshotState, type OfflineSnapshotState } from '../../hooks/useOfflineSnapshot'
 import { useResolvedTheme } from '../../hooks/useResolvedTheme'
-import { getAppVersion } from '../../platform/capacitor-bridge'
+import { getAppVersion } from '../../services/app-info'
 import { useAuthStore } from '../../services/auth-store'
 import { normalizeVersionTag } from '@shared/version'
 import { useOnlineStatus } from '../../services/online-status'

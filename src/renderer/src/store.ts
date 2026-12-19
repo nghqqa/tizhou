@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { AppSettings, BootstrapData, PublicBankImportStatus } from '@shared/contracts'
 import { invoke } from './api'
-import { getAppVersion } from './platform/capacitor-bridge'
+import { getAppVersion } from './services/app-info'
 import {
   checkAndroidRelease,
   readSkippedMobileVersion,

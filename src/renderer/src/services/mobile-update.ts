@@ -4,7 +4,7 @@ import {
   type AndroidReleaseResponse
 } from '@shared/server-protocol'
 import { isNewerVersion, normalizeVersionTag } from '@shared/version'
-import { getAppVersion } from '../platform/capacitor-bridge'
+import { getAppVersion } from './app-info'
 import { defaultApiBaseUrl, normalizeApiBaseUrl, resolveExternalDownloadUrl } from './api-base'
 
 export const MOBILE_SKIPPED_VERSION_KEY = 'tizhou.mobileUpdate.skippedVersion'
