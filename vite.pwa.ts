@@ -98,6 +98,80 @@ function transformWebIndexHtml(html: string, apiBaseUrl?: string, allowLocalDev 
   return html.replace(CSP_ORIGINAL, buildWebCsp(apiBaseUrl, { allowLocalDev }))
 }
 
+/** 桌面端专属、Web 端不可达的路由页面源码后缀（与 App.tsx 路由门控保持一致） */
+const DESKTOP_ONLY_FACADE_PATTERNS = [
+  /\/src\/renderer\/src\/pages\/knowledge-builder\/KnowledgeBuilderPage\.tsx$/,
+  /\/src\/renderer\/src\/pages\/settings\/EnvironmentPage\.tsx$/
+]
+
+/** 仅识别 node_modules/@capacitor/<插件>/ 下的模块（不包含 @capacitor/core） */
+function isCapacitorPluginModule(moduleId: string): boolean {
+  const normalized = moduleId.split('\\').join('/')
+  const match = normalized.match(/\/node_modules\/@capacitor\/([^/]+)\//)
+  return Boolean(match && match[1] !== 'core')
+}
+
+function isDesktopOnlyFacade(facadeModuleId: string | null | undefined): boolean {
+  if (!facadeModuleId) return false
+  const normalized = facadeModuleId.split('\\').join('/')
+  return DESKTOP_ONLY_FACADE_PATTERNS.some((pattern) => pattern.test(normalized))
+}
+
+export interface BundleItemLike {
+  type: 'chunk' | 'asset'
+  fileName: string
+  isEntry?: boolean
+  facadeModuleId?: string | null
+  moduleIds?: string[]
+  imports?: string[]
+}
+
+/**
+ * 筛选需要写入 sw.js PRECACHE 的 js/css 产物：
+ * 1. 基于 Rollup moduleIds / facadeModuleId 精确排除仅含 @capacitor/* 插件（非 core）的懒加载 chunk
+ *    以及桌面专属不可达路由（KnowledgeBuilderPage、EnvironmentPage）chunk；
+ * 2. 若某候选排除 chunk 被任一保留 chunk 静态 import（说明是共享依赖），自动拉回保留集合。
+ */
+export function selectPrecacheBundleFiles(bundle: Record<string, BundleItemLike>): string[] {
+  const excluded = new Set<string>()
+  const chunks: BundleItemLike[] = []
+
+  for (const item of Object.values(bundle)) {
+    if (!item.fileName.endsWith('.js') && !item.fileName.endsWith('.css')) continue
+    if (item.type !== 'chunk') continue
+    chunks.push(item)
+    if (item.isEntry) continue
+    const realModules = (item.moduleIds ?? []).filter((id) => !id.startsWith('\0'))
+    const isCapacitorOnly =
+      realModules.length > 0 && realModules.every((id) => isCapacitorPluginModule(id))
+    const isDesktopOnly = isDesktopOnlyFacade(item.facadeModuleId)
+    if (isCapacitorOnly || isDesktopOnly) {
+      excluded.add(item.fileName)
+    }
+  }
+
+  // 安全护栏：保留集合静态依赖的 chunk 必须留存，同时忽略已排除插件 chunk 之间的相互引用
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const chunk of chunks) {
+      if (excluded.has(chunk.fileName)) continue
+      for (const dep of chunk.imports ?? []) {
+        if (excluded.delete(dep)) changed = true
+      }
+    }
+  }
+
+  return Object.values(bundle)
+    .filter(
+      (item) =>
+        (item.fileName.endsWith('.js') || item.fileName.endsWith('.css')) &&
+        !excluded.has(item.fileName)
+    )
+    .map((item) => `./${item.fileName}`)
+    .sort()
+}
+
 export default function webPwa(): Plugin {
   let apiBaseUrl: string | undefined = process.env.VITE_API_BASE_URL
   let allowLocalDev = false
@@ -165,9 +239,7 @@ export default function webPwa(): Plugin {
     generateBundle(_options, bundle) {
       // 预缓存清单：入口页、manifest、本次产物的全部 js/css 与图标（publicDir 的文件不进 bundle，从磁盘列）
       const precache = new Set<string>(['./index.html', './manifest.webmanifest'])
-      for (const fileName of Object.keys(bundle)) {
-        if (fileName.endsWith('.js') || fileName.endsWith('.css')) precache.add(`./${fileName}`)
-      }
+      for (const entry of selectPrecacheBundleFiles(bundle)) precache.add(entry)
       const iconsDir = resolve('src/renderer/pwa/icons')
       for (const name of readdirSync(iconsDir)) precache.add(`./icons/${name}`)
       const list = [...precache].sort()

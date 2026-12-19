@@ -26,7 +26,7 @@ import {
 import { createHttpTransport } from '../src/renderer/src/transport/http-transport'
 import { getCapabilities, getTransport, setTransport } from '../src/renderer/src/transport'
 import { OfflineStore, createMemoryStorage } from '../src/renderer/src/services/offline-store'
-import { buildWebCsp, resolveApiOrigin } from '../vite.pwa'
+import { buildWebCsp, resolveApiOrigin, selectPrecacheBundleFiles } from '../vite.pwa'
 
 interface MockAdapterContext {
   adapter: CapacitorPluginsAdapter
@@ -480,5 +480,140 @@ describe('Web / Capacitor 跨源 CSP 生成（vite.pwa.ts）', () => {
     expect(devCsp).toContain(
       "connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*"
     )
+  })
+})
+
+describe('PWA 预缓存清单过滤（vite.pwa.ts）', () => {
+  it('按模块来源排除 @capacitor/* 插件分包与桌面专属路由，保留主入口、共享依赖与 web-export', () => {
+    const selected = selectPrecacheBundleFiles({
+      'assets/index-entry.js': {
+        type: 'chunk',
+        fileName: 'assets/index-entry.js',
+        isEntry: true,
+        facadeModuleId: 'E:/tizhou/src/renderer/index.html',
+        moduleIds: [
+          'E:/tizhou/node_modules/@capacitor/core/dist/esm/index.js',
+          'E:/tizhou/src/renderer/src/main.tsx'
+        ],
+        imports: []
+      },
+      'assets/index-core-helper.js': {
+        type: 'chunk',
+        fileName: 'assets/index-core-helper.js',
+        isEntry: false,
+        facadeModuleId: null,
+        moduleIds: ['E:/tizhou/node_modules/@capacitor/core/dist/esm/definitions.js'],
+        imports: []
+      },
+      'assets/index-fs.js': {
+        type: 'chunk',
+        fileName: 'assets/index-fs.js',
+        isEntry: false,
+        facadeModuleId: 'E:/tizhou/node_modules/@capacitor/filesystem/dist/esm/index.js',
+        moduleIds: [
+          '\0commonjsHelpers.js',
+          'E:/tizhou/node_modules/@capacitor/filesystem/dist/esm/index.js'
+        ],
+        imports: []
+      },
+      'assets/web-fs.js': {
+        type: 'chunk',
+        fileName: 'assets/web-fs.js',
+        isEntry: false,
+        facadeModuleId: 'E:/tizhou/node_modules/@capacitor/filesystem/dist/esm/web.js',
+        moduleIds: ['E:/tizhou/node_modules/@capacitor/filesystem/dist/esm/web.js'],
+        imports: ['assets/index-fs.js']
+      },
+      'assets/web-export-abc.js': {
+        type: 'chunk',
+        fileName: 'assets/web-export-abc.js',
+        isEntry: false,
+        facadeModuleId: 'E:/tizhou/src/renderer/src/services/web-export.ts',
+        moduleIds: ['E:/tizhou/src/renderer/src/services/web-export.ts'],
+        imports: ['assets/index-entry.js']
+      },
+      'assets/KnowledgeBuilderPage-123.js': {
+        type: 'chunk',
+        fileName: 'assets/KnowledgeBuilderPage-123.js',
+        isEntry: false,
+        facadeModuleId:
+          'E:\\tizhou\\src\\renderer\\src\\pages\\knowledge-builder\\KnowledgeBuilderPage.tsx',
+        moduleIds: [
+          'E:\\tizhou\\src\\renderer\\src\\pages\\knowledge-builder\\KnowledgeBuilderPage.tsx'
+        ],
+        imports: ['assets/Wrench.es-123.js']
+      },
+      'assets/EnvironmentPage-123.js': {
+        type: 'chunk',
+        fileName: 'assets/EnvironmentPage-123.js',
+        isEntry: false,
+        facadeModuleId: 'E:/tizhou/src/renderer/src/pages/settings/EnvironmentPage.tsx',
+        moduleIds: ['E:/tizhou/src/renderer/src/pages/settings/EnvironmentPage.tsx'],
+        imports: []
+      },
+      'assets/Wrench.es-123.js': {
+        type: 'chunk',
+        fileName: 'assets/Wrench.es-123.js',
+        isEntry: false,
+        facadeModuleId: null,
+        moduleIds: ['E:/tizhou/node_modules/@phosphor-icons/react/dist/csr/Wrench.es.js'],
+        imports: []
+      },
+      'assets/index-main.css': {
+        type: 'asset',
+        fileName: 'assets/index-main.css'
+      }
+    })
+
+    expect(selected).toEqual([
+      './assets/Wrench.es-123.js',
+      './assets/index-core-helper.js',
+      './assets/index-entry.js',
+      './assets/index-main.css',
+      './assets/web-export-abc.js'
+    ])
+  })
+
+  it('候选排除 chunk 被保留 chunk 静态 import 时自动保留，防止离线缺失依赖', () => {
+    const selected = selectPrecacheBundleFiles({
+      'assets/shared-page.js': {
+        type: 'chunk',
+        fileName: 'assets/shared-page.js',
+        isEntry: false,
+        facadeModuleId: 'E:/tizhou/src/renderer/src/pages/DashboardPage.tsx',
+        moduleIds: ['E:/tizhou/src/renderer/src/pages/DashboardPage.tsx'],
+        imports: ['assets/index-haptics.js']
+      },
+      'assets/index-haptics.js': {
+        type: 'chunk',
+        fileName: 'assets/index-haptics.js',
+        isEntry: false,
+        facadeModuleId: 'E:/tizhou/node_modules/@capacitor/haptics/dist/esm/index.js',
+        moduleIds: ['E:/tizhou/node_modules/@capacitor/haptics/dist/esm/index.js'],
+        imports: ['assets/web-haptics.js']
+      },
+      'assets/web-haptics.js': {
+        type: 'chunk',
+        fileName: 'assets/web-haptics.js',
+        isEntry: false,
+        facadeModuleId: 'E:/tizhou/node_modules/@capacitor/haptics/dist/esm/web.js',
+        moduleIds: ['E:/tizhou/node_modules/@capacitor/haptics/dist/esm/web.js'],
+        imports: []
+      },
+      'assets/index-share.js': {
+        type: 'chunk',
+        fileName: 'assets/index-share.js',
+        isEntry: false,
+        facadeModuleId: 'E:/tizhou/node_modules/@capacitor/share/dist/esm/index.js',
+        moduleIds: ['E:/tizhou/node_modules/@capacitor/share/dist/esm/index.js'],
+        imports: []
+      }
+    })
+
+    expect(selected).toEqual([
+      './assets/index-haptics.js',
+      './assets/shared-page.js',
+      './assets/web-haptics.js'
+    ])
   })
 })
