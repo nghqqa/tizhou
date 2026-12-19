@@ -120,6 +120,7 @@ function isDesktopOnlyFacade(facadeModuleId: string | null | undefined): boolean
 export interface BundleItemLike {
   type: 'chunk' | 'asset'
   fileName: string
+  code?: string
   isEntry?: boolean
   facadeModuleId?: string | null
   moduleIds?: string[]
@@ -128,9 +129,10 @@ export interface BundleItemLike {
 
 /**
  * 筛选需要写入 sw.js PRECACHE 的 js/css 产物：
- * 1. 基于 Rollup moduleIds / facadeModuleId 精确排除仅含 @capacitor/* 插件（非 core）的懒加载 chunk
+ * 1. 跳过空 JS 分包（例如动态 import 纯 CSS 时 Rollup 生成、后被 vite:css-post 移除的占位 chunk）；
+ * 2. 基于 Rollup moduleIds / facadeModuleId 精确排除仅含 @capacitor/* 插件（非 core）的懒加载 chunk
  *    以及桌面专属不可达路由（KnowledgeBuilderPage、EnvironmentPage）chunk；
- * 2. 若某候选排除 chunk 被任一保留 chunk 静态 import（说明是共享依赖），自动拉回保留集合。
+ * 3. 若某候选排除 chunk 被任一保留 chunk 静态 import（说明是共享依赖），自动拉回保留集合。
  */
 export function selectPrecacheBundleFiles(bundle: Record<string, BundleItemLike>): string[] {
   const excluded = new Set<string>()
@@ -139,6 +141,10 @@ export function selectPrecacheBundleFiles(bundle: Record<string, BundleItemLike>
   for (const item of Object.values(bundle)) {
     if (!item.fileName.endsWith('.js') && !item.fileName.endsWith('.css')) continue
     if (item.type !== 'chunk') continue
+    if (item.fileName.endsWith('.js') && typeof item.code === 'string' && !item.code.trim()) {
+      excluded.add(item.fileName)
+      continue
+    }
     chunks.push(item)
     if (item.isEntry) continue
     const realModules = (item.moduleIds ?? []).filter((id) => !id.startsWith('\0'))
@@ -236,38 +242,42 @@ export default function webPwa(): Plugin {
       ]
       return { html: transformWebIndexHtml(html, apiBaseUrl, allowLocalDev), tags }
     },
-    generateBundle(_options, bundle) {
-      // 预缓存清单：入口页、manifest、本次产物的全部 js/css 与图标（publicDir 的文件不进 bundle，从磁盘列）
-      const precache = new Set<string>(['./index.html', './manifest.webmanifest'])
-      for (const entry of selectPrecacheBundleFiles(bundle)) precache.add(entry)
-      const iconsDir = resolve('src/renderer/pwa/icons')
-      for (const name of readdirSync(iconsDir)) precache.add(`./icons/${name}`)
-      const list = [...precache].sort()
+    generateBundle: {
+      // 在 vite:css-post 移除纯 CSS 动态导入产生的空占位 JS chunk 之后再生成 PRECACHE
+      order: 'post',
+      handler(_options, bundle) {
+        // 预缓存清单：入口页、manifest、本次产物的全部 js/css 与图标（publicDir 的文件不进 bundle，从磁盘列）
+        const precache = new Set<string>(['./index.html', './manifest.webmanifest'])
+        for (const entry of selectPrecacheBundleFiles(bundle)) precache.add(entry)
+        const iconsDir = resolve('src/renderer/pwa/icons')
+        for (const name of readdirSync(iconsDir)) precache.add(`./icons/${name}`)
+        const list = [...precache].sort()
 
-      const sourceHash = computeWebSourceHash()
-      const template = readFileSync(resolve('src/renderer/pwa-sw/sw.js'), 'utf8')
-      for (const placeholder of ['__TZ_PRECACHE__', '__TZ_SW_VERSION__']) {
-        if (!template.includes(placeholder)) {
-          throw new Error(`sw.js 模板缺少占位符 ${placeholder}，请核对 src/renderer/pwa-sw/sw.js`)
+        const sourceHash = computeWebSourceHash()
+        const template = readFileSync(resolve('src/renderer/pwa-sw/sw.js'), 'utf8')
+        for (const placeholder of ['__TZ_PRECACHE__', '__TZ_SW_VERSION__']) {
+          if (!template.includes(placeholder)) {
+            throw new Error(`sw.js 模板缺少占位符 ${placeholder}，请核对 src/renderer/pwa-sw/sw.js`)
+          }
         }
+        // replaceAll 而非 replace：占位符若在模板注释等处多次出现，必须全部替换干净
+        const swSource = template
+          .replaceAll('__TZ_PRECACHE__', JSON.stringify(list))
+          .replaceAll('__TZ_SW_VERSION__', sourceHash.slice(0, 12))
+        this.emitFile({ type: 'asset', fileName: 'sw.js', source: swSource })
+
+        const version = (
+          JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as {
+            version: string
+          }
+        ).version
+        const buildInfo = `${JSON.stringify(
+          { sourceHash, builtAt: new Date().toISOString(), version },
+          null,
+          2
+        )}\n`
+        this.emitFile({ type: 'asset', fileName: 'build-info.json', source: buildInfo })
       }
-      // replaceAll 而非 replace：占位符若在模板注释等处多次出现，必须全部替换干净
-      const swSource = template
-        .replaceAll('__TZ_PRECACHE__', JSON.stringify(list))
-        .replaceAll('__TZ_SW_VERSION__', sourceHash.slice(0, 12))
-      this.emitFile({ type: 'asset', fileName: 'sw.js', source: swSource })
-
-      const version = (
-        JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as {
-          version: string
-        }
-      ).version
-      const buildInfo = `${JSON.stringify(
-        { sourceHash, builtAt: new Date().toISOString(), version },
-        null,
-        2
-      )}\n`
-      this.emitFile({ type: 'asset', fileName: 'build-info.json', source: buildInfo })
     }
   }
 }

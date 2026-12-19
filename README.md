@@ -5,11 +5,11 @@
 <p align="center">
   <a href="https://github.com/nghqqa/tizhou/releases/latest"><img src="https://img.shields.io/github/v/release/nghqqa/tizhou?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" alt="最新版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f855a.svg" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%2010%2F11-0078D4" alt="Windows 10/11">
-  <img src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-1190%2B%20%E9%A1%B9%E5%8D%95%E5%85%83%20%2B%2049%20E2E-brightgreen" alt="1190+ 项单元测试与 49 项 E2E">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Web%2FPWA%20%7C%20Android%20%E9%A2%84%E8%A7%88-0078D4" alt="Windows | Web/PWA | Android 预览">
+  <img src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-1220%2B%20%E9%A1%B9%E5%8D%95%E5%85%83%20%2B%2049%20E2E-brightgreen" alt="1220+ 项单元测试与 49 项 E2E">
 </p>
 
-**题舟** 是一个**本地优先**的开源考公学习工作台：学习数据存在你自己的电脑上，无广告、无推送、无遥测；题库由你自己导入，扫描版题本 PDF 也能一键转成结构化题库；内置可选**备考规划 Agent**与透明的**本机长期学习记忆**（五协议 Tool Calling + 人工审批门禁），不装模型也能完整离线刷题。
+**题舟** 是一个**本地优先**的开源考公学习工作台：桌面端学习数据存在你自己的电脑上，无广告、无推送、无遥测；同时提供在线 **Web / PWA**（[tizhou.nghqqa.cn/app/](https://tizhou.nghqqa.cn/app/)）与 **Android 预览版**（Capacitor 封装，支持账号登录、恢复码与离线题包）。题库支持一键导入公共真题库，扫描版题本 PDF 也能在桌面端一键转成结构化题库；内置可选**备考规划 Agent**与透明的**本机长期学习记忆**（五协议 Tool Calling + 人工审批门禁），不装模型也能完整离线刷题。
 
 > 题海行舟，终将上岸。
 
@@ -137,7 +137,7 @@ src/
 ├── server/            Node 服务端与题库发布脚本（供网页端使用）
 └── preload/           IPC 桥
 tools/                 OCR worker（Python）、直导与题库扩容脚本、打包烟雾测试
-tests/                 Vitest 单元测试（1190+ 项通过，含真实 OCR、服务端隔离与 Agent 运行时集成测试）
+tests/                 Vitest 单元测试（1220+ 项通过，含真实 OCR、服务端隔离与 Agent 运行时集成测试）
 docs/                  用户手册、导入指南、UAT 清单、架构文档
 ```
 
