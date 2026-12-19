@@ -19,8 +19,8 @@ import {
   isAssetManifest,
   isSafeManifestFile,
   type AssetManifestEntry
-} from '../../server/bank/assets'
-import { openCatalog } from '../../server/bank/catalog'
+} from './bank/assets'
+import { openCatalog } from './bank/catalog'
 import type {
   PublicBankArtifact,
   PublicBankAssetPack,

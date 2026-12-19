@@ -10,13 +10,13 @@ import {
   AssetPathError,
   extractImageReferences,
   resolveVaultAssetPath
-} from '../src/server/bank/assets'
+} from '../src/main/services/bank/assets'
 import {
   BANK_META,
   CATALOG_TABLES,
   CATALOG_VAULT_PATH_PREFIX,
   readCatalogSummary
-} from '../src/server/bank/catalog'
+} from '../src/main/services/bank/catalog'
 import { buildBank, formatBuildReport, runBuildBankCli } from '../src/server/build-bank'
 import {
   EXPECTED_PUBLISHED_ASSETS,

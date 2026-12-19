@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { AesGcmSecretCipher } from '../src/main/services/secret-cipher'
-import { ASSET_MANIFEST_FILE } from '../src/server/bank/assets'
+import { ASSET_MANIFEST_FILE } from '../src/main/services/bank/assets'
 import { buildBank } from '../src/server/build-bank'
 import { EventHub } from '../src/server/events'
 import {

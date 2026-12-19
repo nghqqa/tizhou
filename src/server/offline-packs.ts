@@ -9,7 +9,7 @@ import {
   AssetPathError,
   extractImageReferences,
   resolveVaultAssetPath
-} from './bank/assets'
+} from '../main/services/bank/assets'
 
 const DEFAULT_COUNT = 50
 const MAX_COUNT = 200

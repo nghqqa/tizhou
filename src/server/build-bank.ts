@@ -31,7 +31,7 @@ import {
   extractImageReferences,
   imageMimeFor,
   resolveVaultAssetPath
-} from './bank/assets'
+} from '../main/services/bank/assets'
 import {
   BANK_FORMAT_VERSION,
   BANK_META,
@@ -39,7 +39,7 @@ import {
   CATALOG_VAULT_PATH_PREFIX,
   computeBankFingerprint,
   toVaultRelativePath
-} from './bank/catalog'
+} from '../main/services/bank/catalog'
 import { DEFAULT_BANK_DIR } from './config'
 import { isDirectExecution, CliUsageError, flagString, parseCliFlags } from './cli'
 

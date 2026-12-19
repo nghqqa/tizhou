@@ -12,7 +12,7 @@ import { QUESTION_LINKED_TABLES } from '../src/main/services/db/migrations'
 import { DatabaseService } from '../src/main/services/database'
 import { StudyService } from '../src/main/services/study'
 import { VaultService } from '../src/main/services/vault'
-import { readCatalogSummary } from '../src/server/bank/catalog'
+import { readCatalogSummary } from '../src/main/services/bank/catalog'
 import { buildBank } from '../src/server/build-bank'
 import {
   PARITY_SHENLUN_COUNT,

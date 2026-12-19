@@ -11,7 +11,7 @@ import type { AuthIdentity } from '../src/shared/server-protocol'
 import { AUTH_PATH, RPC_PATH } from '../src/shared/server-protocol'
 import { AesGcmSecretCipher } from '../src/main/services/secret-cipher'
 import { DatabaseService } from '../src/main/services/database'
-import { readCatalogSummary } from '../src/server/bank/catalog'
+import { readCatalogSummary } from '../src/main/services/bank/catalog'
 import { type AiPolicyConfig } from '../src/server/ai-policy'
 import { buildBank } from '../src/server/build-bank'
 import {

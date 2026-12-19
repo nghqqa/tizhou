@@ -111,6 +111,8 @@ describe('Node 服务端的边界', () => {
       'ipc/vault-handlers',
       'services/ai',
       'services/agent-runtime',
+      'services/bank/assets',
+      'services/bank/catalog',
       'services/database',
       'services/db/mappers',
       'services/db/migrations',
@@ -128,6 +130,24 @@ describe('Node 服务端的边界', () => {
       return imported.some(
         (specifier) => !allowedMainImports.some((allowed) => specifier.endsWith(`/${allowed}`))
       )
+    })
+    expect(offenders).toEqual([])
+  })
+
+  it('主进程任何源码文件不得导入服务端源码', () => {
+    const serverRoot = join(repoRoot, 'src/server')
+    const importPattern = /(?:(?:from|import)\s+|import\s*\(\s*|require\s*\(\s*)['"]([^'"]+)['"]/g
+    const offenders = listSourceFiles('src/main').filter((path) => {
+      const source = readSource(path)
+      const fileDir = dirname(join(repoRoot, path))
+      return [...source.matchAll(importPattern)].some((match) => {
+        const specifier = match[1]!
+        if (specifier.startsWith('.')) {
+          const target = resolve(fileDir, specifier)
+          return target === serverRoot || target.startsWith(`${serverRoot}${sep}`)
+        }
+        return /(?:^|\/)src\/server(?:\/|$)/.test(specifier)
+      })
     })
     expect(offenders).toEqual([])
   })

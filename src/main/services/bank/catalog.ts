@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { isAbsolute, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { migrateDatabase } from '../../main/services/db/migrations'
-import { getAppMeta } from '../../main/services/db/system-repo'
+import { migrateDatabase } from '../db/migrations'
+import { getAppMeta } from '../db/system-repo'
 
 /** 只读题库 catalog 仅保留的四张表：题库注册、题目、知识文档、内部元数据。
  *  其余（作答、错题、模型凭据等用户表）在发布时全部裁掉，保证题库产物不含任何学习者数据与密钥 */

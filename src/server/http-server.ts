@@ -47,8 +47,8 @@ import {
   isSafeManifestFile,
   isSafeManifestKey,
   resolveVaultAssetPath
-} from './bank/assets'
-import { type CatalogSummary, openCatalog } from './bank/catalog'
+} from '../main/services/bank/assets'
+import { type CatalogSummary, openCatalog } from '../main/services/bank/catalog'
 import { AiPolicy, type AiPolicyConfig, resolveAiPolicy } from './ai-policy'
 import { EventHub, SseTickets, type SseChannel } from './events'
 import { clientAddressOf, readBearerToken, readJsonBody, sendJson } from './http-utils'

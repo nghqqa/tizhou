@@ -23,8 +23,8 @@ import {
   isAssetManifest,
   isSafeManifestFile,
   type AssetManifestEntry
-} from './bank/assets'
-import { openCatalog } from './bank/catalog'
+} from '../main/services/bank/assets'
+import { openCatalog } from '../main/services/bank/catalog'
 import { CliUsageError, flagString, isDirectExecution, parseCliFlags } from './cli'
 import { DEFAULT_BANK_DIR } from './config'
 

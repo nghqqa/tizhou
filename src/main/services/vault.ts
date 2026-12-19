@@ -23,7 +23,7 @@ import {
   isAssetManifest,
   isSafeManifestFile,
   resolveVaultAssetPath
-} from '../../server/bank/assets'
+} from './bank/assets'
 import type {
   Difficulty,
   KnowledgeDocument,
