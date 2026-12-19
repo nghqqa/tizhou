@@ -637,7 +637,7 @@ export function SettingsPage(): React.JSX.Element {
               onChange={(_, value) => setSettings({ ...settings, reduceMotion: value.checked })}
             />
           </div>
-          {capabilities.target !== 'desktop' && (
+          {capabilities.haptics && (
             <div className="data-row">
               <div>
                 <strong>答题触觉反馈</strong>

@@ -19,10 +19,10 @@ export type WebLibraryExportResult =
  *  - Capacitor 原生 App 端：写 Cache 后调起系统分享面板；
  *  - 网页端：走浏览器下载或打印视图。抽成纯函数便于单测覆盖三端差异 */
 export function libraryExportChannel(
-  capabilities: Pick<PlatformCapabilities, 'localFileDialog' | 'target'>
+  capabilities: Pick<PlatformCapabilities, 'localFileDialog' | 'nativeShare'>
 ): 'desktop-rpc' | 'capacitor-share' | 'web-browser' {
   if (capabilities.localFileDialog) return 'desktop-rpc'
-  if (capabilities.target === 'capacitor') return 'capacitor-share'
+  if (capabilities.nativeShare) return 'capacitor-share'
   return 'web-browser'
 }
 

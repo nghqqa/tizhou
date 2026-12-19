@@ -50,7 +50,7 @@ export function ReportsPage(): React.JSX.Element {
       }
       const fileName = reportFileName(range)
       const content = renderReportMarkdown(report)
-      if (capabilities.target === 'capacitor') {
+      if (capabilities.nativeShare) {
         try {
           const result = await shareTextFile({
             fileName,

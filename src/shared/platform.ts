@@ -19,6 +19,10 @@ export interface PlatformCapabilities {
   autoUpdate: boolean
   /** 移动端（Capacitor）版本检查与系统浏览器下载 APK */
   mobileUpdate: boolean
+  /** Capacitor 原生系统分享面板（关闭时走浏览器下载/打印或桌面对话框） */
+  nativeShare: boolean
+  /** 答题触觉震动反馈开关（手机浏览器与 Capacitor 原生 App 默认开启，桌面端关闭） */
+  haptics: boolean
   /** F11 系统全屏切换 */
   nativeFullscreen: boolean
   /** 界面缩放由桌面主进程应用到窗口（网页端缩放是浏览器原生能力，不提供该设置项） */
@@ -39,6 +43,8 @@ const SERVER_CLIENT_CAPABILITIES: Omit<PlatformCapabilities, 'target'> = {
   obsidian: false,
   autoUpdate: false,
   mobileUpdate: false,
+  nativeShare: false,
+  haptics: true,
   nativeFullscreen: false,
   nativeUiScale: false,
   localFileDialog: false,
@@ -58,6 +64,8 @@ export function getDefaultCapabilities(target: PlatformTarget): PlatformCapabili
         obsidian: true,
         autoUpdate: true,
         mobileUpdate: false,
+        nativeShare: false,
+        haptics: false,
         nativeFullscreen: true,
         nativeUiScale: true,
         localFileDialog: true,
@@ -68,7 +76,7 @@ export function getDefaultCapabilities(target: PlatformTarget): PlatformCapabili
     case 'web':
       return { ...SERVER_CLIENT_CAPABILITIES, target }
     case 'capacitor':
-      return { ...SERVER_CLIENT_CAPABILITIES, target, mobileUpdate: true }
+      return { ...SERVER_CLIENT_CAPABILITIES, target, mobileUpdate: true, nativeShare: true }
     default:
       throw new Error(`未知的平台目标：${String(target)}`)
   }

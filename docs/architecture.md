@@ -41,7 +41,8 @@
 - AI 策略（`TIZHOU_AI_MODE`）：`byok` 用户自带 Key，经 `AesGcmSecretCipher` 加密存在各自的学习库；`managed` 统一用平台模型，按天限量，用户不能配置；`hybrid` 优先自带 Key，没有则回落平台并限量。平台 Key 只存在于服务端进程，`AiService` 通过 `AiAccessPolicy` 决定用谁的配置，任何响应都不带 Key 明文。网页端不能保存指向本机模型服务的配置，服务器不会替用户访问自己的端口。
 - 离线题包：`GET /api/offline-packs` 按科目与模块随机抽题，没做过的题优先，材料组整组进出，附上题目引用的图片清单。`attempt.submit` 可带 `clientMutationId`，同一个键在用户库里只落一次作答，重复提交返回首次的结果。
 - 凭据：服务端用 `AesGcmSecretCipher`，主密钥取自环境变量 `TIZHOU_SECRET_KEY`。未设置时回退到数据目录下的 `secret.key`（首次启动随机生成），仅适合本机自用；监听非本机地址却没有显式主密钥时启动日志给出强告警，`TIZHOU_STRICT_SECRET_KEY=1` 时直接拒绝启动。
-- 尚未提供：Capacitor 原生 App（Phase 5）。环境变量清单见仓库根目录的 `.env.example`。
+- 单向依赖约束：题库目录与附件契约（`assets.ts`、`catalog.ts`）位于 `src/main/services/bank/`；依赖方向严格保持 `src/server -> src/main`，`src/main` 禁止反向导入 `src/server`（由 `tests/platform-boundaries.test.ts` 守卫）。
+- 原生 App（Phase 5）：已提供 Capacitor 桥接（`src/renderer/src/platform/capacitor-bridge.ts`），7 个原生插件按需动态 `import()`，非原生端主包不打包插件实现；环境变量清单见仓库根目录的 `.env.example`。
 - 守卫测试：`tests/platform-boundaries.test.ts` 覆盖服务端导入清单与全仓类型检查覆盖，`tests/server-rpc.test.ts` 覆盖处理器表与白名单相等及事件中心、票据的用户隔离，`tests/database-split.test.ts` 逐项比对分库与单库的结果，`tests/server-auth.test.ts`、`tests/server-ai-policy.test.ts`、`tests/server-config.test.ts`、`tests/server.test.ts` 与 `tests/server-build-bank.test.ts` 走真实 HTTP 与文件系统验证。
 
 ### 响应式壳与 PWA（多端改造 Phase 4）

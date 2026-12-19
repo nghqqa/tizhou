@@ -6,17 +6,16 @@ import { getCapabilities } from '../transport'
 
 export function OfflineBanner(): React.JSX.Element | null {
   const online = useOnlineStatus()
+  const capabilities = getCapabilities()
   // 桌面端的数据在本机，不存在断网；没有离线题包的端也没有可去的离线入口
-  if (online || getCapabilities().target === 'desktop') return null
+  if (online || !capabilities.offlinePacks) return null
   return (
     <div className="offline-banner" role="status" data-testid="offline-banner">
       <WifiSlashIcon size={16} aria-hidden />
       <span>当前离线：可以打开离线题包继续练习，作答会在联网后同步。</span>
-      {getCapabilities().offlinePacks && (
-        <Link to="/account?section=offline" className="offline-banner-link">
-          离线题包
-        </Link>
-      )}
+      <Link to="/account?section=offline" className="offline-banner-link">
+        离线题包
+      </Link>
     </div>
   )
 }

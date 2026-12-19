@@ -8,7 +8,7 @@ import {
 } from '@phosphor-icons/react'
 import { normalizeVersionTag } from '@shared/version'
 import { PageHeader, Section } from '../../components/ui'
-import { getCapacitorPlatform, isCapacitorNative } from '../../platform/capacitor-bridge'
+import { getCapacitorPlatform } from '../../platform/capacitor-bridge'
 import { getAppVersion } from '../../services/app-info'
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
@@ -31,7 +31,7 @@ function resolvePrivacyPolicyUrl(): string | undefined {
 
 function describeRuntime(target: 'desktop' | 'web' | 'capacitor'): string {
   if (target === 'desktop') return 'Electron 桌面工作台'
-  if (target === 'capacitor' || isCapacitorNative()) {
+  if (target === 'capacitor') {
     const platform = getCapacitorPlatform()
     if (platform === 'android') return '题舟移动 App（Android）'
     if (platform === 'ios') return '题舟移动 App（iOS）'
