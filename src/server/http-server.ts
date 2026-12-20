@@ -219,7 +219,8 @@ function corsHeaders(
     'Access-Control-Allow-Credentials': 'true',
     Vary: 'Origin',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': `Content-Type, ${CLIENT_ID_HEADER}, Authorization`,
+    // 放行 Cache-Control，兼容已安装的 1.0.63-preview 安卓包发起的检查更新预检请求
+    'Access-Control-Allow-Headers': `Content-Type, ${CLIENT_ID_HEADER}, Authorization, Cache-Control`,
     'Access-Control-Max-Age': '600'
   }
 }

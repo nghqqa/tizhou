@@ -1158,6 +1158,22 @@ describe('GET /api/android-release 移动端版本清单', () => {
       expect(emptyRes.headers.get('access-control-allow-origin')).toBe('https://localhost')
       expect(await emptyRes.json()).toEqual({ ok: true, available: false })
 
+      // 1b. 兼容旧版安卓 APK 检查更新携带 Cache-Control 触发的 CORS 预检
+      const preflightRes = await fetch(`${handle.origin}/api/android-release`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://localhost',
+          'Access-Control-Request-Method': 'GET',
+          'Access-Control-Request-Headers': 'cache-control'
+        }
+      })
+      expect(preflightRes.status).toBe(204)
+      expect(preflightRes.headers.get('access-control-allow-origin')).toBe('https://localhost')
+      const allowedHeaders = (
+        preflightRes.headers.get('access-control-allow-headers') ?? ''
+      ).toLowerCase()
+      expect(allowedHeaders).toContain('cache-control')
+
       // 2. 写入合法 android-release.json 后实时热生效
       const manifestPath = join(dataDir, 'android-release.json')
       writeFileSync(

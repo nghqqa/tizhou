@@ -89,7 +89,8 @@ export async function checkAndroidRelease(options?: {
   try {
     const response = await fetchFn(`${base}${ANDROID_RELEASE_PATH}`, {
       method: 'GET',
-      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+      // 服务端已下发 Cache-Control: no-store；避免携带非简单请求头触发 Capacitor WebView 预检拦截
+      headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(timeoutMs)
     })
     if (!response.ok) {

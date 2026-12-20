@@ -51,8 +51,10 @@ describe('version 语义化比较与移动端 APK 地址校验', () => {
 
 describe('checkAndroidRelease & getMobileUpdateBannerState', () => {
   it('发现新版本时返回 available 与安全下载链接，否则返回 up-to-date', async () => {
-    const fetchMock = vi.fn(async (url: string | URL) => {
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
       expect(String(url)).toBe('https://tizhou.nghqqa.cn/app/api/android-release')
+      // 不能携带 Cache-Control 等非简单请求头，避免触发 CORS 预检
+      expect(new Headers(init?.headers).has('cache-control')).toBe(false)
       return jsonResponse({
         ok: true,
         available: true,
