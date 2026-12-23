@@ -637,18 +637,20 @@ export function SettingsPage(): React.JSX.Element {
               onChange={(_, value) => setSettings({ ...settings, reduceMotion: value.checked })}
             />
           </div>
-          {capabilities.haptics && (
-            <div className="data-row">
-              <div>
-                <strong>答题触觉反馈</strong>
-                <span>点选选项与交卷时提供轻微震动反馈（移动 App 生效）</span>
+          {capabilities.haptics &&
+            (capabilities.target === 'capacitor' ||
+              (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function')) && (
+              <div className="data-row">
+                <div>
+                  <strong>答题触觉反馈</strong>
+                  <span>点选选项与交卷时提供轻微震动反馈</span>
+                </div>
+                <Switch
+                  checked={settings.hapticsEnabled ?? true}
+                  onChange={(_, value) => setSettings({ ...settings, hapticsEnabled: value.checked })}
+                />
               </div>
-              <Switch
-                checked={settings.hapticsEnabled ?? true}
-                onChange={(_, value) => setSettings({ ...settings, hapticsEnabled: value.checked })}
-              />
-            </div>
-          )}
+            )}
           {desktopFileDialog && (
             <div className="data-row">
               <div>

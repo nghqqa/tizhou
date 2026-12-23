@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { HighlighterIcon, TrashIcon } from '@phosphor-icons/react'
 import {
   readLocalStorageJson,
@@ -231,6 +231,11 @@ export function HighlightableMaterial({
   const [highlights, setHighlights] = useState<MaterialHighlight[]>(() =>
     readHighlights(storageKey)
   )
+  const [renderRevision, setRenderRevision] = useState(0)
+  const selectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const handleContentSettled = useCallback(() => {
+    setRenderRevision((prev) => prev + 1)
+  }, [])
   const [lastRemoved, setLastRemoved] = useState<MaterialHighlight | null>(null)
   const [ownColor, setOwnColor] = useState<HighlightColor>('yellow')
   const [ownBrushOn, setOwnBrushOn] = useState(false)
@@ -262,13 +267,13 @@ export function HighlightableMaterial({
 
   useEffect(() => {
     if (!popover) return
-    const close = (event: MouseEvent): void => {
+    const close = (event: Event): void => {
       const target = event.target as HTMLElement | null
       if (target?.closest('.essay-hl-popover')) return
       setPopover(null)
     }
-    window.addEventListener('mousedown', close)
-    return () => window.removeEventListener('mousedown', close)
+    window.addEventListener('pointerdown', close)
+    return () => window.removeEventListener('pointerdown', close)
   }, [popover])
 
   useLayoutEffect(() => {
@@ -278,7 +283,7 @@ export function HighlightableMaterial({
     return () => {
       unwrapHighlights(el)
     }
-  }, [storageKey, content, highlights])
+  }, [storageKey, content, highlights, renderRevision])
 
   function updateHighlights(updater: (prev: MaterialHighlight[]) => MaterialHighlight[]): void {
     setHighlights((prev) => {
@@ -308,7 +313,8 @@ export function HighlightableMaterial({
     })
   }
 
-  function handleMouseUp(): void {
+  const evaluateSelectionRef = useRef<() => void>(() => {})
+  function handleSelectionEnd(): void {
     const body = bodyRef.current
     const host = markdownHostRef.current
     if (!body || !host) return
@@ -405,6 +411,31 @@ export function HighlightableMaterial({
         : rect.top - hostRect.top + body.scrollTop - 38
     })
   }
+  evaluateSelectionRef.current = handleSelectionEnd
+
+  // 移动端触屏长按/拖拽调整选区不一定触发 mouseup，监听 selectionchange 防抖同步弹层或连画
+  useEffect(() => {
+    const onSelectionChange = (): void => {
+      if (selectionTimerRef.current) clearTimeout(selectionTimerRef.current)
+      selectionTimerRef.current = setTimeout(() => {
+        selectionTimerRef.current = null
+        const sel = window.getSelection()
+        const host = markdownHostRef.current
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !host) return
+        const range = sel.getRangeAt(0)
+        if (!host.contains(range.startContainer) || !host.contains(range.endContainer)) return
+        evaluateSelectionRef.current()
+      }, 220)
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange)
+      if (selectionTimerRef.current) {
+        clearTimeout(selectionTimerRef.current)
+        selectionTimerRef.current = null
+      }
+    }
+  }, [])
 
   const rootClass =
     variant === 'embedded'
@@ -501,7 +532,15 @@ export function HighlightableMaterial({
         onScroll={() => {
           if (popover) setPopover(null)
         }}
-        onMouseUp={handleMouseUp}
+        onMouseUp={handleSelectionEnd}
+        onPointerUp={handleSelectionEnd}
+        onTouchEnd={() => {
+          if (selectionTimerRef.current) clearTimeout(selectionTimerRef.current)
+          selectionTimerRef.current = setTimeout(() => {
+            selectionTimerRef.current = null
+            handleSelectionEnd()
+          }, 120)
+        }}
         onClick={(event) => {
           const target = event.target as HTMLElement | null
           const mark = target?.closest('mark.tz-hl') as HTMLElement | null
@@ -557,6 +596,7 @@ export function HighlightableMaterial({
             className={variant === 'inline' ? 'question-stem' : undefined}
             content={content}
             sourceFilePath={sourceFilePath}
+            onContentSettled={handleContentSettled}
           />
         </div>
       </div>

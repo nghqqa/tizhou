@@ -288,7 +288,11 @@ describe('HttpTransport.invoke', () => {
     expect(lastFetchCall(fetchMock).init.headers).toMatchObject({
       Authorization: 'Bearer guest-token'
     })
-    expect(changed).toHaveBeenCalledWith({ identity: GUEST_IDENTITY, reason: 'guest-created' })
+    expect(changed).toHaveBeenCalledWith({
+      identity: GUEST_IDENTITY,
+      reason: 'guest-created',
+      previousIdentity: null
+    })
     // 之后的请求复用这个会话
     await transport.invoke({ method: 'dashboard.get' })
     expect(fetchMock).toHaveBeenCalledTimes(3)
@@ -683,7 +687,7 @@ describe('HttpTransport.account（账号与云同步）', () => {
     expect(sharedToken).toBe('user-token')
     expect(sharedIdentity).toEqual(USER_IDENTITY)
     expect(guestCreatedCount).toBe(0)
-    expect(events.at(-1)).toEqual({ reason: 'sign-in', identity: USER_IDENTITY })
+    expect(events.at(-1)).toMatchObject({ reason: 'sign-in', identity: USER_IDENTITY })
   })
 
   it('长期登录令牌绝不放进地址栏：换票据走 Bearer 头，SSE 地址里只有 clientId 与一次性票据', async () => {

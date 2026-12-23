@@ -325,10 +325,12 @@ describe('HttpTransport 对接真实服务端', () => {
       eventSourceFactory: (url) => new HttpEventSource(url)
     })
     renewed.account!.onSessionChanged((event) => events.push(event.reason))
+    // 已登录用户的 401 拒绝静默切访客重放原请求，先报错并切换为访客、提醒「登录已失效」
+    await expect(renewed.invoke({ method: 'dashboard.get' })).rejects.toThrow('未登录或登录已过期')
+    expect(events).toEqual(['guest-created', 'expired'])
+    // 之后的请求使用新的访客会话，看不到原账号的数据
     const dashboard = await renewed.invoke<Record<string, any>>({ method: 'dashboard.get' })
     expect(dashboard.todayAttempts).toBe(0)
-    expect(events).toEqual(['guest-created', 'expired'])
-    // 新会话是一个全新的访客，看不到原账号的数据
     expect((await renewed.account!.me()).identity.kind).toBe('guest')
   })
 

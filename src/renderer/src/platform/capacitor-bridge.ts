@@ -258,14 +258,18 @@ export function createCapacitorAuthStorage(
   let cachedToken: string | null = null
   let identityHydrated = false
   let cachedIdentity: AuthIdentity | null = null
+  // 串行写队列：保证 login -> logout -> login 等快速操作按 FIFO 顺序落盘，防止旧写入晚到覆盖新令牌
+  let writeChain: Promise<void> = Promise.resolve()
 
   const persist = (key: string, value: string | null): void => {
-    const task = value
-      ? adapter.preferences.set({ key, value })
-      : adapter.preferences.remove({ key })
-    void Promise.resolve(task).catch(() => {
-      // 原生持久化失败时至少本次会话仍保存在内存里
-    })
+    writeChain = writeChain
+      .then(async () => {
+        if (value) await adapter.preferences.set({ key, value })
+        else await adapter.preferences.remove({ key })
+      })
+      .catch(() => {
+        // 原生持久化失败时至少本次会话仍保存在内存里
+      })
   }
 
   return {
@@ -546,7 +550,18 @@ export async function triggerHaptic(
   enabled = true,
   adapter: CapacitorPluginsAdapter = activeAdapter
 ): Promise<void> {
-  if (!enabled || !isCapacitorNative(adapter)) return
+  if (!enabled) return
+  if (!isCapacitorNative(adapter)) {
+    // 手机浏览器端若支持 Vibration API 则真实触发轻震动反馈
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(kind === 'submit' ? 20 : 10)
+      } catch {
+        // 忽略权限或静音策略限制
+      }
+    }
+    return
+  }
   const style = kind === 'submit' ? IMPACT_STYLE.Medium : IMPACT_STYLE.Light
   try {
     await adapter.haptics.impact({ style })

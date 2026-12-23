@@ -23,7 +23,7 @@ interface AppState {
   dismissedMobileBannerKey?: string
   zenMode: boolean
   isFullscreen: boolean
-  initialize: () => Promise<void>
+  initialize: (options?: { clearData?: boolean }) => Promise<void>
   refreshDashboard: () => Promise<void>
   refreshVault: () => Promise<void>
   refreshPublicBankStatus: (checkRemote?: boolean) => Promise<void>
@@ -53,8 +53,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   mobileUpdateDialogOpen: false,
   zenMode: false,
   isFullscreen: false,
-  async initialize() {
-    set({ loading: true, error: undefined })
+  async initialize(options) {
+    set(
+      options?.clearData
+        ? { data: undefined, loading: true, error: undefined }
+        : { loading: true, error: undefined }
+    )
     try {
       const data = await invoke<BootstrapData>({ method: 'bootstrap' })
       set({ data, loading: false, offline: false })

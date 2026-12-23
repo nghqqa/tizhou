@@ -86,12 +86,14 @@ export async function checkAndroidRelease(options?: {
   const timeoutMs = options?.timeoutMs ?? MOBILE_CHECK_TIMEOUT_MS
   const checkedAt = new Date().toISOString()
 
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const response = await fetchFn(`${base}${ANDROID_RELEASE_PATH}`, {
       method: 'GET',
       // 服务端已下发 Cache-Control: no-store；避免携带非简单请求头触发 Capacitor WebView 预检拦截
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(timeoutMs)
+      signal: controller.signal
     })
     if (!response.ok) {
       return {
@@ -138,5 +140,7 @@ export async function checkAndroidRelease(options?: {
       checkedAt,
       error: cause instanceof Error && cause.message ? cause.message : '无法连接更新服务器'
     }
+  } finally {
+    clearTimeout(timer)
   }
 }

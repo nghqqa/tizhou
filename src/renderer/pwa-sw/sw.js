@@ -22,7 +22,8 @@ self.addEventListener('install', (event) => {
       for (const result of results) {
         if (result.status === 'rejected') console.warn('[tz-sw] 预缓存失败：', result.reason)
       }
-      await self.skipWaiting()
+      // 不在 install 阶段无条件 skipWaiting：等用户点击更新横幅发送 SKIP_WAITING 再激活新版，
+      // 避免答题中途新旧分包混用或触发意外刷新
     })()
   )
 })
@@ -52,7 +53,12 @@ async function navigateNetworkFirst(request) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 5000)
   try {
-    return await fetch(request, { signal: controller.signal })
+    const response = await fetch(request, { signal: controller.signal })
+    if (response.status >= 500) {
+      const offline = await cache.match(new URL('./index.html', SCOPE).href)
+      if (offline) return offline
+    }
+    return response
   } catch (error) {
     const offline = await cache.match(new URL('./index.html', SCOPE).href)
     if (offline) return offline
@@ -72,7 +78,15 @@ async function cacheFirst(request) {
   const cached = await cache.match(request)
   if (cached) return cached
   const response = await fetch(request)
-  if (response.ok) cache.put(request, response.clone())
+  if (response.ok) {
+    const contentType = (response.headers.get('content-type') || '').toLowerCase()
+    const requestPath = new URL(request.url).pathname.toLowerCase()
+    const isHtmlRequest = requestPath.endsWith('.html') || requestPath.endsWith('/')
+    // 禁止把服务端 SPA fallback 的 HTML 误缓存到 JS/CSS/字体等静态资源键下
+    if (isHtmlRequest || !contentType.includes('text/html')) {
+      await cache.put(request, response.clone())
+    }
+  }
   return response
 }
 

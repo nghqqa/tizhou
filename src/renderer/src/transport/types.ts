@@ -24,6 +24,8 @@ export type SessionChangeReason =
 export interface SessionChangeEvent {
   identity: AuthIdentity | null
   reason: SessionChangeReason
+  /** 变更前的会话身份：离线队列等监听方据此在异步回调里安全迁移旧访客记录或清理旧账号缓存 */
+  previousIdentity?: AuthIdentity | null
 }
 
 /** 账号与云同步：只在 accountSync 能力为真的端提供（网页端 / App 端），桌面端为 undefined */

@@ -9,6 +9,7 @@ import type { PlatformCapabilities } from '@shared/platform'
 import { invoke } from '../api'
 import { shareTextFile, type ShareTextFileResult } from '../platform/capacitor-bridge'
 import { getTransport } from '../transport'
+import { withoutAssetUrlOverride } from '../transport/http-transport'
 
 /** 网页端题单导出的三种结果：文件已下载、打印视图已打开、打印窗口被浏览器拦截 */
 export type WebLibraryExportResult =
@@ -86,14 +87,27 @@ const PRINT_URL_TTL_MS = 10 * 60_000
  *  1. 离开初始空白文档的跨文档导航会换一个新的 Window 对象，导航前挂在窗口上的 onload 监听不会保留；
  *  2. 在 window.open('') 得到的空白窗口里用 document.write 写内容不构成一次导航，
  *     弹窗里的图片等资源根本不开始加载。导航到 Blob 地址则是一次正常加载。 */
-export function openPrintView(html: string): boolean {
+export function openPrintView(html: string, preopenedWindow?: Window | null): boolean {
   // 必须在用户点击的调用栈里同步打开窗口，才能通过浏览器的弹窗拦截
-  const printWindow = window.open('', '_blank')
+  const printWindow = preopenedWindow !== undefined ? preopenedWindow : window.open('', '_blank')
   if (!printWindow) return false
   const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }))
+  let revoked = false
+  const revokeNow = (): void => {
+    if (revoked) return
+    revoked = true
+    URL.revokeObjectURL(url)
+  }
   const deadline = Date.now() + PRINT_READY_TIMEOUT_MS
+  const fallbackTimer = window.setTimeout(revokeNow, PRINT_URL_TTL_MS)
   const timer = window.setInterval(() => {
-    if (printWindow.closed || Date.now() > deadline) {
+    if (printWindow.closed) {
+      window.clearInterval(timer)
+      window.clearTimeout(fallbackTimer)
+      revokeNow()
+      return
+    }
+    if (Date.now() > deadline) {
       window.clearInterval(timer)
       return
     }
@@ -116,46 +130,56 @@ export function openPrintView(html: string): boolean {
     }
   }, PRINT_READY_POLL_MS)
   printWindow.location.href = url
-  window.setTimeout(() => URL.revokeObjectURL(url), PRINT_URL_TTL_MS)
   return true
 }
 
-/** 导出 HTML 里的附图地址解析器：传输层给的是相对地址，这里统一补成绝对地址。
+/** 导出 HTML 里的附图地址解析器：传输层给的是相对地址，这里绕过离线 blob: 临时覆盖并统一补成绝对地址。
  *  返回 null 表示该题没有可用的图片地址，共享导出层会退回「附图」占位 */
 function resolveExportAssetUrl(sourceFilePath: string, assetPath: string): string | null {
   if (!sourceFilePath || !assetPath) return null
-  const relative = getTransport().resolveAssetUrl(sourceFilePath, assetPath)
+  const relative = withoutAssetUrlOverride(() =>
+    getTransport().resolveAssetUrl(sourceFilePath, assetPath)
+  )
   return toAbsoluteHttpUrl(relative, window.location.href)
 }
 
 /** 网页端题单导出：数据取自白名单内的 questions.library（limit 放宽到 500），
  *  在浏览器侧渲染内容并触发下载或打印视图，不依赖桌面专属的写盘 RPC。
- *  onBlocked：打印弹窗被浏览器拦截时的回调（拿到已生成的 HTML，供页内打印预览复用），
- *  桌面端不传则维持「只提示用户放行弹窗」的原行为 */
+ *  onBlocked：打印弹窗被浏览器拦截时的回调（拿到已生成的 HTML，供页内打印预览复用） */
 export async function exportQuestionLibraryOnWeb(
   params: QuestionLibraryExportParams,
   onBlocked?: (html: string) => void
 ): Promise<WebLibraryExportResult> {
-  const items = await invoke<QuestionLibraryItem[]>({
-    method: 'questions.library',
-    params: {
-      tab: params.tab,
-      category: params.category,
-      wrongCause: params.wrongCause,
-      query: params.query,
-      minWrongCount: params.minWrongCount,
-      limit: 500
-    }
-  })
+  // PDF 打印窗口必须在用户点击的同步调用栈里预先打开，避免 await 数据拉取后被浏览器弹窗策略拦截
+  const isPrint = webExportOutcomeKind(params.format) === 'print-view'
+  const preopened = isPrint ? window.open('', '_blank') : undefined
+  let items: QuestionLibraryItem[]
+  try {
+    items = await invoke<QuestionLibraryItem[]>({
+      method: 'questions.library',
+      params: {
+        tab: params.tab,
+        category: params.category,
+        wrongCause: params.wrongCause,
+        query: params.query,
+        minWrongCount: params.minWrongCount,
+        limit: 500
+      }
+    })
+  } catch (error) {
+    preopened?.close()
+    throw error
+  }
   // 与桌面端口径一致：空结果不产出文件，直接报错提示
   if (!items.length) {
+    preopened?.close()
     throw new Error('当前筛选下没有可导出的题目')
   }
-  if (webExportOutcomeKind(params.format) === 'print-view') {
+  if (isPrint) {
     const html = renderQuestionLibraryPdfHtml(items, params, {
       resolveAssetUrl: resolveExportAssetUrl
     })
-    const opened = openPrintView(html)
+    const opened = openPrintView(html, preopened)
     if (!opened) onBlocked?.(html)
     return opened ? { kind: 'print-view' } : { kind: 'print-blocked' }
   }

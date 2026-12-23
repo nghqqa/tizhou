@@ -25,9 +25,14 @@ export function startOfflineStore(): Promise<OfflineStore | undefined> {
           // 联网状态必须接上：Web 走 navigator.onLine，Capacitor 走 @capacitor/network
           isOnline: () => network.isOnline()
         })
-        created.start(transport, network.target)
-        // 先碰一次存储：IndexedDB 打不开（被禁用、隐私模式）会在这里暴露
-        await created.listPacks()
+        const stop = created.start(transport, network.target)
+        try {
+          // 先碰一次存储：IndexedDB 打不开（被禁用、隐私模式）会在这里暴露
+          await created.listPacks()
+        } catch (error) {
+          stop()
+          throw error
+        }
         instance = created
         return created
       } catch {

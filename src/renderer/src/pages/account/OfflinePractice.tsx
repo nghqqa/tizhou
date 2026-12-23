@@ -11,7 +11,11 @@ import { MarkdownContent } from '../../components/MarkdownContent'
 import { QuestionOptionList } from '../../components/QuestionOptionList'
 import { QuestionTopBar } from '../../components/QuestionTopBar'
 import { useMobileShell } from '../../hooks/useShellMode'
-import { getSharedNetworkBridge, triggerHaptic } from '../../platform/capacitor-bridge'
+import {
+  getSharedNetworkBridge,
+  registerBackCloseHandler,
+  triggerHaptic
+} from '../../platform/capacitor-bridge'
 import { useOnlineStatus } from '../../services/online-status'
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
@@ -50,6 +54,13 @@ export function OfflinePractice(props: {
   const mobile = useMobileShell()
   const online = useOnlineStatus()
   const shownAt = useRef(Date.now())
+
+  useEffect(() => {
+    return registerBackCloseHandler(() => {
+      onExit()
+      return true
+    })
+  }, [onExit])
 
   useEffect(() => {
     const store = getOfflineStore()

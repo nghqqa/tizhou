@@ -1,6 +1,8 @@
+import { useEffect } from 'react'
 import { Button, Spinner } from '@fluentui/react-components'
 import { ArrowSquareOutIcon } from '@phosphor-icons/react'
 import { normalizeVersionTag } from '@shared/version'
+import { registerBackCloseHandler } from '../platform/capacitor-bridge'
 import { useAppStore } from '../store'
 import { MarkdownContent } from './MarkdownContent'
 
@@ -10,6 +12,14 @@ export function MobileUpdateModal(): React.JSX.Element | null {
   const setOpen = useAppStore((state) => state.setMobileUpdateDialogOpen)
   const skipVersion = useAppStore((state) => state.skipMobileUpdateVersion)
   const checkMobileUpdate = useAppStore((state) => state.checkMobileUpdate)
+
+  useEffect(() => {
+    if (!open || !mobileUpdate) return
+    return registerBackCloseHandler(() => {
+      setOpen(false)
+      return true
+    })
+  }, [open, mobileUpdate, setOpen])
 
   if (!open || !mobileUpdate) return null
 

@@ -12,12 +12,19 @@ export interface OfflineKeyValueStorage {
   set(store: OfflineStoreName, key: string, value: unknown): Promise<void>
   delete(store: OfflineStoreName, key: string): Promise<void>
   entries<T = unknown>(store: OfflineStoreName): Promise<Array<[string, T]>>
+  /** 单事务原子自增入队序号并写入作答（避免多标签页并发入队产生重复序号或覆盖） */
+  enqueueMutationAtomic?(
+    mutationId: string,
+    build: (sequence: number) => PendingMutation
+  ): Promise<boolean>
 }
 
 /** 已缓存的题包 */
 export interface SavedPack {
   pack: OfflinePack
   savedAt: string
+  /** 所属用户 ID：登出或切号时隔离其他账号的离线题包 */
+  ownerUserId?: string
 }
 
 /** 断网期间积压、等待回传的一条作答 */
@@ -101,8 +108,14 @@ export function openIndexedDbStorage(
         }
         request.onsuccess = () => {
           const database = request.result
-          // 别的标签页要升级版本时主动让路，避免互相阻塞
-          database.onversionchange = () => database.close()
+          // 别的标签页要升级版本或连接意外关闭时主动让路并清空 opening，避免后续请求永久挂死在已关闭连接上
+          database.onversionchange = () => {
+            database.close()
+            opening = null
+          }
+          database.onclose = () => {
+            opening = null
+          }
           resolve(database)
         }
         request.onerror = () => reject(request.error ?? new Error('无法打开离线存储'))
@@ -154,6 +167,29 @@ export function openIndexedDbStorage(
         }
         transaction.onerror = () => reject(transaction.error ?? new Error('离线存储读取失败'))
         transaction.onabort = () => reject(transaction.error ?? new Error('离线存储读取被中止'))
+      })
+    },
+    enqueueMutationAtomic: async (mutationId, build) => {
+      const database = await open()
+      return new Promise<boolean>((resolve, reject) => {
+        const transaction = database.transaction(['meta', 'queue'], 'readwrite')
+        const metaStore = transaction.objectStore('meta')
+        const queueStore = transaction.objectStore('queue')
+        let inserted = false
+        const existingReq = queueStore.get(mutationId)
+        existingReq.onsuccess = () => {
+          if (existingReq.result !== undefined) return
+          const seqReq = metaStore.get(SEQUENCE_KEY)
+          seqReq.onsuccess = () => {
+            const nextSeq = Number(seqReq.result ?? 0) + 1
+            metaStore.put(nextSeq, SEQUENCE_KEY)
+            queueStore.put(build(nextSeq), mutationId)
+            inserted = true
+          }
+        }
+        transaction.oncomplete = () => resolve(inserted)
+        transaction.onabort = () => reject(transaction.error ?? new Error('离线存储写入被中止'))
+        transaction.onerror = () => reject(transaction.error ?? new Error('离线存储操作失败'))
       })
     }
   }
@@ -242,7 +278,9 @@ function assetCacheKey(url: string): string {
 
 export class OfflineStore {
   private readonly listeners = new Set<(snapshot: OfflineSnapshot) => void>()
-  /** 已缓存图片的对象地址，键是附件在题库内的相对路径 */
+  /** 已缓存图片的 Blob 与按需创建的 ObjectURL，避免启动时一次性创建大量永久对象地址 */
+  private readonly assetBlobs = new Map<string, Blob>()
+  private readonly assetSizes = new Map<string, number>()
   private readonly objectUrls = new Map<string, string>()
   private readonly storage: OfflineKeyValueStorage
   private readonly send: (request: PendingMutation['request']) => Promise<unknown>
@@ -254,6 +292,8 @@ export class OfflineStore {
   private identityAssigned = false
   private identityEpoch = 0
   private restoringIdentity: Promise<void> = Promise.resolve()
+  /** 串行化会话变更对应的本地存储迁移/清理（不包裹 flush，防止死锁） */
+  private sessionMigration: Promise<void> = Promise.resolve()
   private syncChannel: BroadcastChannel | null = null
   private readonly instanceId = Math.random().toString(36).slice(2)
   private syncing: Promise<FlushResult> | null = null
@@ -313,7 +353,17 @@ export class OfflineStore {
     setAssetUrlOverride((remoteUrl) => this.cachedAssetUrl(remoteUrl))
     const account = transport.account
     const offSession = account?.onSessionChanged((event) => {
-      this.handleSession(event)
+      const previousIdentity =
+        event.previousIdentity !== undefined ? event.previousIdentity : this.identity
+      // 同步切换当前身份视图，确保紧接着调用 flush() 时绝不会把旧账号的离线记录发给新身份
+      this.identityAssigned = true
+      const epoch = (this.identityEpoch += 1)
+      this.identity = event.identity
+      const task = this.sessionMigration
+        .then(() => this.handleSessionData(event, previousIdentity, epoch))
+        .catch(() => {})
+      this.sessionMigration = task
+      void task.then(() => this.refreshPendingCount()).then(() => this.flush())
     })
     const handleOnline = (): void => {
       // 网络状态是实时查询的，事件只负责触发回传与刷新界面
@@ -335,6 +385,7 @@ export class OfflineStore {
       target.removeEventListener('online', handleOnline)
       target.removeEventListener('offline', handleOffline)
       this.clearRetry()
+      this.revokeAllObjectUrls()
       setAssetUrlOverride(undefined)
     }
   }
@@ -351,26 +402,42 @@ export class OfflineStore {
   // ---- 题包 ----
 
   async savePack(pack: OfflinePack): Promise<void> {
+    await this.restoringIdentity
     await this.storage.set('packs', pack.packId, {
       pack,
-      savedAt: this.clock().toISOString()
+      savedAt: this.clock().toISOString(),
+      ...(this.identity?.userId ? { ownerUserId: this.identity.userId } : {})
     } satisfies SavedPack)
     await this.cachePackAssets(pack)
   }
 
   async listPacks(): Promise<SavedPack[]> {
+    await this.restoringIdentity
+    await this.sessionMigration
     const entries = await this.storage.entries<SavedPack>('packs')
+    const currentUserId = this.identity?.userId
     return entries
       .map(([, saved]) => saved)
+      .filter(
+        (saved) =>
+          !currentUserId || !saved.ownerUserId || saved.ownerUserId === currentUserId
+      )
       .sort((left, right) => right.savedAt.localeCompare(left.savedAt))
   }
 
   async getPack(packId: string): Promise<OfflinePack | undefined> {
-    return (await this.storage.get<SavedPack>('packs', packId))?.pack
+    const saved = await this.storage.get<SavedPack>('packs', packId)
+    if (!saved) return undefined
+    const currentUserId = this.identity?.userId
+    if (currentUserId && saved.ownerUserId && saved.ownerUserId !== currentUserId) return undefined
+    return saved.pack
   }
 
   async deletePack(packId: string): Promise<void> {
+    const target = await this.storage.get<SavedPack>('packs', packId)
     await this.storage.delete('packs', packId)
+    if (!target || target.pack.assets.length === 0) return
+    await this.gcOrphanAssets(target.pack.assets.map((asset) => assetCacheKey(asset.url)))
   }
 
   /** 预取题包引用的图片。网络失败不算错误：只是断网后这几张图显示不出来 */
@@ -379,7 +446,11 @@ export class OfflineStore {
     for (const asset of pack.assets) {
       if (this.cachedAssetBytes >= MAX_ASSET_CACHE_BYTES) break
       const key = assetCacheKey(asset.url)
-      if (this.objectUrls.has(key) || (await this.storage.get('assets', key)) !== undefined)
+      if (
+        this.assetSizes.has(key) ||
+        this.objectUrls.has(key) ||
+        (await this.storage.get('assets', key)) !== undefined
+      )
         continue
       try {
         const response = await this.fetchAsset(this.resolveAsset?.(asset.url) ?? asset.url)
@@ -395,12 +466,19 @@ export class OfflineStore {
     return cached
   }
 
-  /** 断网时返回本地缓存的图片地址；联网时或没有缓存时返回 undefined（继续用服务端地址）。
+  /** 断网时按需创建并返回本地缓存的图片地址；联网时或没有缓存时返回 undefined（继续用服务端地址）。
    *  ignoreOnline 用于远程取图已经失败之后的兜底：连着路由器但没有外网时浏览器仍报告在线，
    *  这时远程地址其实取不到，有缓存就该用缓存 */
   cachedAssetUrl(remoteUrl: string, ignoreOnline = false): string | undefined {
     if (!ignoreOnline && this.online) return undefined
-    return this.objectUrls.get(assetCacheKey(remoteUrl))
+    const key = assetCacheKey(remoteUrl)
+    const existing = this.objectUrls.get(key)
+    if (existing) return existing
+    const blob = this.assetBlobs.get(key)
+    if (!blob) return undefined
+    const url = URL.createObjectURL(blob)
+    this.objectUrls.set(key, url)
+    return url
   }
 
   // ---- 待同步的作答 ----
@@ -408,19 +486,33 @@ export class OfflineStore {
   /** 记下一条断网期间的作答。clientMutationId 由调用方生成，服务端据此保证只记一次 */
   async enqueueAttempt(input: AttemptInput & { clientMutationId: string }): Promise<void> {
     await this.restoringIdentity
+    await this.sessionMigration
     if (!this.identity) throw new Error('还没有确定当前身份，暂时无法记录离线作答')
-    // 同一个幂等键只认第一条：重复入队（用户连点、页面重试）不覆盖也不重复计数
-    if ((await this.storage.get('queue', input.clientMutationId)) !== undefined) return
-    const sequence = Number((await this.storage.get<number>('meta', SEQUENCE_KEY)) ?? 0) + 1
-    const mutation: PendingMutation = {
-      clientMutationId: input.clientMutationId,
-      request: { method: 'attempt.submit', params: input },
-      queuedAt: this.clock().toISOString(),
-      sequence,
-      ownerUserId: this.identity.userId
+    const ownerUserId = this.identity.userId
+    const queuedAt = this.clock().toISOString()
+    if (this.storage.enqueueMutationAtomic) {
+      const inserted = await this.storage.enqueueMutationAtomic(input.clientMutationId, (seq) => ({
+        clientMutationId: input.clientMutationId,
+        request: { method: 'attempt.submit', params: input },
+        queuedAt,
+        sequence: seq,
+        ownerUserId
+      }))
+      if (!inserted) return
+    } else {
+      // 同一个幂等键只认第一条：重复入队（用户连点、页面重试）不覆盖也不重复计数
+      if ((await this.storage.get('queue', input.clientMutationId)) !== undefined) return
+      const sequence = Number((await this.storage.get<number>('meta', SEQUENCE_KEY)) ?? 0) + 1
+      const mutation: PendingMutation = {
+        clientMutationId: input.clientMutationId,
+        request: { method: 'attempt.submit', params: input },
+        queuedAt,
+        sequence,
+        ownerUserId
+      }
+      await this.storage.set('meta', SEQUENCE_KEY, sequence)
+      await this.storage.set('queue', mutation.clientMutationId, mutation)
     }
-    await this.storage.set('meta', SEQUENCE_KEY, sequence)
-    await this.storage.set('queue', mutation.clientMutationId, mutation)
     await this.refreshPendingCount()
     this.broadcastQueueChange()
     // 在线时（在离线题包里作答，但网络其实是通的）不等联网事件，入队后立即回传
@@ -483,20 +575,40 @@ export class OfflineStore {
 
   /** 一直回传到队列清空、遇到网络问题，或剩下的都不属于当前身份为止；中途新入队的记录也一并回传 */
   private async drain(): Promise<FlushResult> {
-    const total: FlushResult = { sent: 0, dropped: 0, remaining: 0 }
-    for (;;) {
-      this.enqueuedDuringFlush = 0
-      const run = await this.runFlush()
-      total.sent += run.sent
-      total.dropped += run.dropped
-      total.remaining = run.remaining
-      // 这一轮没有进展（断网、网络问题、身份未知），或回传期间没有新记录入队：到此为止
-      if (run.sent + run.dropped === 0 || this.enqueuedDuringFlush === 0) return total
+    const execute = async (): Promise<FlushResult> => {
+      const total: FlushResult = { sent: 0, dropped: 0, remaining: 0 }
+      for (;;) {
+        this.enqueuedDuringFlush = 0
+        const run = await this.runFlush()
+        total.sent += run.sent
+        total.dropped += run.dropped
+        total.remaining = run.remaining
+        // 这一轮没有进展（断网、网络问题、身份未知），或回传期间没有新记录入队：到此为止
+        if (run.sent + run.dropped === 0 || this.enqueuedDuringFlush === 0) return total
+      }
     }
+    // 多标签页并发回传时用 Web Locks 互斥，避免同一条队列被多页同时反复发送
+    const locks =
+      typeof window !== 'undefined'
+        ? (
+            globalThis.navigator as
+              | (Navigator & {
+                  locks?: {
+                    request<T>(name: string, fn: () => Promise<T>): Promise<T>
+                  }
+                })
+              | undefined
+          )?.locks
+        : undefined
+    if (locks && typeof locks.request === 'function') {
+      return locks.request('tizhou-offline-flush', execute)
+    }
+    return execute()
   }
 
   private async runFlush(): Promise<FlushResult> {
     await this.restoringIdentity
+    await this.sessionMigration
     const result: FlushResult = { sent: 0, dropped: 0, remaining: 0 }
     // 这一轮是否因为网络问题中途停下（哪怕前面已经成功了几条）
     let interrupted = false
@@ -505,12 +617,11 @@ export class OfflineStore {
       .sort(byQueueOrder)
     this.pendingCount = this.countOwnedPending(entries)
     this.retryNeeded = false
-    // 没网或还不知道现在是谁：一条都不发，留着下次。这不算「回传失败」
+    // 没网或还不知道现在是谁：一条都不发，留着等 online 事件或身份就绪，不在离线期空转唤醒定时器
     if (!this.online || !this.identity) {
       result.remaining = entries.length
       this.lastSyncFailed = false
-      // 断网时留着自己重试；身份未知时等调用方 setIdentity，不在这里重试
-      this.retryNeeded = !this.online && entries.length > 0
+      this.retryNeeded = false
       return result
     }
     const cutoff = this.clock().getTime() - MUTATION_RETENTION_MS
@@ -528,10 +639,14 @@ export class OfflineStore {
         else result.sent += 1
       } catch (error) {
         if (shouldRetry(error)) {
-          // 网络没通：从这条起的都留着，按原顺序下次继续；之后按退避自动重试
+          // 登录态失效时暂停自动重试，等待用户重新登录后再恢复同步
+          const authPaused =
+            error instanceof TransportError &&
+            error.kind === 'unauthorized' &&
+            this.identity?.kind === 'user'
           result.remaining += entries.length - index
           interrupted = true
-          this.retryNeeded = true
+          this.retryNeeded = !authPaused
           break
         }
         // 服务端明确拒绝（题目已下架、参数不合法）：重试无益，放弃这条
@@ -555,24 +670,74 @@ export class OfflineStore {
 
   // ---- 内部 ----
 
-  private async handleSession(event: SessionChangeEvent): Promise<void> {
-    this.identityAssigned = true
-    const epoch = (this.identityEpoch += 1)
-    // 访客登录或认领后，它的学习数据（含还没回传的离线作答）归入登录的账号
-    if (event.reason === 'sign-in' && this.identity?.kind === 'guest' && event.identity) {
-      const previousOwner = this.identity.userId
+  private async handleSessionData(
+    event: SessionChangeEvent,
+    previousIdentity: AuthIdentity | null,
+    epoch: number
+  ): Promise<void> {
+    // 访客登录或认领后，它的学习数据（含还没回传的离线作答与题包）归入登录的账号
+    if (event.reason === 'sign-in' && previousIdentity?.kind === 'guest' && event.identity) {
+      const previousOwner = previousIdentity.userId
       for (const [key, mutation] of await this.storage.entries<PendingMutation>('queue')) {
         if (mutation.ownerUserId === previousOwner)
           await this.storage.set('queue', key, { ...mutation, ownerUserId: event.identity.userId })
       }
+      for (const [packId, saved] of await this.storage.entries<SavedPack>('packs')) {
+        if (saved.ownerUserId === previousOwner)
+          await this.storage.set('packs', packId, { ...saved, ownerUserId: event.identity.userId })
+      }
     }
-    this.identity = event.identity
+    if (
+      (event.reason === 'sign-out' || event.reason === 'account-deleted') &&
+      previousIdentity?.userId
+    ) {
+      await this.clearUserOfflineData(previousIdentity.userId, event.reason === 'account-deleted')
+    }
     if (event.reason === 'sign-out' || event.reason === 'account-deleted') {
       await this.persistLastIdentity(null, epoch)
     } else if (event.identity) {
       await this.persistLastIdentity(event.identity, epoch)
     }
-    await this.flush()
+  }
+
+  private async clearUserOfflineData(userId: string, clearQueue: boolean): Promise<void> {
+    const removedAssetKeys: string[] = []
+    for (const [packId, saved] of await this.storage.entries<SavedPack>('packs')) {
+      if (saved.ownerUserId === userId) {
+        await this.storage.delete('packs', packId)
+        for (const asset of saved.pack.assets) removedAssetKeys.push(assetCacheKey(asset.url))
+      }
+    }
+    if (removedAssetKeys.length > 0) await this.gcOrphanAssets(removedAssetKeys)
+    if (clearQueue) {
+      for (const [key, mutation] of await this.storage.entries<PendingMutation>('queue')) {
+        if (mutation.ownerUserId === userId) await this.storage.delete('queue', key)
+      }
+    }
+  }
+
+  private async gcOrphanAssets(candidateKeys: string[]): Promise<void> {
+    if (candidateKeys.length === 0) return
+    const referenced = new Set<string>()
+    for (const [, saved] of await this.storage.entries<SavedPack>('packs')) {
+      for (const asset of saved.pack.assets) referenced.add(assetCacheKey(asset.url))
+    }
+    const uniqueCandidates = new Set(candidateKeys)
+    for (const key of uniqueCandidates) {
+      if (referenced.has(key)) continue
+      await this.storage.delete('assets', key)
+      const url = this.objectUrls.get(key)
+      if (url) {
+        URL.revokeObjectURL(url)
+        this.objectUrls.delete(key)
+      }
+      this.assetBlobs.delete(key)
+      const size = this.assetSizes.get(key)
+      if (size !== undefined) {
+        this.cachedAssetBytes = Math.max(0, this.cachedAssetBytes - size)
+        this.assetSizes.delete(key)
+      }
+    }
   }
 
   private countOwnedPending(entries: PendingMutation[]): number {
@@ -648,9 +813,17 @@ export class OfflineStore {
   }
 
   private rememberAsset(key: string, blob: Blob): void {
-    if (this.objectUrls.has(key)) return
+    if (this.assetSizes.has(key)) return
     this.cachedAssetBytes += blob.size
-    this.objectUrls.set(key, URL.createObjectURL(blob))
+    this.assetSizes.set(key, blob.size)
+    this.assetBlobs.set(key, blob)
+  }
+
+  private revokeAllObjectUrls(): void {
+    for (const url of this.objectUrls.values()) {
+      URL.revokeObjectURL(url)
+    }
+    this.objectUrls.clear()
   }
 
   private async requestPersistence(): Promise<void> {

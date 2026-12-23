@@ -195,17 +195,14 @@ export function QuestionLibraryView({
         const shared = await exportQuestionLibraryOnCapacitor(exportParams)
         if (shared.shared) showToast(`已调起分享：${shared.fileName}`)
       } else {
-        // 移动端把被拦的 HTML 交给页内打印预览层；桌面端不传回调，维持「提示放行弹窗」
-        const result = await exportQuestionLibraryOnWeb(
-          exportParams,
-          mobile ? (html) => setPrintHtml(html) : undefined
-        )
+        // 移动端与桌面 Web 均在打印弹窗被拦截时回退到页内打印预览层
+        const result = await exportQuestionLibraryOnWeb(exportParams, (html) => setPrintHtml(html))
         if (result.kind === 'downloaded') {
           showToast(`已导出：${result.fileName}`)
         } else if (result.kind === 'print-view') {
           showToast('已打开打印视图，请在打印对话框中选择「另存为 PDF」')
-        } else if (!mobile) {
-          showToast('浏览器拦截了打印窗口，请允许本站弹出窗口后重试')
+        } else {
+          showToast('浏览器拦截了打印窗口，已切换为页内打印预览')
         }
       }
     } catch (cause) {

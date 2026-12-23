@@ -203,9 +203,20 @@ function isStreamingRequest(request: WorkbenchRequest): boolean {
 /** 断网时用本地缓存的图片顶替服务端附件地址；联网时不介入，仍走可被浏览器缓存的 HTTP 地址 */
 type AssetUrlOverride = (remoteUrl: string) => string | undefined
 let assetUrlOverride: AssetUrlOverride | undefined
+let assetUrlOverrideBypassed = 0
 
 export function setAssetUrlOverride(override: AssetUrlOverride | undefined): void {
   assetUrlOverride = override
+}
+
+/** 在回调执行期间绕过离线 blob: 地址覆盖，确保题单导出始终拿到稳定的服务端地址 */
+export function withoutAssetUrlOverride<T>(fn: () => T): T {
+  assetUrlOverrideBypassed += 1
+  try {
+    return fn()
+  } finally {
+    assetUrlOverrideBypassed = Math.max(0, assetUrlOverrideBypassed - 1)
+  }
 }
 
 /** 网页端传输通道：RPC 走 POST /api/rpc，流式与设置变更事件走共享 SSE 连接，账号与会话走 /api/auth/* */
@@ -233,6 +244,8 @@ export class HttpTransport implements WorkbenchTransport {
   private sessionLoaded: Promise<void> | null = null
   /** 正在进行的访客会话创建：并发请求共用同一个，不会建出一堆访客 */
   private guestCreation: Promise<string> | null = null
+  /** 正在进行的会话续期（单飞锁）：同一失效令牌的并发 401 共用一次续期流程 */
+  private renewingSession: { staleToken: string; promise: Promise<string> } | null = null
   /** 已在本标签页确认失效或主动退出的旧令牌：避免在只读存储/滞后读取时把旧令牌当成新会话重新采纳 */
   private readonly rejectedTokens = new Set<string>()
 
@@ -314,8 +327,9 @@ export class HttpTransport implements WorkbenchTransport {
           // 令牌本来就已失效：会话早没了，退出照样算成功
           if (!(error instanceof TransportError) || error.kind !== 'unauthorized') throw error
         }
+        const previousIdentity = this.identity
         await this.forgetSession()
-        this.emitSession('sign-out')
+        this.emitSession('sign-out', previousIdentity)
         // 退出后界面仍需要一个可用会话：紧接着就是一个全新的访客身份
         await this.ensureToken()
       },
@@ -326,8 +340,9 @@ export class HttpTransport implements WorkbenchTransport {
           token,
           body: password ? { password } : {}
         })
+        const previousIdentity = this.identity
         await this.forgetSession()
-        this.emitSession('account-deleted')
+        this.emitSession('account-deleted', previousIdentity)
         await this.ensureToken()
       },
       createRecoveryCode: async () => {
@@ -413,10 +428,19 @@ export class HttpTransport implements WorkbenchTransport {
       try {
         return await this.postRpc<T>(request, token)
       } catch (error) {
-        // 令牌失效（过期、被撤销、服务端重启后账号被删）：换一个新会话重试一次。
-        // 之前是登录用户的话会在这里被切回访客，并通过 onSessionChanged 提醒重新登录
+        // 令牌失效（过期、被撤销、服务端重启后账号被删）：
+        // 若原身份是登录用户，禁止静默切到新匿名访客并重放请求（避免把已登录用户的写操作误记到访客名下）；
+        // 仅在原身份本身就是访客或另一标签页已切到新的正式账号时才自动重放一次
         if (!(error instanceof TransportError) || error.kind !== 'unauthorized') throw error
-        return this.postRpc<T>(request, await this.renewSession(token))
+        const wasSignedIn = this.identity?.kind === 'user'
+        const previousUserId = this.identity?.userId ?? null
+        const renewedToken = await this.renewSession(token)
+        const nowRefreshedSameUser =
+          this.identity?.kind === 'user' &&
+          renewedToken !== token &&
+          this.identity.userId === previousUserId
+        if (wasSignedIn && !nowRefreshedSameUser) throw error
+        return this.postRpc<T>(request, renewedToken)
       }
     } finally {
       // 没有任何订阅者的流式请求不留空连接（订阅者在请求期间提前离开的情况也在此收口）
@@ -453,7 +477,7 @@ export class HttpTransport implements WorkbenchTransport {
     const remoteUrl = `${this.baseUrl}${ASSETS_PATH}?sourceFilePath=${encodeURIComponent(
       sourceFilePath
     )}&assetPath=${encodeURIComponent(assetPath)}`
-    return assetUrlOverride?.(remoteUrl) ?? remoteUrl
+    return assetUrlOverrideBypassed > 0 ? remoteUrl : (assetUrlOverride?.(remoteUrl) ?? remoteUrl)
   }
 
   // ---- 会话 ----
@@ -464,12 +488,12 @@ export class HttpTransport implements WorkbenchTransport {
     return this.token
   }
 
-  /** 当前令牌；没有时先建立一个访客会话（免登录即用） */
-  private async ensureToken(): Promise<string> {
+  /** 当前令牌；没有时先建立一个访客会话（免登录即用）。skipChannelReopen 仅在 SSE 401 续期内部传入 */
+  private async ensureToken(skipChannelReopen = false): Promise<string> {
     const existing = await this.currentToken()
     if (existing) return existing
     if (!this.guestCreation) {
-      this.guestCreation = this.createGuestSession().finally(() => {
+      this.guestCreation = this.createGuestSession(skipChannelReopen).finally(() => {
         this.guestCreation = null
       })
     }
@@ -508,7 +532,7 @@ export class HttpTransport implements WorkbenchTransport {
       : stored.identity?.kind === 'user'
         ? 'sign-in'
         : 'guest-created'
-    this.emitSession(reason)
+    this.emitSession(reason, previousIdentity)
     return true
   }
 
@@ -523,7 +547,7 @@ export class HttpTransport implements WorkbenchTransport {
     return this.sessionLoaded
   }
 
-  private async createGuestSession(): Promise<string> {
+  private async createGuestSession(skipChannelReopen = false): Promise<string> {
     const beforeStored = await this.readStoredSession()
     const session = (await this.requestJson(AUTH_PATH.guest, {
       method: 'POST',
@@ -540,13 +564,17 @@ export class HttpTransport implements WorkbenchTransport {
       afterStored.token !== beforeStored.token &&
       !this.rejectedTokens.has(afterStored.token)
     ) {
+      const previousIdentity = this.identity
       this.token = afterStored.token
       this.identity = afterStored.identity
-      this.closeChannel()
-      this.emitSession(afterStored.identity?.kind === 'user' ? 'sign-in' : 'guest-created')
+      this.closeChannel(!skipChannelReopen)
+      this.emitSession(
+        afterStored.identity?.kind === 'user' ? 'sign-in' : 'guest-created',
+        previousIdentity
+      )
       return afterStored.token
     }
-    this.adoptSession(session, 'guest-created')
+    this.adoptSession(session, 'guest-created', !skipChannelReopen)
     return session.token
   }
 
@@ -567,13 +595,18 @@ export class HttpTransport implements WorkbenchTransport {
   }
 
   /** 换用一个新的会话：保存令牌与身份，断开绑定在旧会话上的 SSE 连接，通知界面 */
-  private adoptSession(session: AuthSessionResponse, reason: SessionChangeReason): void {
+  private adoptSession(
+    session: AuthSessionResponse,
+    reason: SessionChangeReason,
+    reopenChannel = true
+  ): void {
+    const previousIdentity = this.identity
     this.rejectedTokens.delete(session.token)
     this.token = session.token
     this.setToken(session.token)
     this.rememberIdentity(session.identity)
-    this.closeChannel()
-    this.emitSession(reason)
+    this.closeChannel(reopenChannel)
+    this.emitSession(reason, previousIdentity)
   }
 
   private rememberIdentity(identity: unknown): void {
@@ -583,8 +616,8 @@ export class HttpTransport implements WorkbenchTransport {
 
   /** 丢掉当前会话（退出、注销、令牌失效）：清掉本机保存的令牌与身份，断开绑定在它上面的连接。
    *  若传入 expectedToken，则只在共享存储里的令牌仍等于它时才删，防止多标签页下误删另一标签页刚写入的登录令牌。
-   *  不发事件：发什么事件由调用方决定 */
-  private async forgetSession(expectedToken?: string): Promise<boolean> {
+   *  skipReopen=true 用于 401 续期流程内部：避免触发 0ms 立即重连形成死循环，由调用方负责重试或退避 */
+  private async forgetSession(expectedToken?: string, skipReopen = false): Promise<boolean> {
     if (expectedToken !== undefined) {
       this.rejectedTokens.add(expectedToken)
       const stored = await this.readStoredSession()
@@ -594,10 +627,14 @@ export class HttpTransport implements WorkbenchTransport {
         !this.rejectedTokens.has(stored.token)
       ) {
         // 另一标签页已经写入了新令牌：采纳新会话，不抹掉共享存储
+        const previousIdentity = this.identity
         this.token = stored.token
         this.identity = stored.identity
-        this.closeChannel()
-        this.emitSession(stored.identity?.kind === 'user' ? 'sign-in' : 'guest-created')
+        this.closeChannel(!skipReopen)
+        this.emitSession(
+          stored.identity?.kind === 'user' ? 'sign-in' : 'guest-created',
+          previousIdentity
+        )
         return false
       }
     } else if (this.token) {
@@ -606,35 +643,58 @@ export class HttpTransport implements WorkbenchTransport {
     this.token = null
     this.setToken(null)
     this.rememberIdentity(null)
-    this.closeChannel()
+    this.closeChannel(!skipReopen)
     return true
   }
 
-  /** 令牌已失效：先检查本标签页与共享存储是否已换新会话；确认确实失效才清理并换新会话。
-   *  之前是登录用户时提醒界面「登录已失效，请重新登录」 */
-  private async renewSession(staleToken: string): Promise<string> {
+  /** 令牌已失效：加单飞锁避免并发 401 反复建访客。先检查本标签页与共享存储是否已换新会话；
+   *  确认确实失效才清理并换新会话。之前是登录用户时提醒界面「登录已失效，请重新登录」 */
+  private renewSession(staleToken: string, skipChannelReopen = false): Promise<string> {
+    if (this.renewingSession?.staleToken === staleToken) {
+      return this.renewingSession.promise
+    }
+    const promise = this.performRenewSession(staleToken, skipChannelReopen).finally(() => {
+      if (this.renewingSession?.promise === promise) this.renewingSession = null
+    })
+    this.renewingSession = { staleToken, promise }
+    return promise
+  }
+
+  private async performRenewSession(staleToken: string, skipChannelReopen = false): Promise<string> {
     this.rejectedTokens.add(staleToken)
     // 1. 本标签页内已有并发请求换过会话，直接用它
     if (this.token !== staleToken) return this.ensureToken()
     // 2. 重读共享存储：另一标签页可能已完成登录/注册或续期，直接采纳新令牌
     const stored = await this.readStoredSession()
     if (stored.token && stored.token !== staleToken && !this.rejectedTokens.has(stored.token)) {
+      const previousIdentity = this.identity
       this.token = stored.token
       this.identity = stored.identity
-      this.closeChannel()
-      this.emitSession(stored.identity?.kind === 'user' ? 'sign-in' : 'guest-created')
+      this.closeChannel(!skipChannelReopen)
+      this.emitSession(
+        stored.identity?.kind === 'user' ? 'sign-in' : 'guest-created',
+        previousIdentity
+      )
       return stored.token
     }
-    const wasSignedIn = this.identity?.kind === 'user'
-    const cleared = await this.forgetSession(staleToken)
+    const previousIdentity = this.identity
+    const wasSignedIn = previousIdentity?.kind === 'user'
+    const cleared = await this.forgetSession(staleToken, skipChannelReopen)
     if (!cleared && this.token) return this.token
-    const fresh = await this.ensureToken()
-    if (wasSignedIn) this.emitSession('expired')
+    const fresh = await this.ensureToken(skipChannelReopen)
+    if (wasSignedIn) this.emitSession('expired', previousIdentity)
     return fresh
   }
 
-  private emitSession(reason: SessionChangeReason): void {
-    const event: SessionChangeEvent = { identity: this.identity, reason }
+  private emitSession(
+    reason: SessionChangeReason,
+    previousIdentity?: AuthIdentity | null
+  ): void {
+    const event: SessionChangeEvent = {
+      identity: this.identity,
+      reason,
+      ...(previousIdentity !== undefined ? { previousIdentity } : {})
+    }
     for (const listener of [...this.sessionListeners]) listener(event)
   }
 
@@ -749,10 +809,12 @@ export class HttpTransport implements WorkbenchTransport {
     try {
       ticket = await this.requestTicket(token)
     } catch (error) {
-      // 换票据时才发现令牌失效：换新会话后再试一次
+      // 换票据时才发现令牌失效：跳过 0ms 重连排队，在当前建连周期内最多续期重试一次；
+      // 若期间连接已被外部会话变更替代（reopenRequested）则让出，若续期后仍 401 则抛错交由退避重连处理
       if (!(error instanceof TransportError) || error.kind !== 'unauthorized') throw error
-      token = await this.renewSession(token)
-      // 换会话时连接已被关闭并重新排了队：沿用新的代次继续这一次建连，不再重复发起
+      token = await this.renewSession(token, true)
+      if (this.reopenRequested || this.source) return
+      if (!this.hasChannelListeners() && this.openWaiters.size === 0) return
       generation = this.channelGeneration
       ticket = await this.requestTicket(token)
     }
@@ -806,7 +868,7 @@ export class HttpTransport implements WorkbenchTransport {
     return payload.ticket
   }
 
-  private closeChannel(): void {
+  private closeChannel(reopenIfSubscribed = true): void {
     this.channelGeneration += 1
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
@@ -819,8 +881,8 @@ export class HttpTransport implements WorkbenchTransport {
     source?.close()
     // 连接已断：等待方不再耗到超时，立即放行，由请求本身给出结果或报错
     this.flushOpenWaiters()
-    // 还有订阅者（会话刚被更换）：立刻用新会话重建
-    if (this.hasChannelListeners()) this.ensureChannel()
+    // 还有订阅者（会话刚被更换）：立刻用新会话重建（401 续期内部由调用方控制重试/退避）
+    if (reopenIfSubscribed && this.hasChannelListeners()) this.ensureChannel()
   }
 
   /** 建连失败或连接被断开：只要还有订阅者就退避后换一张新票据重建 */

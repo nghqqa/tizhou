@@ -222,7 +222,10 @@ export function MarkdownContent(props: {
   content: string
   sourceFilePath?: string
   className?: string
+  /** 异步公式渲染包（KaTeX）就绪并完成提交后触发，供外层划词高亮重新对齐 DOM */
+  onContentSettled?: () => void
 }): React.JSX.Element {
+  const { onContentSettled } = props
   const normalizedContent = useMemo(() => normalizeQuestionMarkdown(props.content), [props.content])
   const needsMath = useMemo(() => mightContainMath(normalizedContent), [normalizedContent])
   const [mathBundle, setMathBundle] = useState<MathPluginBundle | null>(() =>
@@ -242,6 +245,9 @@ export function MarkdownContent(props: {
       cancelled = true
     }
   }, [needsMath])
+  useEffect(() => {
+    if (needsMath && mathBundle) onContentSettled?.()
+  }, [needsMath, mathBundle, normalizedContent, onContentSettled])
   const remarkPlugins = needsMath && mathBundle ? mathBundle.remarkPlugins : BASE_REMARK_PLUGINS
   const rehypePlugins = needsMath && mathBundle ? mathBundle.rehypePlugins : BASE_REHYPE_PLUGINS
   const components = useMemo(

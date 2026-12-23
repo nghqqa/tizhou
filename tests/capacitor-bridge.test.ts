@@ -190,10 +190,10 @@ describe('持久化凭据（@capacitor/preferences）', () => {
       auth: 'Bearer persisted-token-123'
     })
 
-    // 写入与清除同步落盘到 Preferences
+    // 写入与清除同步落盘到 Preferences（串行写队列异步按序完成）
     authStorage.setToken('fresh-token-456')
     authStorage.setIdentity({ userId: 'u-2', kind: 'guest' })
-    await Promise.resolve()
+    await new Promise((r) => setTimeout(r, 0))
     expect(store.get(AUTH_TOKEN_STORAGE_KEY)).toBe('fresh-token-456')
     expect(JSON.parse(store.get(AUTH_IDENTITY_STORAGE_KEY)!)).toEqual({
       userId: 'u-2',
@@ -202,7 +202,7 @@ describe('持久化凭据（@capacitor/preferences）', () => {
 
     authStorage.setToken(null)
     authStorage.setIdentity(null)
-    await Promise.resolve()
+    await new Promise((r) => setTimeout(r, 0))
     expect(store.has(AUTH_TOKEN_STORAGE_KEY)).toBe(false)
     expect(store.has(AUTH_IDENTITY_STORAGE_KEY)).toBe(false)
   })

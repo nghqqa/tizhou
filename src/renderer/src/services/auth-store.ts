@@ -7,6 +7,7 @@ import type {
 } from '@shared/server-protocol'
 import { getCapabilities, getTransport } from '../transport'
 import type { SessionChangeEvent } from '../transport/types'
+import { clearAccountScopedLocalStorage } from '../hooks/useLocalStorageState'
 import { getOfflineStore, startOfflineStore } from './offline-store-client'
 import { useAppStore } from '../store'
 
@@ -49,6 +50,8 @@ type AuthApi = AuthState & {
 let initialized = false
 /** 上一次会话事件里的用户：用来判断「换人了」，换人就要重新加载工作台数据 */
 let lastSeenUserId: string | null = null
+/** 正在进行的 refresh()：合并并发刷新，避免会话事件与动作收尾重复请求 /api/auth/me */
+let refreshInFlight: Promise<void> | null = null
 
 export const useAuthStore = create<AuthApi>()((set, get) => ({
   available: false,
@@ -92,11 +95,15 @@ export const useAuthStore = create<AuthApi>()((set, get) => ({
             : get().hasRecoveryCode,
         notice: event.reason === 'expired' ? SESSION_EXPIRED_NOTICE : get().notice
       })
-      // 换了身份（登录、退出、登录失效）：工作台数据属于另一个人，整份重新加载。
+      if (event.reason === 'sign-out' || event.reason === 'account-deleted') {
+        clearAccountScopedLocalStorage()
+      }
+      // 换了身份（登录、退出、登录失效）：工作台数据属于另一个人，先清旧数据再整份重新加载。
       // 首次进入时的访客不算换人：紧接着的初始化请求本来就会建会话并加载数据
       if (previousUserId !== null && nextUserId !== previousUserId)
-        void useAppStore.getState().initialize()
-      void get().refresh()
+        void useAppStore.getState().initialize({ clearData: true })
+      // 登录/退出等动作自身在 run() 内收尾会显式 await refresh()，避免重复打两次 /api/auth/me
+      if (!get().busy) void get().refresh()
     })
     const [, store] = await Promise.all([get().refresh(), startOfflineStore()])
     const resolvedIdentity = get().identity
@@ -111,41 +118,48 @@ export const useAuthStore = create<AuthApi>()((set, get) => ({
   },
 
   async refresh(): Promise<void> {
+    if (refreshInFlight) return refreshInFlight
     const account = getTransport().account
     if (!account) return
-    try {
-      const me = await account.me()
-      lastSeenUserId = me.identity.userId
-      getOfflineStore()?.setIdentity(me.identity)
-      set({
-        identity: me.identity,
-        expiresAt: me.expiresAt,
-        ai: me.ai,
-        hasRecoveryCode: me.hasRecoveryCode,
-        loaded: true,
-        error: ''
-      })
-    } catch (cause) {
-      // 核对失败（断网、服务端重启）不清空本地状态：下一次会话事件或页面操作会再核对；
-      // 断网冷启动时从本机记住的会话身份兜底，保证已缓存离线题包作答不因身份缺失而静默丢失
-      let fallbackIdentity = get().identity
-      if (!fallbackIdentity) {
-        try {
-          fallbackIdentity = (await account.peekCachedIdentity?.()) ?? null
-          if (fallbackIdentity) {
-            lastSeenUserId = fallbackIdentity.userId
-            getOfflineStore()?.setIdentity(fallbackIdentity)
+    const task = (async () => {
+      try {
+        const me = await account.me()
+        lastSeenUserId = me.identity.userId
+        getOfflineStore()?.setIdentity(me.identity)
+        set({
+          identity: me.identity,
+          expiresAt: me.expiresAt,
+          ai: me.ai,
+          hasRecoveryCode: me.hasRecoveryCode,
+          loaded: true,
+          error: ''
+        })
+      } catch (cause) {
+        // 核对失败（断网、服务端重启）不清空本地状态：下一次会话事件或页面操作会再核对；
+        // 断网冷启动时从本机记住的会话身份兜底，保证已缓存离线题包作答不因身份缺失而静默丢失
+        let fallbackIdentity = get().identity
+        if (!fallbackIdentity) {
+          try {
+            fallbackIdentity = (await account.peekCachedIdentity?.()) ?? null
+            if (fallbackIdentity) {
+              lastSeenUserId = fallbackIdentity.userId
+              getOfflineStore()?.setIdentity(fallbackIdentity)
+            }
+          } catch {
+            fallbackIdentity = null
           }
-        } catch {
-          fallbackIdentity = null
         }
+        set({
+          ...(fallbackIdentity ? { identity: fallbackIdentity } : {}),
+          loaded: true,
+          error: cause instanceof Error ? cause.message : '账号信息加载失败'
+        })
       }
-      set({
-        ...(fallbackIdentity ? { identity: fallbackIdentity } : {}),
-        loaded: true,
-        error: cause instanceof Error ? cause.message : '账号信息加载失败'
-      })
-    }
+    })().finally(() => {
+      if (refreshInFlight === task) refreshInFlight = null
+    })
+    refreshInFlight = task
+    return task
   },
 
   login: (email, password) =>

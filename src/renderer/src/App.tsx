@@ -25,7 +25,7 @@ import {
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import type { AppUpdateStatus } from '@shared/contracts'
 import { darkTheme, lightTheme } from './theme'
-import { onPwaUpdateAvailable } from './services/pwa'
+import { applyPwaUpdate, onPwaUpdateAvailable } from './services/pwa'
 import { useAppStore } from './store'
 import { useAuthStore } from './services/auth-store'
 import { invoke } from './api'
@@ -712,7 +712,7 @@ function AppShell(): React.JSX.Element {
               </div>
             </div>
             <div className="update-banner-actions">
-              <Button appearance="primary" size="small" onClick={() => window.location.reload()}>
+              <Button appearance="primary" size="small" onClick={() => applyPwaUpdate()}>
                 立即刷新
               </Button>
               <Button appearance="subtle" size="small" onClick={() => setPwaUpdateDismissed(true)}>
@@ -838,7 +838,7 @@ function AppShell(): React.JSX.Element {
           </div>
         )}
         <Suspense fallback={<LoadingState label="正在打开页面" />}>
-          <RouteErrorBoundary key={location.pathname}>
+          <RouteErrorBoundary key={`${authIdentity?.userId ?? 'anon'}:${location.pathname}`}>
             <Routes>
               <Route path="/" element={<DashboardPage />} />
               <Route path="/practice" element={<PracticePage />} />

@@ -75,6 +75,15 @@ export function writeLocalStorageJson(key: string, value: unknown): void {
   }
 }
 
+export function clearAccountScopedLocalStorage(): void {
+  removeLocalStorageByPrefix('tizhou:xingce-highlights:')
+  removeLocalStorageByPrefix('tizhou:shenlun-highlights:')
+  removeLocalStorageByPrefix('tizhou:exam-uncertain:')
+  removeLocalStorage('tizhou.guestReminderDismissedDate')
+  removeLocalStorage('tizhou.publicBankBannerDismissedDate')
+  removeLocalStorage('tizhou.scoreEstimator.v1')
+}
+
 export function useLocalStorageState<T>(
   key: string,
   initialValue: T,
