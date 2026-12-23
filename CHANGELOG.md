@@ -1,5 +1,16 @@
 # 更新日志
 
+## 1.0.64 - 2026-12-23
+
+### 全仓隐形 Bug 修复、多端安全加固、性能优化与工程基建收口
+
+- **紧急崩溃、数据覆写与版本比较修复（`OfflinePacksSection.tsx`、`exam-essay-save.ts`、`public-bank-import.ts`、`main/index.ts`、`integrations.ts`、`version.ts`）**：修复断网冷启动白屏的 React Hooks 顺序违规并补充 `RouteErrorBoundary`；模考客观题保存队列引入递增 `revision` 防止失败后改选被旧答案覆写；公共题库断流时先安全 `end()` 刷盘供 `Range` 续传；主进程 `before-quit` 合并为单一有序清理流程；收紧 Obsidian 可执行文件路径白名单与 `realpath` 校验；修正 SemVer 预发布优先级比较。
+- **服务端安全、AI 配额原子化与数据库一致性（`http-server.ts`、`events.ts`、`auth/`、`static-files.ts`、`study-repo.ts`、`system-repo.ts`）**：平台 AI 每日配额改为原子预占与单用户并发限制，AI 模型探测接入限流；`SseTickets` 与 `RateLimiter` 增加容量上限并改为认证路由先限流再小体解析；访客数据合并先冻结并驱逐写入连接，避免 WAL 双连接冲突与注册半提交；恢复码重置密码事务化并在改密后踢出旧 SSE；补全静态文件 `realpath` 校验与流销毁、修复 `listIdleGuests` 参数笔误、`finishExam` 状态拦截及 `resetLearningData` 清理遗漏。
+- **前端多账号隔离、401 离线同步、PWA 与 Capacitor 三端修复（`App.tsx`、`http-transport.ts`、`offline-store.ts`、`sw.js`、`capacitor-bridge.ts`、`web-export.ts`）**：切号/登出重建路由树并清理用户级本地缓存与离线包归属；401 禁止静默切匿名访客重放写请求，`renewSession` 加单飞锁并修复 SSE 建连竞态；修复 `OfflineStore` 死锁与孤儿图片泄漏，增加触屏划词高亮；改进 Service Worker 离线回退与按需更新；修复移动端返回键拦截、旧 WebView 超时兼容与 Web 导出防拦截。
+- **桌面公共题库、知识工坊、AI/Agent 与跨机迁移健壮性（`public-bank-import.ts`、`knowledge-builder/`、`ocr-worker.py`、`migration.ts`、`ai.ts`、`agent-runtime.ts`、`tar-gzip.ts`）**：知识工坊多 PDF 同名图按 `sourceId` 隔离并同步重写引用、全量子进程树清理与 AI 取消打通；`ocr-worker.py` 单页损坏降级并及时释放句柄；迁移导出排除只读公共库并用临时前缀二阶段重映射；`AgentRuntime` 提案签发白名单校验与 AI 错误脱敏；加固 `tar-gzip` PAX/symlink 校验。
+- **数据库与前端高频重渲染性能优化 + 工程基建收口（`db/`、`Trainer.tsx`、`ExamRunPage.tsx`、`AiAssistantPage.tsx`、`tsconfig.test.json`、`.github/workflows/ci.yml`）**：补齐 5 个高频查询索引、显式列投影、嵌套 `SAVEPOINT` 与 `catalogDb` 共享缓存，限制大载荷写入；抽离每秒计时子组件并节流 AI 流式 Markdown 重渲染；消除 `remark-math` 运行时依赖与冗余打包条目，补齐 `tsconfig.test.json` 与 Linux/官网 CI，同步 Android/iOS 原生安全与版本配置，优化 `smoke-packaged.mjs` 与 `release.mjs` 消除重复打包。
+- **官网全新设计改版**：首页改版为「书案」风格并注入预渲染语义 HTML，同步修复移动端排版与更新日志解析问题。
+
 ## 1.0.63 - 2026-12-16
 
 ### 公共题库导入提速：先下约 35 MB 题库主体即可刷题，配图后台补齐
