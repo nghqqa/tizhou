@@ -1114,10 +1114,17 @@ def render_evidence_pages(source: Path, out_dir: Path, pages_arg: str, max_side:
             if n > total:
                 continue
             page = document[n - 1]
-            scale = float(max_side) / max(1.0, max(page.get_size()))
-            bitmap = page.render(scale=scale)
-            pil = bitmap.to_pil().convert('RGB')
-            pil.save(out_dir / f'evidence-p{n}.jpg', 'JPEG', quality=80)
+            bitmap = None
+            try:
+                scale = float(max_side) / max(1.0, max(page.get_size()))
+                bitmap = page.render(scale=scale)
+                pil = bitmap.to_pil().convert('RGB')
+                pil.save(out_dir / f'evidence-p{n}.jpg', 'JPEG', quality=80)
+            finally:
+                if bitmap is not None and hasattr(bitmap, 'close'):
+                    bitmap.close()
+                if hasattr(page, 'close'):
+                    page.close()
     finally:
         document.close()
     return 0
@@ -1186,38 +1193,52 @@ def main() -> int:
             total_pages = len(document)
             for page_index in range(total_pages):
                 page = document[page_index]
+                bitmap = None
+                try:
+                    # 先尝试文字层
+                    text = extract_text_layer(page)
+                    if len(text) >= TEXT_LAYER_MIN_CHARS:
+                        # 有足够文字层，直接使用
+                        text_layer_pages += 1
+                        # 按段落分割文字层内容
+                        paragraphs = [p.strip() for p in text.split('\n') if p.strip()]
+                        pages_data.append([{'text': p, 'top': 0, 'bottom': 0, 'score': 1.0} for p in paragraphs])
+                        heights.append(None)  # 文字层页面无高度信息
+                        page_sources.append('text-layer')
+                        report({'page': page_index + 1, 'total': total_pages,
+                               'characters': len(text), 'source': 'text-layer'})
+                        continue
 
-                # 先尝试文字层
-                text = extract_text_layer(page)
-                if len(text) >= TEXT_LAYER_MIN_CHARS:
-                    # 有足够文字层，直接使用
-                    text_layer_pages += 1
-                    # 按段落分割文字层内容
-                    paragraphs = [p.strip() for p in text.split('\n') if p.strip()]
-                    pages_data.append([{'text': p, 'top': 0, 'bottom': 0, 'score': 1.0} for p in paragraphs])
-                    heights.append(None)  # 文字层页面无高度信息
-                    page_sources.append('text-layer')
+                    # 文字层不足，需要 OCR（正向 PDF 关闭 180° 方向分类器防数字倒翻与整行丢失）
+                    if engine is None:
+                        engine = create_pdf_ocr_engine()
+                    bitmap = page.render(scale=ocr_render_scale(page))
+                    image_data = preprocess_for_ocr(np.asarray(bitmap.to_pil().convert('RGB')))
+                    height = int(image_data.shape[0])
+                    lines = ocr_page(engine, image_data)
+                    pages_data.append(lines)
+                    heights.append(height)
+                    page_sources.append('ocr')
+                    ocr_pages += 1
+                    char_count = sum(len(l['text']) for l in lines)
+                    if char_count < 10:
+                        empty_pages += 1
+                        warnings.append(f'第 {page_index + 1} 页 OCR 结果过短（{char_count} 字符）')
                     report({'page': page_index + 1, 'total': total_pages,
-                           'characters': len(text), 'source': 'text-layer'})
-                    continue
-
-                # 文字层不足，需要 OCR（正向 PDF 关闭 180° 方向分类器防数字倒翻与整行丢失）
-                if engine is None:
-                    engine = create_pdf_ocr_engine()
-                bitmap = page.render(scale=ocr_render_scale(page))
-                image_data = preprocess_for_ocr(np.asarray(bitmap.to_pil().convert('RGB')))
-                height = int(image_data.shape[0])
-                lines = ocr_page(engine, image_data)
-                pages_data.append(lines)
-                heights.append(height)
-                page_sources.append('ocr')
-                ocr_pages += 1
-                char_count = sum(len(l['text']) for l in lines)
-                if char_count < 10:
+                           'characters': char_count, 'source': 'ocr'})
+                except Exception as page_err:
                     empty_pages += 1
-                    warnings.append(f'第 {page_index + 1} 页 OCR 结果过短（{char_count} 字符）')
-                report({'page': page_index + 1, 'total': total_pages,
-                       'characters': char_count, 'source': 'ocr'})
+                    warnings.append(f'第 {page_index + 1} 页解析失败，已跳过：{page_err}')
+                    pages_data.append([])
+                    heights.append(None)
+                    page_sources.append('ocr')
+                    report({'page': page_index + 1, 'total': total_pages,
+                           'characters': 0, 'source': 'ocr'})
+                finally:
+                    if bitmap is not None and hasattr(bitmap, 'close'):
+                        bitmap.close()
+                    if hasattr(page, 'close'):
+                        page.close()
         finally:
             document.close()
 

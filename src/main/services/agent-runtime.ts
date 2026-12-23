@@ -21,7 +21,12 @@ import type { DatabaseService } from './database'
 import type { StudyService } from './study'
 
 const MAX_AGENT_STEPS = 6
+const MAX_TOOL_CALLS_PER_TURN = 6
 const MAX_TOOL_OUTPUT_CHARS = 4000
+const MAX_AGENT_HISTORY_CHARS = 32_000
+const CANCELLED_ID_TTL_MS = 5 * 60_000
+const PROPOSAL_TTL_MS = 30 * 60_000
+const MAX_ISSUED_PROPOSALS = 500
 
 function buildFallbackToolGuide(): string {
   const schemaLines = AGENT_TOOLS.map(
@@ -44,8 +49,9 @@ function truncateToolOutput(raw: string): string {
 }
 
 export class AgentRuntime {
-  private readonly cancelledIds = new Set<string>()
+  private readonly cancelledIds = new Map<string, number>()
   private readonly activeRequestIds = new Set<string>()
+  private readonly issuedProposals = new Map<string, number>()
   private readonly database: DatabaseService
   private readonly study: StudyService
   private readonly ai: AiService
@@ -56,21 +62,73 @@ export class AgentRuntime {
     this.ai = ai
   }
 
+  private pruneExpired(): void {
+    const nowMs = Date.now()
+    for (const [id, expiresAt] of this.cancelledIds) {
+      if (expiresAt <= nowMs) this.cancelledIds.delete(id)
+    }
+    for (const [id, expiresAt] of this.issuedProposals) {
+      if (expiresAt <= nowMs) this.issuedProposals.delete(id)
+    }
+    while (this.issuedProposals.size > MAX_ISSUED_PROPOSALS) {
+      const oldest = this.issuedProposals.keys().next().value
+      if (oldest === undefined) break
+      this.issuedProposals.delete(oldest)
+    }
+  }
+
+  private markCancelled(requestId: string): void {
+    this.pruneExpired()
+    this.cancelledIds.set(requestId, Date.now() + CANCELLED_ID_TTL_MS)
+  }
+
+  private isCancelled(requestId: string): boolean {
+    const expiresAt = this.cancelledIds.get(requestId)
+    if (expiresAt === undefined) return false
+    if (expiresAt <= Date.now()) {
+      this.cancelledIds.delete(requestId)
+      return false
+    }
+    return true
+  }
+
+  private trimHistory(messages: ToolTurnMessage[]): ToolTurnMessage[] {
+    if (messages.length <= 2) return messages
+    let total = messages.reduce((sum, msg) => sum + msg.content.length, 0)
+    if (total <= MAX_AGENT_HISTORY_CHARS) return messages
+    const head = messages[0]!
+    const tail = messages.slice(1)
+    while (tail.length > 2 && total > MAX_AGENT_HISTORY_CHARS) {
+      // 成对丢弃最早的非 system 消息，避免留下孤立的 tool 消息破坏协议
+      const dropped = tail.shift()!
+      total -= dropped.content.length
+      while (tail.length > 1 && tail[0]!.role === 'tool') {
+        const orphanTool = tail.shift()!
+        total -= orphanTool.content.length
+      }
+    }
+    return [head, ...tail]
+  }
+
   cancel(requestId: string): boolean {
     if (!requestId) return false
-    this.cancelledIds.add(requestId)
+    this.markCancelled(requestId)
     return this.ai.cancelStream(requestId)
   }
 
   dispose(): void {
     for (const requestId of this.activeRequestIds) {
-      this.cancelledIds.add(requestId)
+      this.markCancelled(requestId)
       this.ai.cancelStream(requestId)
     }
     this.activeRequestIds.clear()
   }
 
   executeAction(proposal: AgentActionProposal): AgentActionExecuteResult {
+    this.pruneExpired()
+    if (!proposal?.id || !this.issuedProposals.has(proposal.id)) {
+      throw new Error('行动提案无效或已过期，请重新发起对话生成')
+    }
     return executeApprovedAction(proposal, {
       database: this.database,
       study: this.study
@@ -164,9 +222,10 @@ export class AgentRuntime {
 
     try {
       for (let round = 0; round < MAX_AGENT_STEPS; round += 1) {
-        if (this.cancelledIds.has(requestId)) {
+        if (this.isCancelled(requestId)) {
           return buildAbortedResult()
         }
+        messages = this.trimHistory(messages)
         emit({
           requestId,
           type: 'status',
@@ -218,7 +277,7 @@ export class AgentRuntime {
         lastProvider = turn.provider
         lastModel = turn.model
 
-        if (turn.aborted || this.cancelledIds.has(requestId)) {
+        if (turn.aborted || this.isCancelled(requestId)) {
           return buildAbortedResult()
         }
 
@@ -227,6 +286,9 @@ export class AgentRuntime {
           finalContent = turn.content.trim()
           break
         }
+
+        const boundedToolCalls = turn.toolCalls.slice(0, MAX_TOOL_CALLS_PER_TURN)
+        turn.toolCalls = boundedToolCalls
 
         if (turn.fromFallback && !fallbackMode) {
           // 原生请求下模型改用 <tool_call> 文本协议时切换为文本回传模式，避免将伪造 id 塞入 role: 'tool' 触发 400
@@ -254,7 +316,7 @@ export class AgentRuntime {
 
         const fallbackResults: string[] = []
         for (const call of turn.toolCalls) {
-          if (this.cancelledIds.has(requestId)) {
+          if (this.isCancelled(requestId)) {
             return buildAbortedResult()
           }
           const meta = getAgentToolMeta(call.name)
@@ -280,6 +342,8 @@ export class AgentRuntime {
           emit({ requestId, type: 'tool_result', step: { ...step } })
 
           if (outcome.proposal) {
+            this.pruneExpired()
+            this.issuedProposals.set(outcome.proposal.id, Date.now() + PROPOSAL_TTL_MS)
             proposals.push(outcome.proposal)
             emit({ requestId, type: 'proposal', proposal: { ...outcome.proposal } })
           }
@@ -314,7 +378,7 @@ export class AgentRuntime {
         throw new Error('模型返回了空内容，请检查模型配置或重试')
       }
 
-      if (!finalContent && !this.cancelledIds.has(requestId)) {
+      if (!finalContent && !this.isCancelled(requestId)) {
         emit({ requestId, type: 'status', text: '正在整理最终答复…' })
         const closingInstruction =
           '请综合上述已查证数据与已生成的提案卡片，直接给出简洁清晰的最终回复，不要再调用工具。'
@@ -333,7 +397,7 @@ export class AgentRuntime {
         )
         lastProvider = closingTurn.provider
         lastModel = closingTurn.model
-        if (closingTurn.aborted || this.cancelledIds.has(requestId)) {
+        if (closingTurn.aborted || this.isCancelled(requestId)) {
           return buildAbortedResult()
         }
         finalContent = closingTurn.content.trim()
@@ -362,7 +426,7 @@ export class AgentRuntime {
         model: lastModel
       }
     } catch (error) {
-      if (this.cancelledIds.has(requestId)) {
+      if (this.isCancelled(requestId)) {
         return buildAbortedResult()
       }
       const message = error instanceof Error ? error.message : String(error)

@@ -156,7 +156,11 @@ function runRenderProcess(params: {
     const child = spawn(pythonPath, args, {
       windowsHide: true,
       shell: false,
-      stdio: ['ignore', 'ignore', 'ignore']
+      stdio: ['ignore', 'ignore', 'pipe']
+    })
+    let stderr = ''
+    child.stderr?.on('data', (chunk) => {
+      stderr = `${stderr}${String(chunk)}`.slice(-4000)
     })
     setRunningChild?.(child)
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -178,7 +182,12 @@ function runRenderProcess(params: {
       settle(error instanceof Error ? error : new Error(String(error)))
     })
     child.once('close', (code) => {
-      settle(code === 0 ? undefined : new Error(failureMessage))
+      const detail = stderr.trim()
+      settle(
+        code === 0
+          ? undefined
+          : new Error(detail ? `${failureMessage}：${detail.slice(-500)}` : failureMessage)
+      )
     })
   })
 }

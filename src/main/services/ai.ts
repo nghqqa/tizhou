@@ -316,6 +316,13 @@ export function parseBaseUrl(value: string, provider: AiProvider): URL {
   return parsed
 }
 
+function redactSecrets(text: string): string {
+  return text
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-[REDACTED]')
+    .replace(/\bAIza[A-Za-z0-9_-]{12,}/g, 'AIza[REDACTED]')
+}
+
 async function verifyNetworkTarget(value: string, provider: AiProvider): Promise<void> {
   const parsed = parseBaseUrl(value, provider)
   if (providerInfo(provider).local) return
@@ -949,7 +956,7 @@ export class AiService {
       hasApiKey: typeof record.encrypted_key === 'string' && record.encrypted_key.length > 0,
       verified: Boolean(record.verified),
       lastCheckedAt: record.last_checked_at ? String(record.last_checked_at) : undefined,
-      lastError: record.last_error ? String(record.last_error) : undefined
+      lastError: record.last_error ? redactSecrets(String(record.last_error)) : undefined
     }
   }
 
@@ -1007,13 +1014,27 @@ export class AiService {
       hasApiKey: Boolean(record?.encrypted_key),
       verified: Boolean(record?.verified),
       lastCheckedAt: record?.last_checked_at ? String(record.last_checked_at) : undefined,
-      lastError: record?.last_error ? String(record.last_error) : undefined,
+      lastError: record?.last_error ? redactSecrets(String(record.last_error)) : undefined,
       mainProvider: main.provider,
       mainModel: main.model
     }
   }
 
   saveVlmConfig(input: VlmConfigInput): VlmConfigView {
+    if (this.access) {
+      const checkMode: VlmModelMode = input.mode === 'custom' ? 'custom' : 'reuse-main'
+      this.access.assertCanSave({
+        provider: checkMode === 'custom' ? (input.provider ?? 'openai') : 'openai',
+        protocol: checkMode === 'custom' ? (input.protocol ?? 'openai-chat') : 'openai-chat',
+        baseUrl:
+          checkMode === 'custom'
+            ? (input.baseUrl ?? 'https://api.openai.com/v1')
+            : 'https://api.openai.com/v1',
+        model: checkMode === 'custom' ? (input.model ?? 'gpt-4o') : 'gpt-4o',
+        temperature: 0.2,
+        maxTokens: 2048
+      })
+    }
     const prevRecord = this.database.getVlmRecord()
     const previous = safeParse<Partial<StoredVlmMeta>>(prevRecord?.payload_json ?? '', {})
     const mode: VlmModelMode = input.mode === 'custom' ? 'custom' : 'reuse-main'
@@ -1056,7 +1077,9 @@ export class AiService {
     const lastCheckedAt =
       unchangedModel && prevRecord?.last_checked_at ? String(prevRecord.last_checked_at) : undefined
     const lastError =
-      unchangedModel && prevRecord?.last_error ? String(prevRecord.last_error) : undefined
+      unchangedModel && prevRecord?.last_error
+        ? redactSecrets(String(prevRecord.last_error))
+        : undefined
     this.database.saveVlmRecord(
       JSON.stringify(meta),
       encryptedKey,
@@ -1428,6 +1451,7 @@ export class AiService {
         sawReasoning = Boolean(streamed.sawReasoning)
       } else {
         const raw = await response.text()
+        resetIdleTimer()
         if (/^data:/m.test(raw.trimStart())) {
           const singleChunkStream = new ReadableStream<Uint8Array>({
             start(streamController) {
@@ -1435,7 +1459,9 @@ export class AiService {
               streamController.close()
             }
           })
-          const streamed = await consumeSseStream(config.protocol, singleChunkStream, emitDelta)
+          const streamed = await consumeSseStream(config.protocol, singleChunkStream, emitDelta, {
+            onActivity: resetIdleTimer
+          })
           usage = streamed.usage
           finishReason = streamed.finishReason
           sawReasoning = Boolean(streamed.sawReasoning)
@@ -1500,7 +1526,9 @@ export class AiService {
     } finally {
       if (idleTimer) clearTimeout(idleTimer)
       clearTimeout(hardCapTimer)
-      this.activeStreams.delete(input.requestId)
+      if (this.activeStreams.get(input.requestId) === controller) {
+        this.activeStreams.delete(input.requestId)
+      }
       this.userCancelled.delete(input.requestId)
       this.clearCancelExpiry(input.requestId)
     }
@@ -1591,7 +1619,9 @@ export class AiService {
     } finally {
       clearTimeout(timer)
       if (options.requestId) {
-        this.activeStreams.delete(options.requestId)
+        if (this.activeStreams.get(options.requestId) === controller) {
+          this.activeStreams.delete(options.requestId)
+        }
         this.userCancelled.delete(options.requestId)
         this.clearCancelExpiry(options.requestId)
       }
@@ -1711,7 +1741,9 @@ export class AiService {
     } finally {
       if (timer) clearTimeout(timer)
       if (requestId) {
-        this.activeStreams.delete(requestId)
+        if (this.activeStreams.get(requestId) === controller) {
+          this.activeStreams.delete(requestId)
+        }
         this.userCancelled.delete(requestId)
         this.clearCancelExpiry(requestId)
       }

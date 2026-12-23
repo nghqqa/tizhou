@@ -67,6 +67,7 @@ export class UpdateManager {
   private activeCheckPromise: Promise<AppUpdateStatus> | null = null
   private autoCheckTimer: ReturnType<typeof setTimeout> | null = null
   private hasChecked = false
+  private isSetup = false
   private updateStatus: Omit<AppUpdateStatus, 'currentVersion'> = {
     checking: false,
     available: false,
@@ -91,6 +92,8 @@ export class UpdateManager {
   }
 
   setup(): void {
+    if (this.isSetup) return
+    this.isSetup = true
     this.autoUpdater.autoDownload = false
     this.autoUpdater.autoInstallOnAppQuit = true
     this.autoUpdater.logger = null
@@ -259,6 +262,7 @@ export class UpdateManager {
       )
         return this.getStatus()
       this.updateStatus = { ...this.updateStatus, downloading: true, error: undefined }
+      this.emitStatus()
       await this.autoUpdater.downloadUpdate()
       return this.getStatus()
     } catch (error) {

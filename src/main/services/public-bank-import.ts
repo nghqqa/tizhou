@@ -609,12 +609,12 @@ export class PublicBankImporter {
     const installed = this.readInstalledInfo()
     return this.emit({
       phase: 'cancelled',
-      running: false,
+      running: true,
       installed: Boolean(installed),
       ...(installed ? { installedBank: installed } : {}),
       remoteManifest: this.status.remoteManifest,
       updateAvailable: this.computeUpdateAvailable(installed, this.status.remoteManifest),
-      message: '已取消公共题库导入'
+      message: '正在取消公共题库导入…'
     })
   }
 
@@ -763,7 +763,9 @@ export class PublicBankImporter {
     if (params.offset > 0) {
       headers.Range = `bytes=${params.offset}-`
     }
-    const response = await this.fetchImpl(params.url, { headers, signal })
+    const idleAbort = new AbortController()
+    const requestSignal = AbortSignal.any([signal, idleAbort.signal])
+    const response = await this.fetchImpl(params.url, { headers, signal: requestSignal })
     if (!response.ok || !response.body) {
       void response.body?.cancel().catch(() => {})
       throw new DownloadHttpError(response.status, params.label)
@@ -819,6 +821,7 @@ export class PublicBankImporter {
             if (settled) return
             settled = true
             cleanup()
+            idleAbort.abort()
             rejectChunk(new Error('下载中断（网络长时间无响应）'))
           }, this.streamIdleTimeoutMs)
           signal.addEventListener('abort', onAbort, { once: true })
@@ -1083,8 +1086,6 @@ export class PublicBankImporter {
           )
         }
       })
-      rmSync(activePartPath, { force: true })
-      activePartPath = undefined
       if (signal.aborted) throw new Error('导入已取消')
       if (plan.kind === 'split') {
         // 主体包不带图片：先建好空附件目录，图片随后由后台补齐与按需直取
@@ -1141,6 +1142,8 @@ export class PublicBankImporter {
       this.vaults.stopWatching()
       this.vaults.clearManifestCache()
 
+      // 等待前台按需取图全部收口再换目录，避免换目录期间写入已失效的旧路径
+      await this.waitForOnDemandIdle()
       this.switchingBankDir = true
       try {
         if (existsSync(targetDir)) {
@@ -1203,6 +1206,10 @@ export class PublicBankImporter {
       }
 
       rmSync(stagingCatalogPath, { force: true })
+      if (activePartPath) {
+        rmSync(activePartPath, { force: true })
+        activePartPath = undefined
+      }
       if (movedOldToBackup && existsSync(backupDir)) {
         rmSync(backupDir, { recursive: true, force: true })
         movedOldToBackup = false
@@ -1395,6 +1402,7 @@ export class PublicBankImporter {
           destDir: vaultDir,
           signal,
           atomic: true,
+          allowEntry: (relPath) => relPath.startsWith(`${ASSETS_DIR_NAME}/`),
           // 断点续传：磁盘上已完整的图片直接跳过
           skip: (relPath, size) => isCompleteFile(join(vaultDir, ...relPath.split('/')), size),
           onEntry: (relPath, event) =>
@@ -1494,10 +1502,23 @@ export class PublicBankImporter {
         throw new DownloadSizeMismatchError('配图内容校验失败')
       }
       if (this.switchingBankDir) return undefined
+      const currentInstalled = this.readInstalledInfo()
+      if (!currentInstalled || currentInstalled.fingerprint !== installed.fingerprint) {
+        return undefined
+      }
       mkdirSync(dirname(target), { recursive: true })
       const tempPath = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.part`
-      writeFileSync(tempPath, buffer)
-      renameSync(tempPath, target)
+      try {
+        writeFileSync(tempPath, buffer)
+        renameSync(tempPath, target)
+      } catch (err) {
+        try {
+          rmSync(tempPath, { force: true })
+        } catch {
+          /* 忽略临时文件清理失败 */
+        }
+        throw err
+      }
       return target
     }).finally(() => {
       this.assetFetchInFlight.delete(key)

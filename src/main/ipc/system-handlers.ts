@@ -98,7 +98,14 @@ export function createSystemHandlers(ctx: IpcContext): Pick<IpcHandlerMap, Syste
       return backup
     },
     'backup.list': () => database.listBackups(),
-    'backup.restore': (params) => {
+    'backup.restore': async (params) => {
+      if ((await publicBank.getStatus()).running) {
+        throw new Error('公共题库正在导入，请先取消或等待完成后再恢复备份')
+      }
+      const activeKbJob = ctx.knowledgeBuilder?.latestJob()
+      if (activeKbJob && ['queued', 'running', 'cancelling'].includes(activeKbJob.status)) {
+        throw new Error('知识工坊有正在运行的任务，请先取消或等待完成后再恢复备份')
+      }
       database.restoreBackup(params.path)
       // 恢复的数据库可能指向另一个知识库目录或不同的界面缩放：同步缩放、兜底内置库并重挂监听
       const settings = database.getAppSettings()

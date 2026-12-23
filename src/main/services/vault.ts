@@ -977,16 +977,31 @@ export class VaultService {
         warnings.push(`${relative(root, directory)}：目录嵌套超过 ${MAX_WALK_DEPTH} 层，已跳过`)
         return
       }
-      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      let entries
+      try {
+        entries = readdirSync(directory, { withFileTypes: true })
+      } catch (err) {
+        warnings.push(
+          `${relative(root, directory) || '.'}：目录无法读取，已跳过（${err instanceof Error ? err.message : String(err)}）`
+        )
+        return
+      }
+      for (const entry of entries) {
         if (entry.isSymbolicLink()) continue
         const fullPath = resolve(directory, entry.name)
-        if (!fullPath.toLowerCase().startsWith(root.toLowerCase())) continue
+        if (!isWithin(root, fullPath)) continue
         if (entry.isDirectory()) {
           if (!IGNORED_DIRECTORIES.has(entry.name)) visit(fullPath, depth + 1)
           continue
         }
         if (!entry.isFile() || extname(entry.name).toLowerCase() !== '.md') continue
-        const size = lstatSync(fullPath).size
+        let size: number
+        try {
+          size = lstatSync(fullPath).size
+        } catch {
+          warnings.push(`${relative(root, fullPath)}：文件元数据不可读，已跳过`)
+          continue
+        }
         if (size > MAX_FILE_BYTES) {
           warnings.push(`${relative(root, fullPath)}：文件超过 5 MB，已跳过`)
           continue

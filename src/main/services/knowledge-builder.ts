@@ -84,6 +84,21 @@ export {
   partitionByPublishGate
 }
 
+function killProcessTree(child: ReturnType<typeof spawn>): void {
+  try {
+    if (process.platform === 'win32' && typeof child.pid === 'number' && child.pid > 0) {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore'
+      })
+      return
+    }
+    child.kill()
+  } catch {
+    /* 忽略已退出或无权限子进程 */
+  }
+}
+
 export class KnowledgeBuilderService {
   private readonly rootDirectory: string
   private readonly jobsDirectory: string
@@ -93,6 +108,8 @@ export class KnowledgeBuilderService {
   private readonly engineManager: KnowledgeEngineManager
   private runningJobId?: string
   private startingJob = false
+  private readonly activeChildren = new Set<ReturnType<typeof spawn>>()
+  private readonly activeAiRequestIds = new Map<string, string>()
   private runningChild?: ReturnType<typeof spawn>
 
   constructor(
@@ -117,7 +134,11 @@ export class KnowledgeBuilderService {
     return {
       hasRunningJob: () => Boolean(this.runningJobId),
       setRunningChild: (child) => {
-        this.runningChild = child
+        if (child) {
+          this.activeChildren.add(child)
+          child.once('close', () => this.activeChildren.delete(child))
+          child.once('error', () => this.activeChildren.delete(child))
+        }
       },
       pipInstallWithProgress: (pythonPath, spec, base, span, phase) =>
         this.pipInstallWithProgress(pythonPath, spec, base, span, phase),
@@ -134,7 +155,16 @@ export class KnowledgeBuilderService {
     const files: KnowledgeSourceFile[] = []
     const warnings: string[] = []
     const visit = (directory: string): void => {
-      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      let entries
+      try {
+        entries = readdirSync(directory, { withFileTypes: true })
+      } catch (err) {
+        warnings.push(
+          `${relative(root, directory) || '.'}：目录无法读取，已跳过（${err instanceof Error ? err.message : String(err)}）`
+        )
+        return
+      }
+      for (const entry of entries) {
         if (files.length >= MAX_SOURCE_FILES)
           throw new Error(`原料超过 ${MAX_SOURCE_FILES} 个文件，请拆分目录后分批处理`)
         const path = resolve(directory, entry.name)
@@ -148,7 +178,13 @@ export class KnowledgeBuilderService {
           continue
         }
         if (!entry.isFile()) continue
-        const info = lstatSync(path)
+        let info
+        try {
+          info = lstatSync(path)
+        } catch {
+          warnings.push(`${relative(root, path)}：文件元数据不可读，已跳过`)
+          continue
+        }
         const extension = extname(entry.name).toLowerCase()
         let eligible = SUPPORTED_EXTENSIONS.includes(extension)
         let reason: string | undefined
@@ -244,7 +280,15 @@ export class KnowledgeBuilderService {
     span: number,
     phase: string
   ): Promise<void> {
-    return this.engineManager.runPipInstall(pythonPath, spec, source, base, span, phase)
+    return this.engineManager.runPipInstall(
+      pythonPath,
+      spec,
+      source,
+      base,
+      span,
+      phase,
+      this.engineHost().setRunningChild
+    )
   }
 
   async startJob(input: {
@@ -350,7 +394,22 @@ export class KnowledgeBuilderService {
     job.message = '正在停止，当前模型请求可能需要先结束'
     job.updatedAt = now()
     this.saveJob(job)
-    if (this.runningJobId === id && this.runningChild) this.runningChild.kill()
+    if (this.runningJobId === id) {
+      for (const [requestId, jobId] of [...this.activeAiRequestIds.entries()]) {
+        if (jobId === id) {
+          this.ai.cancelStream(requestId)
+          this.activeAiRequestIds.delete(requestId)
+        }
+      }
+      for (const child of [...this.activeChildren]) {
+        killProcessTree(child)
+        this.activeChildren.delete(child)
+      }
+      if (this.runningChild) {
+        killProcessTree(this.runningChild)
+        this.runningChild = undefined
+      }
+    }
     return this.jobView(job)
   }
 
@@ -362,12 +421,16 @@ export class KnowledgeBuilderService {
         /* 退出清理时忽略任务状态读写异常 */
       }
     }
+    for (const requestId of [...this.activeAiRequestIds.keys()]) {
+      this.ai.cancelStream(requestId)
+    }
+    this.activeAiRequestIds.clear()
+    for (const child of [...this.activeChildren]) {
+      if (!child.killed) killProcessTree(child)
+    }
+    this.activeChildren.clear()
     if (this.runningChild && !this.runningChild.killed) {
-      try {
-        this.runningChild.kill()
-      } catch {
-        /* 忽略已退出子进程 */
-      }
+      killProcessTree(this.runningChild)
     }
     this.runningChild = undefined
     this.runningJobId = undefined
@@ -637,7 +700,17 @@ export class KnowledgeBuilderService {
     this.runningJobId = id
     await executeJobPipeline(
       {
-        ai: this.ai,
+        ai: {
+          ask: async (input, timeoutMs) => {
+            const requestId = input.requestId ?? `kb-${id}-${randomUUID()}`
+            this.activeAiRequestIds.set(requestId, id)
+            try {
+              return await this.ai.ask({ ...input, requestId }, timeoutMs)
+            } finally {
+              this.activeAiRequestIds.delete(requestId)
+            }
+          }
+        },
         vaults: this.vaults,
         managedVaultDirectory: this.managedVaultDirectory,
         getConversionCache: () => this.conversionCache,
@@ -838,7 +911,11 @@ export class KnowledgeBuilderService {
       resolveSourceFile: (targetJob, file) => this.resolveSourceFile(targetJob, file),
       ocrWorkerPath: () => this.engineManager.ocrWorkerPath(),
       setRunningChild: (child) => {
-        this.runningChild = child
+        if (child) {
+          this.activeChildren.add(child)
+          child.once('close', () => this.activeChildren.delete(child))
+          child.once('error', () => this.activeChildren.delete(child))
+        }
       }
     })
   }
@@ -863,7 +940,11 @@ export class KnowledgeBuilderService {
       ocrWorkerPath: () => this.engineManager.ocrWorkerPath(),
       saveArtifact: (targetJob, artifact) => this.saveArtifact(targetJob, artifact),
       setRunningChild: (child) => {
-        this.runningChild = child
+        if (child) {
+          this.activeChildren.add(child)
+          child.once('close', () => this.activeChildren.delete(child))
+          child.once('error', () => this.activeChildren.delete(child))
+        }
       }
     })
   }

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import {
   createReadStream,
   createWriteStream,
+  existsSync,
   lstatSync,
   mkdirSync,
   realpathSync,
@@ -376,7 +377,17 @@ export async function packTarArchive(params: TarPackOptions): Promise<TarPackRes
             writtenForFile += buf.length
             if (!compressor.write(buf)) {
               reader.pause()
-              compressor.once('drain', () => reader.resume())
+              const onDrain = (): void => {
+                compressor.off('error', onCompressorError)
+                reader.resume()
+              }
+              const onCompressorError = (err: Error): void => {
+                compressor.off('drain', onDrain)
+                reader.destroy()
+                rejectFile(err)
+              }
+              compressor.once('drain', onDrain)
+              compressor.once('error', onCompressorError)
             }
           })
           reader.once('end', () => {
@@ -470,7 +481,7 @@ function parsePaxRecords(data: Buffer): { path?: string; size?: number } {
       if (key === 'path') result.path = val
       else if (key === 'size') {
         const parsedSize = Number(val)
-        if (Number.isFinite(parsedSize) && parsedSize >= 0) result.size = parsedSize
+        if (Number.isInteger(parsedSize) && parsedSize >= 0) result.size = parsedSize
       }
     }
     pos += recLen
@@ -573,6 +584,8 @@ export interface TarExtractOptions {
   signal?: AbortSignal
   limits?: TarExtractLimits
   onProgress?: (stats: TarExtractStats) => void
+  /** 拒绝解包到不允许的路径前缀或条目 */
+  allowEntry?: (relPath: string) => boolean
   /** 返回 true 的条目只读取并丢弃内容、不落盘（断点续传时跳过磁盘上已完整的文件） */
   skip?: (relPath: string, size: number) => boolean
   /** 常规文件写入前后回调（relPath 为归档内相对路径），供并发读者避开正在写入的文件 */
@@ -746,6 +759,9 @@ export async function extractTarArchive(params: TarExtractOptions): Promise<TarE
       if (isAbsolute(relPath) || !isWithin(realDestRoot, targetPath)) {
         throw new Error(`归档条目路径越界：${effectivePath}`)
       }
+      if (params.allowEntry && !params.allowEntry(relPath)) {
+        throw new Error(`归档包含不允许的条目路径：${relPath}`)
+      }
 
       if (typeflag === '5') {
         ensureSafeDir(targetPath)
@@ -763,6 +779,13 @@ export async function extractTarArchive(params: TarExtractOptions): Promise<TarE
       }
 
       ensureSafeDir(dirname(targetPath))
+      // 拒绝覆盖已存在的符号链接或目录，防归档覆盖越界或损坏目录
+      if (existsSync(targetPath)) {
+        const existingStat = lstatSync(targetPath)
+        if (existingStat.isSymbolicLink() || existingStat.isDirectory()) {
+          throw new Error(`目标位置为符号链接或目录，已拒绝覆盖：${relPath}`)
+        }
+      }
       const writePath = params.atomic ? `${targetPath}.${process.pid}.${entries}.part` : targetPath
       params.onEntry?.(relPath, 'start')
       await new Promise<void>((resolveWrite, rejectWrite) => {
@@ -778,12 +801,10 @@ export async function extractTarArchive(params: TarExtractOptions): Promise<TarE
           out.destroy()
           void closedPromise.then(() => {
             // 等文件句柄关闭后再清理临时文件，避免 Windows EBUSY；即使删除失败也不能阻断 reject
-            if (params.atomic) {
-              try {
-                rmSync(writePath, { force: true })
-              } catch {
-                /* 后续清理或覆盖写入会兜底移除 */
-              }
+            try {
+              rmSync(writePath, { force: true })
+            } catch {
+              /* 后续清理或覆盖写入会兜底移除 */
             }
             rejectWrite(err)
           })

@@ -305,9 +305,23 @@ async function initialize(): Promise<void> {
       const sidecar = `${databasePath}${suffix}`
       if (existsSync(sidecar)) rmSync(sidecar)
     }
-    if (existsSync(databasePath))
-      renameSync(databasePath, join(dataDirectory, `workbench.pre-migration-${Date.now()}.sqlite`))
-    renameSync(pendingImport, databasePath)
+    let movedOriginalTo: string | undefined
+    if (existsSync(databasePath)) {
+      movedOriginalTo = join(dataDirectory, `workbench.pre-migration-${Date.now()}.sqlite`)
+      renameSync(databasePath, movedOriginalTo)
+    }
+    try {
+      renameSync(pendingImport, databasePath)
+    } catch (error) {
+      if (movedOriginalTo && existsSync(movedOriginalTo) && !existsSync(databasePath)) {
+        try {
+          renameSync(movedOriginalTo, databasePath)
+        } catch {
+          /* 回滚失败时保留备份文件供手动恢复 */
+        }
+      }
+      throw error
+    }
   }
   database = new DatabaseService(databasePath, dataDirectory, backupDirectory)
   migration = new MigrationService(database, dataDirectory)

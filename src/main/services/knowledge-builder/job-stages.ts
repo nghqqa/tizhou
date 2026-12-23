@@ -7,7 +7,7 @@ import {
   rmSync,
   statSync
 } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import type {
   ImportCapability,
   KnowledgeBuildFile,
@@ -73,6 +73,7 @@ import {
 } from './constants'
 import {
   buildArtifactEvidence,
+  atomicWriteFile,
   candidateMarkdown,
   chunkText,
   compact,
@@ -85,7 +86,7 @@ import {
 } from './markdown-helpers'
 
 export interface JobPipelineHost {
-  ai: AiService
+  ai: Pick<AiService, 'ask'>
   vaults: VaultService
   managedVaultDirectory: string
   getConversionCache: () => ConversionCache
@@ -131,21 +132,43 @@ function sourceImagesDir(rawPath: string): string {
   return join(sourceWorkDir(rawPath), 'images')
 }
 
-/** 任务级旧路径镜像：raw/<sourceId>.md 与 raw/images/ 是既有契约路径，发布
- *  （knowledge-builder.publish 从 raw/images 拷贝图片资产）与审核页图片解析
- *  （以 raw/<sourceId>.md 所在目录解析 images/ 相对引用）仍在读取；管线自身不再读它们。 */
-function mirrorToLegacyPaths(workPath: string, rawPath: string): void {
-  copyFileSync(workPath, rawPath)
+/** 任务级旧路径镜像：按 sourceId 给镜像图片加前缀并重写 Markdown 相对引用，避免同批多 PDF 同名图互相覆盖。
+ *  返回重写后的 Markdown（与 rawPath 落盘内容一致），供下游直接沿用避免引用与镜像文件名错配裂图。 */
+export function mirrorToLegacyPaths(workPath: string, rawPath: string): string {
+  const sourceId = basename(rawPath, extname(rawPath))
   const imagesDir = sourceImagesDir(rawPath)
-  if (!existsSync(imagesDir)) return
+  const renamed = new Map<string, string>()
+  if (existsSync(imagesDir)) {
+    try {
+      const legacyImagesDir = join(dirname(rawPath), 'images')
+      mkdirSync(legacyImagesDir, { recursive: true })
+      for (const entry of readdirSync(imagesDir, { withFileTypes: true })) {
+        if (!entry.isFile()) continue
+        const prefixed = entry.name.startsWith(`${sourceId}-`)
+          ? entry.name
+          : `${sourceId}-${entry.name}`
+        copyFileSync(join(imagesDir, entry.name), join(legacyImagesDir, prefixed))
+        if (prefixed !== entry.name) renamed.set(entry.name, prefixed)
+      }
+    } catch {
+      // 镜像失败只影响旧路径上的图片附件，不阻塞文本管线
+    }
+  }
+  if (renamed.size === 0) {
+    copyFileSync(workPath, rawPath)
+    return readFileSync(workPath, 'utf8')
+  }
   try {
-    const legacyImagesDir = join(dirname(rawPath), 'images')
-    mkdirSync(legacyImagesDir, { recursive: true })
-    for (const entry of readdirSync(imagesDir, { withFileTypes: true }))
-      if (entry.isFile())
-        copyFileSync(join(imagesDir, entry.name), join(legacyImagesDir, entry.name))
+    let md = readFileSync(workPath, 'utf8')
+    md = md.replace(/images\/([^)\s"'?#]+)/g, (match, name: string) => {
+      const mapped = renamed.get(name)
+      return mapped ? `images/${mapped}` : match
+    })
+    atomicWriteFile(rawPath, md)
+    return md
   } catch {
-    // 镜像失败只影响旧路径上的图片附件，不阻塞文本管线
+    copyFileSync(workPath, rawPath)
+    return readFileSync(workPath, 'utf8')
   }
 }
 
@@ -333,9 +356,9 @@ async function convertAndCacheSourceFile(
     : useStructured
       ? '结构解析完成（表格还原 / 图形保真）'
       : 'Markdown 转换完成'
-  mirrorToLegacyPaths(workPath, rawPath)
+  const mirroredRaw = mirrorToLegacyPaths(workPath, rawPath).trim()
   host.saveJob(job)
-  return { raw, useStructured }
+  return { raw: mirroredRaw, useStructured }
 }
 
 function classifyDirectFile(params: {
@@ -999,9 +1022,11 @@ async function organizeChunksWithAi(
       batchTags: job.options.tags,
       customInstruction: job.options.instruction || ''
     })
+    const requestId = `kb-${job.id}-${file.sourceId}-${index}`
     const extracted = await host.ai.ask(
       {
         purpose: 'knowledge',
+        requestId,
         messages: [
           { role: 'system', content: FEATURE_PROMPTS.knowledgeExtract },
           { role: 'user', content: `${context}\n${sourceEnvelope(file.relativePath, chunk)}` }
@@ -1011,9 +1036,11 @@ async function organizeChunksWithAi(
     )
     let payload = jsonObject(extracted.content)
     if (job.options.quality === 'high') {
+      if (host.loadJob(job.id).cancelRequested) break
       const reviewed = await host.ai.ask(
         {
           purpose: 'knowledge',
+          requestId: `${requestId}-review`,
           messages: [
             { role: 'system', content: FEATURE_PROMPTS.knowledgeReview },
             {

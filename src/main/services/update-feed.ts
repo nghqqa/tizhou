@@ -14,8 +14,11 @@ export const GITHUB_LATEST_API = 'https://api.github.com/repos/nghqqa/tizhou/rel
 export const CNB_PROBE_TIMEOUT_MS = 4000
 export const GITHUB_PROBE_TIMEOUT_MS = 3000
 
+const SAFE_TAG_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+
 /** 由 release tag 构造 cnb 下载目录（tag 保留 v 前缀，如 v1.0.9） */
 export function cnbFeedUrlFromTag(tag: string): string {
+  if (!SAFE_TAG_RE.test(tag)) throw new Error(`非法的更新版本标签：${JSON.stringify(tag)}`)
   return `${CNB_DOWNLOAD_BASE}/${tag}`
 }
 

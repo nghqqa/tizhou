@@ -277,7 +277,9 @@ export class MigrationService {
   ) {}
 
   exportTo(targetPath: string): { message: string } {
-    const vaults = this.database.listVaults().filter((vault) => !vault.isBuiltin)
+    const vaults = this.database
+      .listVaults()
+      .filter((vault) => !vault.isBuiltin && !vault.readOnly)
     const root = resolve(targetPath)
     if (!existsSync(root)) mkdirSync(root, { recursive: true })
     // 同名知识库（不同父目录下的同名目录）会在导出时互相覆盖——拒绝而不是丢数据
@@ -389,53 +391,88 @@ export class MigrationService {
       // 各被迁移知识库的题目引用重映射规则，库表重映射后在同一事务内套用到 JSON 内嵌引用
       const questionRefContexts: QuestionRefContext[] = []
       try {
+        // 阶段 A：先将所有发生变更的旧 ID/前缀改为唯一临时前缀，彻底避免多库互换 ID 时互相覆盖串改
+        const stagedRenames: Array<{
+          vault: (typeof manifest.vaults)[number]
+          newPath: string
+          newId: string
+          oldIds: Array<{ oldId: string; tempId: string }>
+        }> = []
+        let remapSeq = 0
         for (const vault of manifest.vaults) {
           const newPath = join(vaultRoot, vault.name)
           const oldId = vaultIdForPath(vault.path)
           const newId = vaultIdForPath(newPath)
-          const oldIds = new Set<string>([oldId])
+          const oldIdSet = new Set<string>([oldId])
           const matchedRows = db
             .prepare('SELECT id FROM vault_registry WHERE id=? OR path=? OR lower(path)=lower(?)')
             .all(oldId, vault.path, vault.path) as Array<{ id: string }>
           for (const row of matchedRows) {
-            if (row.id) oldIds.add(String(row.id))
+            if (row.id) oldIdSet.add(String(row.id))
           }
-          db.prepare(
-            'UPDATE vault_registry SET id=?, path=? WHERE id=? OR path=? OR lower(path)=lower(?)'
-          ).run(newId, newPath, oldId, vault.path, vault.path)
-
-          for (const candidateOldId of oldIds) {
+          const remapEntries: Array<{ oldId: string; tempId: string }> = []
+          for (const candidateOldId of oldIdSet) {
             if (candidateOldId !== newId) {
-              for (const table of ['questions', 'documents', 'vault_snapshots']) {
-                db.prepare(`UPDATE ${table} SET vault_id=? WHERE vault_id=?`).run(
-                  newId,
-                  candidateOldId
-                )
-              }
-              const oldPrefix = `${candidateOldId}:`
-              const newPrefix = `${newId}:`
-              for (const [table, column] of [
-                ['questions', 'id'],
-                ['documents', 'id'],
-                ['attempts', 'question_id'],
-                ['wrong_questions', 'question_id'],
-                ['review_tasks', 'question_id'],
-                ['favorites', 'question_id'],
-                ['user_notes', 'question_id'],
-                ['constructed_drafts', 'prompt_id'],
-                ['constructed_attempts', 'prompt_id'],
-                ['ai_conversations', 'question_id'],
-                ['study_snippets', 'source_doc_id'],
-                ['ai_training_attempts', 'source_question_id']
-              ] as const) {
-                if (!columnsOf(table).has(column)) continue
-                db.prepare(
-                  `UPDATE ${table} SET ${column} = ? || substr(${column}, ?) WHERE substr(${column}, 1, ?) = ?`
-                ).run(newPrefix, oldPrefix.length + 1, oldPrefix.length, oldPrefix)
-              }
+              remapSeq += 1
+              const tempId = `__mig_tmp_${remapSeq}_${newId}`
+              remapEntries.push({ oldId: candidateOldId, tempId })
             }
           }
+          stagedRenames.push({ vault, newPath, newId, oldIds: remapEntries })
+        }
 
+        const remapPrefixAcrossTables = (fromId: string, toId: string): void => {
+          for (const table of ['questions', 'documents', 'vault_snapshots']) {
+            db!.prepare(`UPDATE ${table} SET vault_id=? WHERE vault_id=?`).run(toId, fromId)
+          }
+          const fromPrefix = `${fromId}:`
+          const toPrefix = `${toId}:`
+          for (const [table, column] of [
+            ['questions', 'id'],
+            ['documents', 'id'],
+            ['attempts', 'question_id'],
+            ['wrong_questions', 'question_id'],
+            ['review_tasks', 'question_id'],
+            ['favorites', 'question_id'],
+            ['user_notes', 'question_id'],
+            ['constructed_drafts', 'prompt_id'],
+            ['constructed_attempts', 'prompt_id'],
+            ['ai_conversations', 'question_id'],
+            ['study_snippets', 'source_doc_id'],
+            ['ai_training_attempts', 'source_question_id']
+          ] as const) {
+            if (!columnsOf(table).has(column)) continue
+            db!
+              .prepare(
+                `UPDATE ${table} SET ${column} = ? || substr(${column}, ?) WHERE substr(${column}, 1, ?) = ?`
+              )
+              .run(toPrefix, fromPrefix.length + 1, fromPrefix.length, fromPrefix)
+          }
+        }
+
+        // 先把所有旧 ID 落到唯一临时 ID
+        for (const item of stagedRenames) {
+          for (const { oldId, tempId } of item.oldIds) {
+            db.prepare('UPDATE vault_registry SET id=? WHERE id=?').run(tempId, oldId)
+            remapPrefixAcrossTables(oldId, tempId)
+          }
+        }
+        // 阶段 B：再将临时 ID 一次性映射为最终目标 ID 与新路径
+        for (const item of stagedRenames) {
+          const { vault, newPath, newId, oldIds } = item
+          for (const { tempId } of oldIds) {
+            db.prepare('UPDATE vault_registry SET id=?, path=? WHERE id=?').run(newId, newPath, tempId)
+            remapPrefixAcrossTables(tempId, newId)
+          }
+          if (oldIds.length === 0) {
+            db.prepare(
+              'UPDATE vault_registry SET id=?, path=? WHERE id=? OR path=? OR lower(path)=lower(?)'
+            ).run(newId, newPath, newId, vault.path, vault.path)
+          }
+          const oldIdsSet = new Set<string>([
+            vaultIdForPath(vault.path),
+            ...oldIds.map((entry) => entry.oldId)
+          ])
           const oldBase = vault.path.replace(/[/\\]+$/, '')
           const oldBaseLower = oldBase.toLowerCase()
           // 题库根目录下的绝对路径改写为新题库下的同一相对位置（大小写与分隔符不敏感）；
@@ -465,8 +502,10 @@ export class MigrationService {
               if (rewritten !== undefined) updateFilePath.run(rewritten, row.id)
             }
           }
+          const oldIdsForCtx = oldIdsSet
+          void oldIdsForCtx
 
-          const staleOldIds = [...oldIds].filter((candidate) => candidate !== newId)
+          const staleOldIds = [...oldIdsSet].filter((candidate) => candidate !== newId)
           if (staleOldIds.length > 0)
             questionRefContexts.push({ oldIds: staleOldIds, newId, rewriteFilePath })
         }

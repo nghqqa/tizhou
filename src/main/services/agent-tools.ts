@@ -918,9 +918,12 @@ export function executeApprovedAction(
     }
 
     case 'enqueue_review': {
-      const questionIds = asStringArray(payload.questionIds)
+      const questionIds = asStringArray(payload.questionIds).slice(0, 100)
       if (!questionIds.length) throw new Error('缺少待入队题目 ID')
-      const reason = typeof payload.reason === 'string' ? payload.reason : 'AI 教练建议复习'
+      const reason =
+        typeof payload.reason === 'string'
+          ? payload.reason.trim().slice(0, 200) || 'AI 教练建议复习'
+          : 'AI 教练建议复习'
       const res = database.enqueueReviewQuestions(questionIds, reason)
       return {
         ok: true,
@@ -931,7 +934,8 @@ export function executeApprovedAction(
 
     case 'save_note': {
       const questionId = typeof payload.questionId === 'string' ? payload.questionId.trim() : ''
-      const content = typeof payload.content === 'string' ? payload.content.trim() : ''
+      const content =
+        typeof payload.content === 'string' ? payload.content.trim().slice(0, 20_000) : ''
       const mode = payload.mode === 'replace' ? 'replace' : 'append'
       if (!questionId || !content) throw new Error('笔记参数不完整')
       const existing = database.getNote(questionId).trim()
@@ -939,7 +943,7 @@ export function executeApprovedAction(
         mode === 'append' && existing
           ? existing.includes(content)
             ? existing
-            : `${existing}\n\n${content}`
+            : `${existing}\n\n${content}`.slice(0, 40_000)
           : content
       database.saveNote(questionId, finalText)
       return {
@@ -950,9 +954,12 @@ export function executeApprovedAction(
     }
 
     case 'save_memory': {
-      const category = typeof payload.category === 'string' ? payload.category : '综合规律'
-      const content = typeof payload.content === 'string' ? payload.content : ''
-      const evidence = typeof payload.evidence === 'string' ? payload.evidence : ''
+      const category =
+        typeof payload.category === 'string' ? payload.category.trim().slice(0, 40) || '综合规律' : '综合规律'
+      const content =
+        typeof payload.content === 'string' ? payload.content.trim().slice(0, 500) : ''
+      const evidence =
+        typeof payload.evidence === 'string' ? payload.evidence.trim().slice(0, 500) : ''
       const saved = database.saveLearnerMemory({
         category,
         content,
@@ -971,6 +978,8 @@ export function executeApprovedAction(
       if (!rawPlan || !Array.isArray(rawPlan.items)) throw new Error('缺少学习计划载荷')
       const saved = database.savePlan({
         ...rawPlan,
+        title: String(rawPlan.title ?? '学习计划').trim().slice(0, 120) || '学习计划',
+        items: rawPlan.items.slice(0, 30),
         status: 'active',
         startDate: new Date().toISOString()
       })

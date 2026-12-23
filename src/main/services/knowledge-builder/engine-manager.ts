@@ -419,7 +419,8 @@ export class KnowledgeEngineManager {
     source: PipSource,
     base: number,
     span: number,
-    phase: string
+    phase: string,
+    setRunningChild?: (child?: ReturnType<typeof spawn>) => void
   ): Promise<void> {
     return new Promise<void>((resolvePromise, reject) => {
       const child = spawn(
@@ -431,6 +432,7 @@ export class KnowledgeEngineManager {
           env: { ...process.env, PIP_NO_INPUT: '1', PYTHONUTF8: '1' }
         }
       )
+      setRunningChild?.(child)
       let stderr = ''
       let stdoutTail = ''
       let buffer = ''
@@ -466,10 +468,12 @@ export class KnowledgeEngineManager {
       })
       child.once('error', (error) => {
         clearTimeout(timer)
+        setRunningChild?.(undefined)
         reject(error)
       })
       child.once('close', (code) => {
         clearTimeout(timer)
+        setRunningChild?.(undefined)
         if (code === 0) return resolvePromise()
         const output = [stderr.trim(), stdoutTail.trim()].filter(Boolean).join('\n')
         reject(new PipSourceFailure(output || `pip 进程退出码 ${code ?? '未知'}`))
@@ -584,6 +588,7 @@ export class KnowledgeEngineManager {
       setRunningChild(child)
       let stderr = ''
       let stdoutBuffer = ''
+      let lastSaveAt = 0
       const timer = setTimeout(() => child.kill(), 45 * 60_000)
       child.stdout.setEncoding('utf8')
       child.stdout.on('data', (chunk: string) => {
@@ -600,7 +605,11 @@ export class KnowledgeEngineManager {
           if (payload.type === 'progress') {
             const source = payload.source === 'text-layer' ? '文字层' : 'OCR'
             file.message = `第 ${payload.page}/${payload.total} 页 · ${source}`
-            onProgressSave()
+            const nowMs = Date.now()
+            if (payload.page === payload.total || nowMs - lastSaveAt >= 500) {
+              lastSaveAt = nowMs
+              onProgressSave()
+            }
           }
         }
       })
