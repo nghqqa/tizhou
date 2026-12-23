@@ -192,7 +192,7 @@ export function getDashboard(db: DatabaseSync): DashboardData {
   const recentRows = db
     .prepare(
       `SELECT a.id, a.question_id, a.correct, a.created_at, q.stem
-      FROM attempts a LEFT JOIN questions q ON q.id=a.question_id ORDER BY a.created_at DESC LIMIT 8`
+      FROM attempts a LEFT JOIN questions q ON q.id=a.question_id ORDER BY a.created_at DESC, a.rowid DESC LIMIT 8`
     )
     .all() as Row[]
   const activityRows = db

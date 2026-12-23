@@ -35,7 +35,7 @@ dist-v1010/
 dist-v1012/
 启动题舟-新构建.bat
 e2e-artifacts/
-fixtures/
+/fixtures/
 rc-evidence/
 SHA256SUMS.txt
 
