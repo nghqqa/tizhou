@@ -45,6 +45,12 @@ export function createInsightsAiHandlers(
     'diagnosis.get': () => study.getDiagnosis(),
     'plan.preview': (params) => study.previewPlan(params),
     'plan.apply': (params) => {
+      if (Buffer.byteLength(JSON.stringify(params.plan ?? {}), 'utf8') > 128 * 1024) {
+        throw new Error('学习计划载荷超过 128 KB 上限')
+      }
+      if (Array.isArray(params.plan?.items) && params.plan.items.length > 200) {
+        throw new Error('学习计划项不能超过 200 条')
+      }
       const plan: LearningPlan = {
         ...params.plan,
         status: 'active',

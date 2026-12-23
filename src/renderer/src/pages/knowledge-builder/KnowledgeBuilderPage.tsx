@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Switch } from '@fluentui/react-components'
 import { FolderOpenIcon, SparkleIcon } from '@phosphor-icons/react'
 import { matchesSearchTerms } from '@shared/search'
@@ -72,6 +72,16 @@ export function KnowledgeBuilderPage(): React.JSX.Element {
   const PAGE_SIZE = 50
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const activePollRef = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    return () => {
+      if (activePollRef.current !== undefined) {
+        window.clearInterval(activePollRef.current)
+        activePollRef.current = undefined
+      }
+    }
+  }, [])
   // VLM 按页精校（可选，默认关闭）：开关状态 + 精校建议 + 正文编辑器
   const [vlmConfig, setVlmConfig] = useState<VlmConfigView>()
   const [vlmSuggestion, setVlmSuggestion] = useState<VlmProofreadSuggestion>()
@@ -135,12 +145,14 @@ export function KnowledgeBuilderPage(): React.JSX.Element {
         .then(setEngine)
         .catch(() => undefined)
     }, 1200)
+    activePollRef.current = poll
     try {
       setEngine(await invoke({ method: 'knowledgeBuilder.engine.install' }))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '转换引擎安装失败')
     } finally {
       window.clearInterval(poll)
+      if (activePollRef.current === poll) activePollRef.current = undefined
       setBusy('')
     }
   }
@@ -155,6 +167,7 @@ export function KnowledgeBuilderPage(): React.JSX.Element {
         .then(setEngine)
         .catch(() => undefined)
     }, 1200)
+    activePollRef.current = poll
     try {
       setEngine(
         await invoke<KnowledgeEngineStatus>({
@@ -175,6 +188,7 @@ export function KnowledgeBuilderPage(): React.JSX.Element {
         .catch(() => undefined)
     } finally {
       window.clearInterval(poll)
+      if (activePollRef.current === poll) activePollRef.current = undefined
       setBusy('')
     }
   }

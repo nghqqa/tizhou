@@ -66,13 +66,18 @@ function loadMathBundle(): Promise<MathPluginBundle> {
       import('remark-math'),
       import('rehype-katex'),
       import('katex/dist/katex.min.css')
-    ]).then(([remarkMathMod, rehypeKatexMod]) => {
-      cachedMathBundle = {
-        remarkPlugins: [remarkGfm, remarkMathMod.default],
-        rehypePlugins: [...BASE_REHYPE_PLUGINS, rehypeKatexMod.default]
-      }
-      return cachedMathBundle
-    })
+    ])
+      .then(([remarkMathMod, rehypeKatexMod]) => {
+        cachedMathBundle = {
+          remarkPlugins: [remarkGfm, remarkMathMod.default],
+          rehypePlugins: [...BASE_REHYPE_PLUGINS, rehypeKatexMod.default]
+        }
+        return cachedMathBundle
+      })
+      .catch((error) => {
+        mathBundlePromise = null
+        throw error
+      })
   }
   return mathBundlePromise
 }
@@ -106,11 +111,12 @@ function HttpAssetImage(props: {
   alt?: string
   sourceFilePath?: string
 }): React.JSX.Element {
-  // 只记录加载失败的 src：换图后自动脱离旧错误态，不残留
-  const [failure, setFailure] = useState<{ src: string } | null>(null)
-  // 远程取不到时改用的本地缓存地址（离线题包存在 IndexedDB 里的图）
-  const [fallback, setFallback] = useState<{ src: string; url: string } | null>(null)
   const { src, alt, sourceFilePath } = props
+  const assetKey = `${sourceFilePath ?? ''}\n${src ?? ''}`
+  // 只记录加载失败的 assetKey（包含 sourceFilePath）：换题/换图后自动脱离旧错误态，防止同名图串图
+  const [failure, setFailure] = useState<{ key: string } | null>(null)
+  // 远程取不到时改用的本地缓存地址（离线题包存在 IndexedDB 里的图）
+  const [fallback, setFallback] = useState<{ key: string; url: string } | null>(null)
   const isFormula = isFormulaAssetPath(src)
   const formulaClass = isFormula ? 'tz-formula-img' : undefined
   const handleZoom = (url: string) => (event: React.MouseEvent<HTMLImageElement>) => {
@@ -121,7 +127,7 @@ function HttpAssetImage(props: {
     openImageLightbox(url, alt ?? '')
   }
   if (!src) return <span className="muted">正在读取图片：{alt || '未命名图片'}</span>
-  if (failure?.src === src) return <span className="muted">图片不可用：{alt || src}</span>
+  if (failure?.key === assetKey) return <span className="muted">图片不可用：{alt || src}</span>
   if (src.startsWith('data:image/')) {
     return (
       <img
@@ -131,7 +137,7 @@ function HttpAssetImage(props: {
         title={isFormula ? undefined : '点击放大查看'}
         loading="lazy"
         onClick={handleZoom(src)}
-        onError={() => setFailure({ src })}
+        onError={() => setFailure({ key: assetKey })}
       />
     )
   }
@@ -139,7 +145,7 @@ function HttpAssetImage(props: {
     return <span className="muted">图片不可用：{alt || src}</span>
   }
   const remoteUrl = getTransport().resolveAssetUrl(sourceFilePath, src)
-  const imageUrl = fallback?.src === src ? fallback.url : remoteUrl
+  const imageUrl = fallback?.key === assetKey ? fallback.url : remoteUrl
   return (
     <img
       className={formulaClass}
@@ -151,8 +157,8 @@ function HttpAssetImage(props: {
       onError={() => {
         // 断网时传输层已经直接给了本地地址；这里兜住「浏览器报告在线但远程其实取不到」的情况
         const cached = getOfflineStore()?.cachedAssetUrl(remoteUrl, true)
-        if (cached && cached !== imageUrl) setFallback({ src, url: cached })
-        else setFailure({ src })
+        if (cached && cached !== imageUrl) setFallback({ key: assetKey, url: cached })
+        else setFailure({ key: assetKey })
       }}
     />
   )
@@ -238,9 +244,13 @@ export function MarkdownContent(props: {
       return
     }
     let cancelled = false
-    void loadMathBundle().then((bundle) => {
-      if (!cancelled) setMathBundle(bundle)
-    })
+    void loadMathBundle()
+      .then((bundle) => {
+        if (!cancelled) setMathBundle(bundle)
+      })
+      .catch(() => {
+        // 公式包加载失败时退回纯 Markdown，下次需要公式时会自动重试
+      })
     return () => {
       cancelled = true
     }

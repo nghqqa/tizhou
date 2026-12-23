@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button, Spinner } from '@fluentui/react-components'
 import { SparkleIcon } from '@phosphor-icons/react'
@@ -64,13 +64,34 @@ export function AiTrainingPage(): React.JSX.Element {
   const [history, setHistory] = useState<AiTrainingRecord[]>([])
   const [expandedHistoryId, setExpandedHistoryId] = useState('')
   const [busy, setBusy] = useState(false)
+  const [phase, setPhase] = useState('')
   const [error, setError] = useState('')
+  const genSeqRef = useRef(0)
   useEffect(() => {
-    void invoke<AiTrainingRecord[]>({ method: 'aiTraining.history' }).then(setHistory)
+    let cancelled = false
+    void invoke<AiTrainingRecord[]>({ method: 'aiTraining.history' })
+      .then((list) => {
+        if (!cancelled) setHistory(list)
+      })
+      .catch(() => {
+        /* 历史加载失败不阻塞生成 */
+      })
+    return () => {
+      cancelled = true
+      genSeqRef.current += 1
+    }
   }, [])
 
+  function cancelGenerate(): void {
+    genSeqRef.current += 1
+    setBusy(false)
+    setPhase('')
+  }
+
   async function generate(): Promise<void> {
+    const seq = (genSeqRef.current += 1)
     setBusy(true)
+    setPhase('抽取薄弱原题中…')
     setError('')
     setVariant(undefined)
     setRecord(undefined)
@@ -80,9 +101,11 @@ export function AiTrainingPage(): React.JSX.Element {
         method: 'practice.select',
         params: { mode: 'adaptive', count: 1, filter: { subject: 'xingce' } }
       })
+      if (genSeqRef.current !== seq) return
       const selectedSource = questions[0]
       if (!selectedSource) throw new Error('当前知识库没有可用于变式训练的行测题')
       setSource(selectedSource)
+      setPhase('生成变式题初稿中…')
       const response = await invoke<AiAskResult>({
         method: 'ai.ask',
         params: {
@@ -110,7 +133,9 @@ export function AiTrainingPage(): React.JSX.Element {
           ]
         }
       })
+      if (genSeqRef.current !== seq) return
       const draft = parseVariant(response.content, selectedSource.id)
+      setPhase('终审校验变式题质量中…')
       const review = await invoke<AiAskResult>({
         method: 'ai.ask',
         params: {
@@ -134,11 +159,17 @@ export function AiTrainingPage(): React.JSX.Element {
           ]
         }
       })
+      if (genSeqRef.current !== seq) return
       setVariant(parseVariant(review.content, selectedSource.id))
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '变式题生成失败')
+      if (genSeqRef.current === seq) {
+        setError(cause instanceof Error ? cause.message : '变式题生成失败')
+      }
     } finally {
-      setBusy(false)
+      if (genSeqRef.current === seq) {
+        setBusy(false)
+        setPhase('')
+      }
     }
   }
 
@@ -163,14 +194,20 @@ export function AiTrainingPage(): React.JSX.Element {
         title="AI 变式训练"
         description="从当前薄弱模块抽取原题，再生成同考点新情境。每次结果单独保存，不混入官方题库。"
         actions={
-          <Button
-            appearance="primary"
-            icon={<SparkleIcon />}
-            disabled={busy || !canUseModel(ai)}
-            onClick={() => void generate()}
-          >
-            {busy ? '生成中' : '生成变式题'}
-          </Button>
+          busy ? (
+            <Button appearance="secondary" onClick={cancelGenerate}>
+              {phase || '生成中'} · 取消
+            </Button>
+          ) : (
+            <Button
+              appearance="primary"
+              icon={<SparkleIcon />}
+              disabled={!canUseModel(ai)}
+              onClick={() => void generate()}
+            >
+              生成变式题
+            </Button>
+          )
         }
       />
       {!canUseModel(ai) ? (

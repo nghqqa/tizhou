@@ -64,9 +64,17 @@ export function QuestionLibraryView({
   const [error, setError] = useState('')
 
   useEffect(() => {
+    let cancelled = false
     void invoke<Category[]>({ method: 'vault.categories', params: {} })
-      .then(setCategories)
-      .catch(() => setCategories([]))
+      .then((list) => {
+        if (!cancelled) setCategories(list)
+      })
+      .catch(() => {
+        if (!cancelled) setCategories([])
+      })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   useEffect(() => {
@@ -93,7 +101,11 @@ export function QuestionLibraryView({
         setNoteDrafts((prev) => {
           const next = { ...prev }
           for (const row of rows) {
-            if (!(row.question.id in next)) next[row.question.id] = row.note
+            if (savingNoteId !== row.question.id && prev[row.question.id] === undefined) {
+              next[row.question.id] = row.note
+            } else if (savingNoteId !== row.question.id && prev[row.question.id] !== row.note) {
+              next[row.question.id] = row.note
+            }
           }
           return next
         })

@@ -57,12 +57,19 @@ import {
 
 /** 分库模式下全体用户共用同一份只读题库连接：派生哈希与孤题集合全进程只计算并缓存一次（<2 MB） */
 const catalogPoolDerivedCache = new WeakMap<DatabaseSync, PoolDerivedCache>()
+/** 分库模式下按 catalogDb 共享 facets 与 shenlunQuality 缓存，避免每用户重复扫描题库 */
+const catalogFacetsCache = new WeakMap<DatabaseSync, Map<string, QuestionFacets>>()
+const catalogShenlunQualityCache = new WeakMap<DatabaseSync, Map<string, ShenlunQualityEntry>>()
 
 export function clearVaultQueryCaches(caches: VaultQueryCaches, db?: DatabaseSync): void {
   caches.facets.clear()
   caches.shenlunQuality = null
   caches.poolDerived = null
-  if (db) catalogPoolDerivedCache.delete(db)
+  if (db) {
+    catalogPoolDerivedCache.delete(db)
+    catalogFacetsCache.delete(db)
+    catalogShenlunQualityCache.delete(db)
+  }
 }
 
 export function upsertVault(db: DatabaseSync, vault: VaultInfo, active = true): void {
@@ -580,6 +587,8 @@ function getShenlunQualityMap(
   db: DatabaseSync,
   caches: VaultQueryCaches
 ): Map<string, ShenlunQualityEntry> {
+  const shared = catalogShenlunQualityCache.get(db)
+  if (shared) return shared
   if (caches.shenlunQuality) return caches.shenlunQuality
   const map = new Map<string, ShenlunQualityEntry>()
   const rows = db
@@ -600,6 +609,7 @@ function getShenlunQualityMap(
       hasReferenceAnswer: report.hasReferenceAnswer
     })
   }
+  catalogShenlunQualityCache.set(db, map)
   caches.shenlunQuality = map
   return map
 }
@@ -1161,7 +1171,10 @@ export function listPaperProgressMatrix(db: DatabaseSync, subject?: Subject): Pa
     }
   }
   const examRows = db
-    .prepare('SELECT * FROM exam_sessions ORDER BY updated_at DESC LIMIT 500')
+    .prepare(
+      `SELECT id, title, subject, started_at, updated_at, finished_at, duration_minutes, status, score
+       FROM exam_sessions ORDER BY updated_at DESC LIMIT 500`
+    )
     .all() as Row[]
   const examsByKey = new Map<
     string,
@@ -1376,7 +1389,12 @@ export function getQuestionFacets(
   region?: string
 ): QuestionFacets {
   const cacheKey = `${subject ?? ''}::${region?.trim() ?? ''}`
-  const cached = caches.facets.get(cacheKey)
+  let bucket = catalogFacetsCache.get(db)
+  if (!bucket) {
+    bucket = new Map()
+    catalogFacetsCache.set(db, bucket)
+  }
+  const cached = bucket.get(cacheKey) ?? caches.facets.get(cacheKey)
   if (cached) return cached
 
   const subjectClause = subject ? 'AND q.subject=?' : ''
@@ -1432,6 +1450,7 @@ export function getQuestionFacets(
     regionCounts,
     papers: read('paper', paperRegionClause, paperRegionParams) as string[]
   }
+  bucket.set(cacheKey, result)
   caches.facets.set(cacheKey, result)
   return result
 }
@@ -1478,20 +1497,37 @@ export function normalizeActiveVaultRegions(
 export function findSimilarQuestions(db: DatabaseSync, questionId: string, limit = 5): Question[] {
   const source = getQuestion(db, questionId)
   if (!source) return []
-  const candidates = listQuestions(db, { subject: source.subject, limit: 2000 }).filter(
-    (question) => question.id !== source.id
-  )
+  const rows = db
+    .prepare(
+      `SELECT q.id, q.category, q.tags_json, q.difficulty
+       FROM questions q JOIN vault_registry v ON v.id = q.vault_id
+       WHERE v.active = 1 AND q.subject = ? AND q.id != ?
+       ORDER BY q.year DESC, q.category, q.id LIMIT 2000`
+    )
+    .all(source.subject, source.id) as Row[]
   const sourceTags = new Set(source.tags)
-  return candidates
-    .map((question) => ({
-      question,
-      score:
-        (question.category === source.category ? 10 : 0) +
-        question.tags.filter((tag) => sourceTags.has(tag)).length * 3 -
-        Math.abs(question.difficulty - source.difficulty)
-    }))
+  const cap = Math.max(1, Math.min(20, Number.isFinite(limit) ? Math.round(limit) : 5))
+  const topIds = rows
+    .map((row) => {
+      const tags = parseJson<string[]>(row.tags_json, [])
+      const difficulty = Math.max(1, Math.min(5, numberValue(row.difficulty)))
+      return {
+        id: String(row.id),
+        score:
+          (String(row.category) === source.category ? 10 : 0) +
+          tags.filter((tag) => sourceTags.has(tag)).length * 3 -
+          Math.abs(difficulty - source.difficulty)
+      }
+    })
     .filter((item) => item.score > 0)
-    .sort((a, b) => b.score - a.score || a.question.id.localeCompare(b.question.id))
-    .slice(0, Math.max(1, Math.min(20, Number.isFinite(limit) ? Math.round(limit) : 5)))
-    .map((item) => item.question)
+    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+    .slice(0, cap)
+    .map((item) => item.id)
+  if (!topIds.length) return []
+  const placeholders = topIds.map(() => '?').join(', ')
+  const fullRows = db
+    .prepare(`SELECT * FROM questions WHERE id IN (${placeholders})`)
+    .all(...topIds) as Row[]
+  const byId = new Map(fullRows.map((row) => [String(row.id), mapQuestion(row)]))
+  return topIds.map((id) => byId.get(id)).filter((q): q is Question => Boolean(q))
 }

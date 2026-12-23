@@ -162,7 +162,7 @@ export function Trainer({
   const [loading, setLoading] = useState(review)
   const [error, setError] = useState('')
   const [eliminatedByQuestion, setEliminatedByQuestion] = useState<Record<string, string[]>>({})
-  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  const [timerResetKey, setTimerResetKey] = useState(0)
   const [showTimer, setShowTimer] = useLocalStorageState<boolean>(
     'tizhou:practice-show-timer',
     true,
@@ -320,6 +320,7 @@ export function Trainer({
       })
   }, [review, initial?.questionId, initial?.resumeActive])
 
+  const jumpSeqRef = useRef(0)
   const current = questions[index]
   currentQuestionIdRef.current = current?.id ?? ''
   activeSessionIdRef.current = session?.id ?? ''
@@ -329,14 +330,7 @@ export function Trainer({
   const [showScratchpad, setShowScratchpad] = useState(false)
   const currentEliminated = current ? (eliminatedByQuestion[current.id] ?? []) : []
 
-  useEffect(() => {
-    if (!current || result || currentRecord) return
-    setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt.current) / 1000)))
-    const timer = window.setInterval(() => {
-      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt.current) / 1000)))
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [current?.id, result, currentRecord])
+  // 单题计时已下沉至 PracticeElapsedTimer 独立子组件，避免每秒触发整个 Trainer 树重渲染
 
   // 与下方 sharedMaterialKey 同口径的材料组键：移动端换材料组时自动收起材料面板，
   // 同一材料的第 N 问之间切换键不变、保持展开
@@ -509,7 +503,7 @@ export function Trainer({
     setEliminatedByQuestion({})
     setLoading(false)
     startedAt.current = Date.now()
-    setElapsedSeconds(0)
+    setTimerResetKey((v) => v + 1)
   }
 
   /** 会话恢复：从 attempts 重建本组已答记录，既支撑「整组汇总解析」恢复，
@@ -662,12 +656,15 @@ export function Trainer({
   async function toggleFavorite(): Promise<void> {
     if (!current) return
     cancelRapidAdvance()
+    const targetId = current.id
     const next = !favorite
     try {
-      await invoke({ method: 'favorite.set', params: { questionId: current.id, favorite: next } })
-      setFavorite(next)
+      await invoke({ method: 'favorite.set', params: { questionId: targetId, favorite: next } })
+      if (currentQuestionIdRef.current === targetId) setFavorite(next)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '收藏操作失败')
+      if (currentQuestionIdRef.current === targetId) {
+        setError(cause instanceof Error ? cause.message : '收藏操作失败')
+      }
     }
   }
 
@@ -737,13 +734,18 @@ export function Trainer({
             }
           }, 650)
         }
-        const similarList = await invoke<Question[]>({
+        void invoke<Question[]>({
           method: 'questions.similar',
           params: { id: submittedQuestionId, limit: 3 }
         })
-        if (currentQuestionIdRef.current === submittedQuestionId) {
-          setSimilar(similarList)
-        }
+          .then((similarList) => {
+            if (currentQuestionIdRef.current === submittedQuestionId) {
+              setSimilar(similarList)
+            }
+          })
+          .catch(() => {
+            // 相似题推荐失败不阻塞交题主流程
+          })
       }
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : '提交失败'
@@ -774,7 +776,7 @@ export function Trainer({
     setFavorite(false)
     setError('')
     startedAt.current = Date.now()
-    setElapsedSeconds(0)
+    setTimerResetKey((v) => v + 1)
   }
 
   async function jumpTo(
@@ -782,15 +784,9 @@ export function Trainer({
     resultsPool: SessionResult[] = sessionResults
   ): Promise<void> {
     if (targetIndex < 0 || targetIndex >= questions.length) return
-    if (session) {
-      const updated = await invoke<PracticeSession>({
-        method: 'practice.session.update',
-        params: { id: session.id, currentIndex: targetIndex }
-      })
-      setSession(updated)
-    }
     const target = questions[targetIndex]
     const existing = target ? resultsPool.find((item) => item.questionId === target.id) : undefined
+    // 乐观先行切题，避免等待后端持久化期间卡住交互
     setIndex(targetIndex)
     resetQuestionState()
     if (existing && target) {
@@ -809,6 +805,22 @@ export function Trainer({
             if (currentQuestionIdRef.current === target.id) setSimilar([])
           })
       }
+    }
+    if (session) {
+      const seq = (jumpSeqRef.current += 1)
+      const sessionId = session.id
+      void invoke<PracticeSession>({
+        method: 'practice.session.update',
+        params: { id: sessionId, currentIndex: targetIndex }
+      })
+        .then((updated) => {
+          if (jumpSeqRef.current === seq && activeSessionIdRef.current === sessionId) {
+            setSession(updated)
+          }
+        })
+        .catch(() => {
+          // 后台同步失败不打断当前做题，下次切题或作答会继续更新进度
+        })
     }
   }
 
@@ -1191,7 +1203,6 @@ export function Trainer({
     )
 
   const uncertain = session?.uncertainIds.includes(current.id) ?? false
-  const timerText = `${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(elapsedSeconds % 60).padStart(2, '0')}`
   const answeredMap = new Map(sessionResults.map((item) => [item.questionId, item]))
   const locked = Boolean(result || currentRecord)
   const typeLabel =
@@ -1249,15 +1260,15 @@ export function Trainer({
           position={`${index + 1} / ${questions.length}`}
           progress={(index + 1) / questions.length}
           timer={
-            <button
-              type="button"
-              className={`q-topbar-timer tz-compact${showTimer && elapsedSeconds >= 60 && !locked ? ' is-overtime' : ''}${showTimer ? '' : ' is-paused'}`}
-              aria-label={showTimer ? '隐藏单题计时' : '显示单题计时'}
-              onClick={toggleTimerVisibility}
-            >
-              <ClockIcon size={13} aria-hidden />
-              {showTimer && <span>{timerText}</span>}
-            </button>
+            <PracticeElapsedTimer
+              startedAtRef={startedAt}
+              resetKey={`${current.id}:${timerResetKey}`}
+              active={!locked}
+              showTimer={showTimer}
+              locked={locked}
+              compact
+              onToggle={toggleTimerVisibility}
+            />
           }
           scratchpadOpen={showScratchpad}
           onScratchpad={() => {
@@ -1379,15 +1390,15 @@ export function Trainer({
                 <span>
                   {current.category} · 难度 {current.difficulty}
                 </span>
-                <button
-                  type="button"
-                  className={`practice-timer${showTimer && elapsedSeconds >= 60 && !locked ? ' is-overtime' : ''}`}
-                  title={showTimer ? '点击隐藏单题计时' : '点击显示单题计时'}
-                  onClick={toggleTimerVisibility}
-                >
-                  <ClockIcon size={12} />
-                  {showTimer ? timerText : '计时已隐藏'}
-                </button>
+                <PracticeElapsedTimer
+                  startedAtRef={startedAt}
+                  resetKey={`${current.id}:${timerResetKey}`}
+                  active={!locked}
+                  showTimer={showTimer}
+                  locked={locked}
+                  compact={false}
+                  onToggle={toggleTimerVisibility}
+                />
                 <button
                   type="button"
                   className="practice-timer"
@@ -1940,5 +1951,51 @@ export function Trainer({
         }}
       />
     </div>
+  )
+}
+
+function PracticeElapsedTimer(props: {
+  startedAtRef: React.MutableRefObject<number>
+  resetKey: string
+  active: boolean
+  showTimer: boolean
+  locked: boolean
+  compact: boolean
+  onToggle: () => void
+}): React.JSX.Element {
+  const { startedAtRef, resetKey, active, showTimer, locked, compact, onToggle } = props
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  useEffect(() => {
+    setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)))
+    if (!active) return
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [resetKey, active, startedAtRef])
+  const timerText = `${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(elapsedSeconds % 60).padStart(2, '0')}`
+  if (compact) {
+    return (
+      <button
+        type="button"
+        className={`q-topbar-timer tz-compact${showTimer && elapsedSeconds >= 60 && !locked ? ' is-overtime' : ''}${showTimer ? '' : ' is-paused'}`}
+        aria-label={showTimer ? '隐藏单题计时' : '显示单题计时'}
+        onClick={onToggle}
+      >
+        <ClockIcon size={13} aria-hidden />
+        {showTimer && <span>{timerText}</span>}
+      </button>
+    )
+  }
+  return (
+    <button
+      type="button"
+      className={`practice-timer${showTimer && elapsedSeconds >= 60 && !locked ? ' is-overtime' : ''}`}
+      title={showTimer ? '点击隐藏单题计时' : '点击显示单题计时'}
+      onClick={onToggle}
+    >
+      <ClockIcon size={12} />
+      {showTimer ? timerText : '计时已隐藏'}
+    </button>
   )
 }

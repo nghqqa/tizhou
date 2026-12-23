@@ -63,7 +63,9 @@ export function OfflinePacksSection(): React.JSX.Element | null {
       setStoreReady(true)
       setSnapshot(store.snapshot)
       unsubscribe = store.subscribe(setSnapshot)
-      void store.listPacks().then(setPacks)
+      void store.listPacks().then((list) => {
+        if (!cancelled) setPacks(list)
+      })
     })
     return () => {
       cancelled = true
@@ -73,12 +75,20 @@ export function OfflinePacksSection(): React.JSX.Element | null {
 
   useEffect(() => {
     if (!offlineSupported) return
+    let cancelled = false
     void invoke<Array<{ name: string; count: number }>>({
       method: 'vault.categories',
       params: { subject }
     })
-      .then(setCategories)
-      .catch(() => setCategories([]))
+      .then((list) => {
+        if (!cancelled) setCategories(list)
+      })
+      .catch(() => {
+        if (!cancelled) setCategories([])
+      })
+    return () => {
+      cancelled = true
+    }
   }, [offlineSupported, subject])
 
   // 进入练习时滚到练习区：它排在身份与恢复码之后，不滚一下用户看不到题目

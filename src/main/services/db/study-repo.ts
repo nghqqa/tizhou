@@ -614,14 +614,27 @@ export function finishExam(db: DatabaseSync, examId: string, uncertainIds?: stri
 
 export function listExams(db: DatabaseSync): ExamSession[] {
   return (
-    db.prepare('SELECT * FROM exam_sessions ORDER BY updated_at DESC LIMIT 100').all() as Row[]
+    db
+      .prepare(
+        `SELECT id, title, subject, started_at, updated_at, finished_at, duration_minutes,
+                question_ids_json, answers_json, uncertain_ids_json, status, score, correct_count
+         FROM exam_sessions ORDER BY updated_at DESC LIMIT 100`
+      )
+      .all() as Row[]
   ).map((row) => mapExam(row))
 }
+
+const MAX_DRAFT_BYTES = 256 * 1024
+const MAX_CONSTRUCTED_CONTENT_BYTES = 256 * 1024
+const MAX_CONSTRUCTED_EVAL_BYTES = 256 * 1024
 
 export function saveDraft(
   db: DatabaseSync,
   draft: Omit<ConstructedDraft, 'updatedAt'>
 ): ConstructedDraft {
+  if (Buffer.byteLength(draft.content ?? '', 'utf8') > MAX_DRAFT_BYTES) {
+    throw new Error('草稿内容超过 256 KB 上限，请精简后保存')
+  }
   const saved: ConstructedDraft = { ...draft, updatedAt: now() }
   db.prepare(
     `INSERT INTO constructed_drafts(id, prompt_id, title, content, updated_at) VALUES (?, ?, ?, ?, ?)
@@ -654,16 +667,16 @@ export function saveConstructedAttempt(
     createdAt: string
   }
 ): void {
+  if (Buffer.byteLength(payload.content ?? '', 'utf8') > MAX_CONSTRUCTED_CONTENT_BYTES) {
+    throw new Error('作答内容超过 256 KB 上限，请精简后提交')
+  }
+  const evalJson = JSON.stringify(payload.evaluation)
+  if (Buffer.byteLength(evalJson, 'utf8') > MAX_CONSTRUCTED_EVAL_BYTES) {
+    throw new Error('批改结果超过 256 KB 上限')
+  }
   db.prepare(
     'INSERT INTO constructed_attempts(id, prompt_id, title, content, evaluation_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(
-    payload.id,
-    payload.promptId,
-    payload.title,
-    payload.content,
-    JSON.stringify(payload.evaluation),
-    payload.createdAt
-  )
+  ).run(payload.id, payload.promptId, payload.title, payload.content, evalJson, payload.createdAt)
 }
 
 export function listConstructedAttempts(

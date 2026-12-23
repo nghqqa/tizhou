@@ -109,6 +109,7 @@ function userSchemaSql(questionForeignKey: string): string {
     );
     CREATE INDEX IF NOT EXISTS idx_attempts_question_time ON attempts(question_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_attempts_created ON attempts(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_attempts_session ON attempts(session_id);
     CREATE TABLE IF NOT EXISTS wrong_questions (
       question_id TEXT PRIMARY KEY,
       wrong_count INTEGER NOT NULL DEFAULT 0,
@@ -141,6 +142,7 @@ function userSchemaSql(questionForeignKey: string): string {
       duration_seconds INTEGER NOT NULL DEFAULT 0,
       metadata_json TEXT NOT NULL DEFAULT '{}'
     );
+    CREATE INDEX IF NOT EXISTS idx_learning_sessions_kind_time ON learning_sessions(kind, ended_at, started_at);
     CREATE TABLE IF NOT EXISTS exam_sessions (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
@@ -172,6 +174,7 @@ function userSchemaSql(questionForeignKey: string): string {
       evaluation_json TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_constructed_attempts_prompt_time ON constructed_attempts(prompt_id, created_at);
     CREATE TABLE IF NOT EXISTS learning_plans (
       id TEXT PRIMARY KEY,
       payload_json TEXT NOT NULL,
@@ -179,6 +182,7 @@ function userSchemaSql(questionForeignKey: string): string {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_learning_plans_status_updated ON learning_plans(status, updated_at);
     CREATE TABLE IF NOT EXISTS plan_completions (
       plan_id TEXT NOT NULL,
       item_id TEXT NOT NULL,
@@ -212,6 +216,7 @@ function userSchemaSql(questionForeignKey: string): string {
       correct INTEGER NOT NULL,
       created_at TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_ai_training_attempts_created ON ai_training_attempts(created_at);
     CREATE TABLE IF NOT EXISTS integrations (
       id INTEGER PRIMARY KEY CHECK(id = 1),
       payload_json TEXT NOT NULL,
@@ -345,15 +350,32 @@ export function migrateDatabase(db: DatabaseSync): void {
   }
 }
 
+const USER_SCHEMA_VERSION = 2
+const PRUNE_MUTATIONS_INTERVAL_MS = 24 * 60 * 60 * 1000
+const lastPruneAtByDb = new WeakMap<DatabaseSync, number>()
+
+function maybePruneClientMutations(db: DatabaseSync): void {
+  const nowMs = Date.now()
+  const lastMs = lastPruneAtByDb.get(db) ?? 0
+  if (lastMs > 0 && nowMs - lastMs < PRUNE_MUTATIONS_INTERVAL_MS) return
+  lastPruneAtByDb.set(db, nowMs)
+  pruneClientMutations(db)
+}
+
 /**
  * 分库模式的用户库：只建用户表，不建题库表（题库在另一个只读文件里，以 catalog 之名挂载进来），
  * 也不做题目地区的回填与规整（那是题库产物自己的事）。调用方须在之后挂载题库
  */
 export function migrateUserDatabase(db: DatabaseSync): void {
-  db.exec(userSchemaSql(''))
-  migrateUserColumns(db)
-  db.prepare('INSERT OR IGNORE INTO app_meta(key, value) VALUES (?, ?)').run('schema_version', '1')
-  pruneClientMutations(db)
+  const versionRow = db.prepare('PRAGMA user_version').get() as Row | undefined
+  const version = Number(versionRow?.user_version ?? 0)
+  if (version < USER_SCHEMA_VERSION) {
+    db.exec(userSchemaSql(''))
+    migrateUserColumns(db)
+    db.prepare('INSERT OR IGNORE INTO app_meta(key, value) VALUES (?, ?)').run('schema_version', '1')
+    db.exec(`PRAGMA user_version = ${USER_SCHEMA_VERSION}`)
+  }
+  maybePruneClientMutations(db)
 }
 
 /** 早期版本用 ALTER 追加的用户表列（两种模式共用） */
@@ -386,8 +408,10 @@ export function reconcileWithCatalog(db: DatabaseSync, catalogFingerprint: strin
   if (current?.value === catalogFingerprint) return false
   runInTransaction(db, () => {
     for (const table of QUESTION_LINKED_TABLES) {
+      const nonEmpty = db.prepare(`SELECT 1 FROM main.${table} LIMIT 1`).get()
+      if (!nonEmpty) continue
       db.exec(
-        `DELETE FROM main.${table} WHERE question_id NOT IN (SELECT id FROM catalog.questions)`
+        `DELETE FROM main.${table} WHERE NOT EXISTS (SELECT 1 FROM catalog.questions q WHERE q.id = main.${table}.question_id)`
       )
     }
     db.prepare('INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)').run(

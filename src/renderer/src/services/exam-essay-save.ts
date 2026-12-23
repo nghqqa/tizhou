@@ -38,6 +38,7 @@ export class EssaySaveController {
   private readonly onStatusChange: (status: EssaySaveStatus) => void
   private active = true
   private saving = false
+  private inFlightCount = 0
 
   constructor(
     saveFn: (save: PendingEssaySave) => Promise<void>,
@@ -144,6 +145,7 @@ export class EssaySaveController {
   }
 
   private async enqueueSave(save: PendingEssaySave): Promise<void> {
+    this.inFlightCount += 1
     this.saving = true
     this.onStatusChange('saving')
     this.queue = this.queue.then(async () => {
@@ -154,7 +156,7 @@ export class EssaySaveController {
         if (existing && existing.revision <= save.revision) {
           this.failedSaves.delete(key)
         }
-        if (this.failedSaves.size === 0 && !this.pending) {
+        if (this.failedSaves.size === 0 && !this.pending && this.inFlightCount === 1) {
           this.onStatusChange('saved')
         }
       } catch {
@@ -165,7 +167,8 @@ export class EssaySaveController {
         }
         this.onStatusChange('error')
       } finally {
-        this.saving = false
+        this.inFlightCount = Math.max(0, this.inFlightCount - 1)
+        this.saving = this.inFlightCount > 0
       }
     })
   }

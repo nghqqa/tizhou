@@ -63,18 +63,25 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
   }, [requestedDocId, search.clear])
 
   useEffect(() => {
+    let cancelled = false
     setDocuments(undefined)
     setError('')
     setCategoryFilter('all')
     void invoke<KnowledgeDocument[]>({ method: 'documents.list', params: { subject, kind } })
       .then((items) => {
+        if (cancelled) return
         const sorted = sortDocumentsForReading(items)
         setDocuments(sorted)
         setSelectedId((prev) =>
           prev && sorted.some((item) => item.id === prev) ? prev : (sorted[0]?.id ?? '')
         )
       })
-      .catch((cause) => setError(cause instanceof Error ? cause.message : '文档读取失败'))
+      .catch((cause) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : '文档读取失败')
+      })
+    return () => {
+      cancelled = true
+    }
   }, [subject, kind])
 
   const categoryBuckets = useMemo(() => {

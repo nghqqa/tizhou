@@ -245,6 +245,8 @@ export function listAiConversations(db: DatabaseSync, limit = 50): AiConversatio
   }))
 }
 
+const MAX_AI_CONVERSATION_BYTES = 1024 * 1024
+
 export function saveAiConversation(
   db: DatabaseSync,
   input: {
@@ -279,6 +281,10 @@ export function saveAiConversation(
         ? { proposals: m.proposals as AgentActionProposal[] }
         : {})
     }))
+  const messagesJson = JSON.stringify(cleanMessages)
+  if (Buffer.byteLength(messagesJson, 'utf8') > MAX_AI_CONVERSATION_BYTES) {
+    throw new Error('对话内容超过 1 MB 上限，请新建对话或精简历史消息')
+  }
   const resolvedQuestionId =
     input.questionId?.trim() || (existing?.question_id ? String(existing.question_id) : null)
   db.prepare(
@@ -289,7 +295,7 @@ export function saveAiConversation(
        question_id = COALESCE(excluded.question_id, ai_conversations.question_id),
        messages_json = excluded.messages_json,
        updated_at = excluded.updated_at`
-  ).run(id, title, resolvedQuestionId, JSON.stringify(cleanMessages), createdAt, timestamp)
+  ).run(id, title, resolvedQuestionId, messagesJson, createdAt, timestamp)
   return {
     id,
     title,

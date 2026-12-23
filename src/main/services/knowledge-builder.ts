@@ -130,16 +130,25 @@ export class KnowledgeBuilderService {
     this.recoverInterruptedJobs()
   }
 
+  private trackChild(child?: ReturnType<typeof spawn>): void {
+    if (!child) {
+      this.runningChild = undefined
+      return
+    }
+    this.activeChildren.add(child)
+    this.runningChild = child
+    const cleanup = (): void => {
+      this.activeChildren.delete(child)
+      if (this.runningChild === child) this.runningChild = undefined
+    }
+    child.once('close', cleanup)
+    child.once('error', cleanup)
+  }
+
   private engineHost(): EngineManagerHost {
     return {
       hasRunningJob: () => Boolean(this.runningJobId),
-      setRunningChild: (child) => {
-        if (child) {
-          this.activeChildren.add(child)
-          child.once('close', () => this.activeChildren.delete(child))
-          child.once('error', () => this.activeChildren.delete(child))
-        }
-      },
+      setRunningChild: (child) => this.trackChild(child),
       pipInstallWithProgress: (pythonPath, spec, base, span, phase) =>
         this.pipInstallWithProgress(pythonPath, spec, base, span, phase),
       runPipInstall: (pythonPath, spec, source, base, span, phase) =>
@@ -910,13 +919,7 @@ export class KnowledgeBuilderService {
       engineStatus: () => this.engineStatus(),
       resolveSourceFile: (targetJob, file) => this.resolveSourceFile(targetJob, file),
       ocrWorkerPath: () => this.engineManager.ocrWorkerPath(),
-      setRunningChild: (child) => {
-        if (child) {
-          this.activeChildren.add(child)
-          child.once('close', () => this.activeChildren.delete(child))
-          child.once('error', () => this.activeChildren.delete(child))
-        }
-      }
+      setRunningChild: (child) => this.trackChild(child)
     })
   }
 
@@ -939,13 +942,7 @@ export class KnowledgeBuilderService {
       resolveSourceFile: (targetJob, file) => this.resolveSourceFile(targetJob, file),
       ocrWorkerPath: () => this.engineManager.ocrWorkerPath(),
       saveArtifact: (targetJob, artifact) => this.saveArtifact(targetJob, artifact),
-      setRunningChild: (child) => {
-        if (child) {
-          this.activeChildren.add(child)
-          child.once('close', () => this.activeChildren.delete(child))
-          child.once('error', () => this.activeChildren.delete(child))
-        }
-      }
+      setRunningChild: (child) => this.trackChild(child)
     })
   }
 

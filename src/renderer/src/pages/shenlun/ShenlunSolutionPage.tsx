@@ -131,7 +131,6 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     'sheet',
     SHEET_MODE_CODEC
   )
-  const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [showTimer, setShowTimer] = useLocalStorageState<boolean>(
     'tizhou:shenlun-show-timer',
     true,
@@ -270,14 +269,6 @@ export function ShenlunSolutionPage(): React.JSX.Element {
   const currentLimit = current ? extractWordLimit(current.stem) : null
 
   const hasActivePrompt = Boolean(promptId) && totalVisible > 0
-  useEffect(() => {
-    setElapsedSeconds(0)
-    if (!hasActivePrompt) return
-    const timer = window.setInterval(() => {
-      setElapsedSeconds((sec) => sec + 1)
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [promptId, hasActivePrompt])
 
   function handleExtractToDraft(excerpts: string[]): void {
     let next = content
@@ -445,7 +436,7 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     }
   }, [promptId])
 
-  // 卸载与关闭窗口前兜底冲刷未落盘草稿，避免刚输入即离开页面或关闭应用丢失
+  // 卸载与关闭窗口前兜底冲刷未落盘草稿，并在仍有未落盘草稿/正在批改时提示离开保护
   useEffect(() => {
     const flushNow = (): void => {
       window.clearTimeout(saveTimer.current)
@@ -453,9 +444,17 @@ export function ShenlunSolutionPage(): React.JSX.Element {
         void persistDraftSnapshot(pendingDraftRef.current, false)
       }
     }
-    window.addEventListener('beforeunload', flushNow)
+    const onBeforeUnload = (event: BeforeUnloadEvent): void => {
+      const hasPending = Boolean(pendingDraftRef.current)
+      flushNow()
+      if (hasPending || evalStreamCancelRef.current) {
+        event.preventDefault()
+        event.returnValue = ''
+      }
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
     return () => {
-      window.removeEventListener('beforeunload', flushNow)
+      window.removeEventListener('beforeunload', onBeforeUnload)
       flushNow()
       evalStreamCancelRef.current?.()
     }
@@ -855,7 +854,8 @@ export function ShenlunSolutionPage(): React.JSX.Element {
               currentQuality={currentQuality}
               currentStatus={currentStatus}
               activeQuestionType={activeQuestionType}
-              elapsedSeconds={elapsedSeconds}
+              timerResetKey={promptId}
+              timerActive={hasActivePrompt}
               showTimer={showTimer}
               reading={reading}
               officialTypography={officialTypography}

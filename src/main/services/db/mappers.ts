@@ -97,8 +97,31 @@ export const dateKey = localDateString
 
 export { parseJson }
 
+const transactionDepths = new WeakMap<DatabaseSync, number>()
+
 export function runInTransaction<T>(db: DatabaseSync, operation: () => T): T {
+  const depth = transactionDepths.get(db) ?? 0
+  if (depth > 0) {
+    const savepoint = `sp_${depth}`
+    db.exec(`SAVEPOINT ${savepoint}`)
+    transactionDepths.set(db, depth + 1)
+    try {
+      const result = operation()
+      db.exec(`RELEASE SAVEPOINT ${savepoint}`)
+      return result
+    } catch (error) {
+      try {
+        db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}`)
+      } catch {
+        // 回滚失败不得掩盖原始异常
+      }
+      throw error
+    } finally {
+      transactionDepths.set(db, depth)
+    }
+  }
   db.exec('BEGIN IMMEDIATE')
+  transactionDepths.set(db, 1)
   try {
     const result = operation()
     db.exec('COMMIT')
@@ -110,6 +133,8 @@ export function runInTransaction<T>(db: DatabaseSync, operation: () => T): T {
       // 回滚本身失败（连接已断开、事务已被 SQLite 自动回滚）时不得掩盖原始异常
     }
     throw error
+  } finally {
+    transactionDepths.delete(db)
   }
 }
 
@@ -142,6 +167,8 @@ export function applyClientMutation<T>(
 
 /** 幂等记录只需保留到离线补传可能重试的窗口之外，太久之前的清掉，免得随作答数无限增长 */
 export function pruneClientMutations(db: DatabaseSync, retentionDays = 30): void {
+  const hasRow = db.prepare('SELECT 1 FROM sync_mutations LIMIT 1').get()
+  if (!hasRow) return
   const cutoff = new Date(Date.now() - Math.max(1, Math.round(retentionDays)) * 86_400_000)
   db.prepare('DELETE FROM sync_mutations WHERE created_at < ?').run(cutoff.toISOString())
 }

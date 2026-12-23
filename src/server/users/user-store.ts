@@ -112,6 +112,7 @@ export class UserStore {
         this.frozen.delete(userId)
       }
     }
+    if (this.workspaces.size > this.maxOpen) this.evictOverflow()
   }
 
   /** 冻结某用户的新写入、等待其在途请求结束并驱逐关闭连接（供访客数据合并前消除并发与 WAL 冲突） */

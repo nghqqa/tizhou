@@ -62,23 +62,25 @@ export function completePlanItem(
   itemId: string,
   completed: number
 ): LearningPlan {
-  const plan = getActivePlan(db)
-  if (!plan || plan.id !== planId) throw new Error('当前学习计划不存在')
-  const item = plan.items.find((candidate) => candidate.id === itemId)
-  if (!item) throw new Error('计划项不存在')
-  const safeCompleted = Math.max(0, Math.min(item.target, Math.round(completed)))
-  db.prepare(
-    `INSERT INTO plan_completions(plan_id,item_id,completed,completed_at) VALUES(?,?,?,?)
-    ON CONFLICT(plan_id,item_id) DO UPDATE SET completed=excluded.completed, completed_at=excluded.completed_at`
-  ).run(planId, itemId, safeCompleted, now())
-  const updated = getActivePlan(db)!
-  if (updated.items.every((candidate) => candidate.done)) {
-    updated.status = 'completed'
+  return runInTransaction(db, () => {
+    const plan = getActivePlan(db)
+    if (!plan || plan.id !== planId) throw new Error('当前学习计划不存在')
+    const item = plan.items.find((candidate) => candidate.id === itemId)
+    if (!item) throw new Error('计划项不存在')
+    const safeCompleted = Math.max(0, Math.min(item.target, Math.round(completed)))
     db.prepare(
-      "UPDATE learning_plans SET status='completed', payload_json=?, updated_at=? WHERE id=?"
-    ).run(JSON.stringify(updated), now(), planId)
-  }
-  return updated
+      `INSERT INTO plan_completions(plan_id,item_id,completed,completed_at) VALUES(?,?,?,?)
+      ON CONFLICT(plan_id,item_id) DO UPDATE SET completed=excluded.completed, completed_at=excluded.completed_at`
+    ).run(planId, itemId, safeCompleted, now())
+    const updated = getActivePlan(db)!
+    if (updated.items.every((candidate) => candidate.done)) {
+      updated.status = 'completed'
+      db.prepare(
+        "UPDATE learning_plans SET status='completed', payload_json=?, updated_at=? WHERE id=?"
+      ).run(JSON.stringify(updated), now(), planId)
+    }
+    return updated
+  })
 }
 
 export function cancelPlan(db: DatabaseSync, planId: string): void {
@@ -144,13 +146,16 @@ export function syncActivePlanProgress(
 
 export function getDashboard(db: DatabaseSync): DashboardData {
   const settings = getAppSettings(db)
-  const today = dateKey()
+  const todayStart = new Date()
+  todayStart.setHours(0, 0, 0, 0)
+  const tomorrowStart = new Date(todayStart)
+  tomorrowStart.setDate(tomorrowStart.getDate() + 1)
   const todayRow = db
     .prepare(
       `SELECT COUNT(*) AS attempts, COALESCE(SUM(duration_seconds), 0) AS seconds,
-      COALESCE(SUM(correct), 0) AS correct FROM attempts WHERE ${LOCAL_DATE} = ?`
+      COALESCE(SUM(correct), 0) AS correct FROM attempts WHERE created_at >= ? AND created_at < ?`
     )
-    .get(today) as Row
+    .get(todayStart.toISOString(), tomorrowStart.toISOString()) as Row
   const overall = db
     .prepare('SELECT COUNT(*) AS attempts, COALESCE(SUM(correct), 0) AS correct FROM attempts')
     .get() as Row

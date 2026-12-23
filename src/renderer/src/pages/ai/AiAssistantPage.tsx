@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Button, Spinner, Switch, Textarea } from '@fluentui/react-components'
 import {
@@ -42,6 +42,45 @@ import { AgentTraceBlock } from './AgentTraceBlock'
 import { LearnerMemoryDrawer } from './LearnerMemoryDrawer'
 import { buildQuestionContextPrompt, canUseModel } from './shared'
 
+const ChatMessageItem = memo(function ChatMessageItem(props: {
+  message: AiMessage
+  index: number
+  actionLocked: boolean
+  onApprove: (index: number, proposal: AgentActionProposal) => void
+  onDismiss: (index: number, proposal: AgentActionProposal) => void
+  onNavigate: (path: string) => void
+}): React.JSX.Element {
+  const { message, index, actionLocked, onApprove, onDismiss, onNavigate } = props
+  return (
+    <div className={`chat-message ${message.role}`}>
+      {message.role === 'assistant' ? (
+        <>
+          {message.toolSteps && message.toolSteps.length > 0 && (
+            <AgentTraceBlock steps={message.toolSteps} />
+          )}
+          <MarkdownContent content={message.content} />
+          {message.proposals && message.proposals.length > 0 && (
+            <div className="agent-proposals-stack">
+              {message.proposals.map((proposal) => (
+                <AgentProposalCard
+                  key={proposal.id}
+                  proposal={proposal}
+                  busy={actionLocked}
+                  onApprove={(item) => onApprove(index, item)}
+                  onDismiss={(item) => onDismiss(index, item)}
+                  onNavigate={onNavigate}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      ) : (
+        message.content
+      )}
+    </div>
+  )
+})
+
 export function AiPage(): React.JSX.Element {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -77,13 +116,35 @@ export function AiPage(): React.JSX.Element {
   const activeConvIdRef = useRef<string | undefined>(activeConvId)
   const messagesRefData = useRef<AiMessage[]>(messages)
   const streamCancelRef = useRef<(() => void) | null>(null)
+  const streamBufferRef = useRef('')
+  const streamRafRef = useRef<number | null>(null)
+  const userInteractedRef = useRef(false)
   activeConvIdRef.current = activeConvId
   messagesRefData.current = messages
   const actionLocked = busy || Boolean(proposalBusyId)
 
+  const scheduleStreamingText = useCallback((nextText: string) => {
+    streamBufferRef.current = nextText
+    if (streamRafRef.current !== null) return
+    streamRafRef.current = window.requestAnimationFrame(() => {
+      streamRafRef.current = null
+      setStreamingText(streamBufferRef.current)
+    })
+  }, [])
+
+  const clearStreamingBuffer = useCallback(() => {
+    if (streamRafRef.current !== null) {
+      window.cancelAnimationFrame(streamRafRef.current)
+      streamRafRef.current = null
+    }
+    streamBufferRef.current = ''
+    setStreamingText('')
+  }, [])
+
   useEffect(() => {
     return () => {
       streamCancelRef.current?.()
+      if (streamRafRef.current !== null) window.cancelAnimationFrame(streamRafRef.current)
     }
   }, [])
 
@@ -106,7 +167,13 @@ export function AiPage(): React.JSX.Element {
       .then((list) => {
         if (cancelled) return
         setConversations(list)
-        if (!requestedQuestionId && list[0]) {
+        if (
+          !requestedQuestionId &&
+          !userInteractedRef.current &&
+          !activeConvIdRef.current &&
+          messagesRefData.current.length === 0 &&
+          list[0]
+        ) {
           const latest = list[0]
           activeConvIdRef.current = latest.id
           setActiveConvId(latest.id)
@@ -191,6 +258,7 @@ export function AiPage(): React.JSX.Element {
 
   function startNewConversation(): void {
     if (actionLocked) return
+    userInteractedRef.current = true
     if (mobile) setConvSheetOpen(false)
     stickToBottomRef.current = true
     setActiveConvId(undefined)
@@ -203,6 +271,7 @@ export function AiPage(): React.JSX.Element {
 
   function selectConversation(conv: AiConversation): void {
     if (actionLocked) return
+    userInteractedRef.current = true
     // 移动端会话列表放在底部抽屉里：选中即收起，回到聊天区
     if (mobile) setConvSheetOpen(false)
     stickToBottomRef.current = true
@@ -421,9 +490,27 @@ export function AiPage(): React.JSX.Element {
     }
   }
 
+  const handleApproveRef = useRef(handleApproveProposal)
+  const handleDismissRef = useRef(handleDismissProposal)
+  handleApproveRef.current = handleApproveProposal
+  handleDismissRef.current = handleDismissProposal
+  const onApproveStable = useCallback((idx: number, proposal: AgentActionProposal) => {
+    void handleApproveRef.current(idx, proposal)
+  }, [])
+  const onDismissStable = useCallback((idx: number, proposal: AgentActionProposal) => {
+    void handleDismissRef.current(idx, proposal)
+  }, [])
+  const onNavigateStable = useCallback(
+    (path: string) => {
+      navigate(path)
+    },
+    [navigate]
+  )
+
   async function send(): Promise<void> {
     const content = input.trim()
     if (!content || actionLocked) return
+    userInteractedRef.current = true
     const prevMessages = messages
     const userMessage: AiMessage = { role: 'user', content }
     const next = [...messages, userMessage]
@@ -434,7 +521,7 @@ export function AiPage(): React.JSX.Element {
     setActiveTitle(convTitle)
     setInput('')
     setBusy(true)
-    setStreamingText('')
+    clearStreamingBuffer()
     setLiveStatus('')
     setLiveSteps([])
     setLiveProposals([])
@@ -469,7 +556,7 @@ export function AiPage(): React.JSX.Element {
                   : [...prev, step]
               ),
             onProposal: (proposal) => setLiveProposals((prev) => [...prev, proposal]),
-            onDelta: (delta) => setStreamingText((prev) => prev + delta)
+            onDelta: (delta) => scheduleStreamingText(streamBufferRef.current + delta)
           }
         )
         if (
@@ -540,7 +627,7 @@ export function AiPage(): React.JSX.Element {
             ]
           },
           (accumulated) => {
-            setStreamingText(accumulated)
+            scheduleStreamingText(accumulated)
           }
         )
         streamCancelRef.current = handle.cancel
@@ -576,7 +663,7 @@ export function AiPage(): React.JSX.Element {
       setError(cause instanceof Error ? cause.message : 'AI 请求失败')
     } finally {
       streamCancelRef.current = null
-      setStreamingText('')
+      clearStreamingBuffer()
       setLiveStatus('')
       setLiveSteps([])
       setLiveProposals([])
@@ -800,32 +887,15 @@ export function AiPage(): React.JSX.Element {
                   </div>
                 )}
                 {messages.map((message, index) => (
-                  <div className={`chat-message ${message.role}`} key={`${message.role}-${index}`}>
-                    {message.role === 'assistant' ? (
-                      <>
-                        {message.toolSteps && message.toolSteps.length > 0 && (
-                          <AgentTraceBlock steps={message.toolSteps} />
-                        )}
-                        <MarkdownContent content={message.content} />
-                        {message.proposals && message.proposals.length > 0 && (
-                          <div className="agent-proposals-stack">
-                            {message.proposals.map((proposal) => (
-                              <AgentProposalCard
-                                key={proposal.id}
-                                proposal={proposal}
-                                busy={actionLocked}
-                                onApprove={(item) => void handleApproveProposal(index, item)}
-                                onDismiss={(item) => void handleDismissProposal(index, item)}
-                                onNavigate={(path) => navigate(path)}
-                              />
-                            ))}
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      message.content
-                    )}
-                  </div>
+                  <ChatMessageItem
+                    key={`${message.role}-${index}`}
+                    message={message}
+                    index={index}
+                    actionLocked={actionLocked}
+                    onApprove={onApproveStable}
+                    onDismiss={onDismissStable}
+                    onNavigate={onNavigateStable}
+                  />
                 ))}
                 {busy &&
                   (agentMode ? (

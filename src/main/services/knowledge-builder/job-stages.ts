@@ -144,11 +144,13 @@ export function mirrorToLegacyPaths(workPath: string, rawPath: string): string {
       mkdirSync(legacyImagesDir, { recursive: true })
       for (const entry of readdirSync(imagesDir, { withFileTypes: true })) {
         if (!entry.isFile()) continue
-        const prefixed = entry.name.startsWith(`${sourceId}-`)
-          ? entry.name
-          : `${sourceId}-${entry.name}`
+        const isSidecar = entry.name === '_pages.json' || entry.name === '_regions.json'
+        const prefixed =
+          isSidecar || entry.name.startsWith(`${sourceId}-`)
+            ? entry.name
+            : `${sourceId}-${entry.name}`
         copyFileSync(join(imagesDir, entry.name), join(legacyImagesDir, prefixed))
-        if (prefixed !== entry.name) renamed.set(entry.name, prefixed)
+        if (!isSidecar && prefixed !== entry.name) renamed.set(entry.name, prefixed)
       }
     } catch {
       // 镜像失败只影响旧路径上的图片附件，不阻塞文本管线

@@ -799,8 +799,8 @@ describe('publish gate and direct-batch asset isolation', () => {
       job = service.getJob(started.id)
     }
     const images = readdirSync(join(job.outputPath, 'raw', 'images'))
-    expect(images).toContain('a.png')
-    expect(images).toContain('b.png')
+    expect(images.some((name) => name.endsWith('-a.png'))).toBe(true)
+    expect(images.some((name) => name.endsWith('-b.png'))).toBe(true)
     expect(images).toContain('_regions.json')
   }, 35_000)
 
@@ -1186,7 +1186,7 @@ describe('publish gate and direct-batch asset isolation', () => {
       for (const file of job.files)
         expect(existsSync(join(job.outputPath, 'raw', `${file.sourceId}.md`))).toBe(true)
       expect(listing(join(job.outputPath, 'raw', 'images'))).toEqual(
-        expect.arrayContaining(['a-1.png', 'b-1.png'])
+        expect.arrayContaining([`${fileA.sourceId}-a-1.png`, `${fileB.sourceId}-b-1.png`])
       )
     }, 35_000)
 

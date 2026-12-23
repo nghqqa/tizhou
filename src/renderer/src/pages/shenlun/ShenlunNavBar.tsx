@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Button } from '@fluentui/react-components'
 import {
   ArrowLeftIcon,
@@ -27,7 +28,8 @@ interface ShenlunNavBarProps {
   currentQuality: ReturnType<typeof inspectShenlunMaterialQuality> | null
   currentStatus?: { count: number; latestScore: number; latestAt: string }
   activeQuestionType: ShenlunQuestionType
-  elapsedSeconds: number
+  timerResetKey: string
+  timerActive: boolean
   showTimer: boolean
   reading: ReturnType<typeof useReadingTypography>
   officialTypography: boolean
@@ -55,7 +57,8 @@ export function ShenlunNavBar({
   currentQuality,
   currentStatus,
   activeQuestionType,
-  elapsedSeconds,
+  timerResetKey,
+  timerActive,
   showTimer,
   reading,
   officialTypography,
@@ -87,6 +90,15 @@ export function ShenlunNavBar({
     sourceLabel && sourceLabel !== paperName && !paperName.includes(sourceLabel)
   )
   const overtimeThreshold = activeQuestionType === '作文题' ? 3600 : 1200
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  useEffect(() => {
+    setElapsedSeconds(0)
+    if (!timerActive) return
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((sec) => sec + 1)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [timerResetKey, timerActive])
   const timerText = `${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(elapsedSeconds % 60).padStart(2, '0')}`
 
   return (
