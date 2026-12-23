@@ -9,6 +9,7 @@
     "dev": "vite",
     "prebuild": "node scripts/gen-seo.mjs",
     "build": "vite build",
+    "postbuild": "node scripts/prerender.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"
   },

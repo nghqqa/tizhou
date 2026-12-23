@@ -2,13 +2,13 @@ import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { release } from './src/release'
 
-// OG/分享标签需要绝对地址：以 release.ts 的 siteUrl 为唯一来源，在 dev/build 时注入 index.html
+// OG / 分享标签与 JSON-LD：统一从 release.ts 读取唯一数据源，在 dev/build 时注入 index.html
 function injectSocialMeta(): Plugin {
-  const tags = [
+  const ogTags = [
     `<meta property="og:type" content="website" />`,
     `<meta property="og:site_name" content="题舟 Tizhou" />`,
-    `<meta property="og:title" content="题舟 Tizhou · 本地优先的开源考公学习工作台" />`,
-    `<meta property="og:description" content="数据存本机，无广告无会员，PDF 题本一键建库；扫描件本地 OCR，纯刷题完全离线。MIT 开源，Windows 10/11。" />`,
+    `<meta property="og:title" content="题舟 Tizhou · 安静高效的开源考公学习工作台" />`,
+    `<meta property="og:description" content="打开浏览器就能刷 7 万+ 真题，手机电脑进度同步；桌面版支持把 PDF 题本转成题库，断网也能学。免费开源，无广告无会员。" />`,
     `<meta property="og:url" content="${release.siteUrl}/" />`,
     `<meta property="og:image" content="${release.siteUrl}/og-image.jpg" />`,
     `<meta property="og:image:width" content="1200" />`,
@@ -16,12 +16,52 @@ function injectSocialMeta(): Plugin {
     `<meta name="twitter:card" content="summary_large_image" />`,
     `<link rel="canonical" href="${release.siteUrl}/" />`
   ].join('\n    ')
+
+  const jsonLd = JSON.stringify(
+    {
+      '@context': 'https://schema.org',
+      '@type': 'SoftwareApplication',
+      name: '题舟 Tizhou（砺知考公工作台）',
+      url: `${release.siteUrl}/`,
+      image: `${release.siteUrl}/og-image.jpg`,
+      softwareVersion: release.version,
+      fileSize: '108 MB',
+      operatingSystem: 'Windows 10, Windows 11, Android 8.0+, Web',
+      applicationCategory: 'EducationalApplication',
+      license: 'https://opensource.org/licenses/MIT',
+      codeRepository: 'https://github.com/nghqqa/tizhou',
+      downloadUrl: release.directDownload.url,
+      isAccessibleForFree: true,
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'USD'
+      },
+      featureList: [
+        '网页版免安装直刷 7 万+ 真题与方法文档，支持离线题包',
+        'Windows 桌面版支持本地离线刷题与 PDF 题本一键转题库',
+        'Android 预览版与网页端进度互通',
+        '免费开源，无广告、无会员、无遥测'
+      ]
+    },
+    null,
+    2
+  )
+    .split('\n')
+    .map((line) => `      ${line}`)
+    .join('\n')
+
+  const jsonLdTag = `<script type="application/ld+json">\n${jsonLd}\n    </script>`
+
   return {
     name: 'tizhou-social-meta',
     transformIndexHtml: {
       order: 'pre',
       handler(html) {
-        return html.replace('<!--OGMETA-->__PLACEHOLDER__', tags).replace('<!--OGMETA-->', tags)
+        return html
+          .replace('<!--OGMETA-->__PLACEHOLDER__', ogTags)
+          .replace('<!--OGMETA-->', ogTags)
+          .replace('<!--JSONLD-->', jsonLdTag)
       }
     }
   }

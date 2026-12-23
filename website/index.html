@@ -3,33 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>题舟 Tizhou · 本地优先的开源考公学习工作台</title>
+    <title>题舟 Tizhou · 安静高效的开源考公学习工作台</title>
     <meta
       name="description"
-      content="题舟（Tizhou）是本地优先的开源考公学习工作台：数据存本机 SQLite，无广告无会员，PDF 题本一键建库，扫描件本地 OCR，纯刷题完全离线。Windows 10/11 64 位，MIT 开源。"
+      content="打开浏览器就能刷 7 万+ 真题，手机电脑进度同步；桌面版支持把 PDF 题本转成题库，断网也能学。免费开源，无广告无会员。"
     />
     <link rel="icon" type="image/png" href="./favicon-32.png" sizes="32x32" />
     <link rel="icon" type="image/png" href="./favicon-64.png" sizes="64x64" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-    <!-- OG/Social（SITE_URL 徽章）：绝对地址在构建前由 scripts/gen-seo.mjs 写入 -->
+    <!-- OG/Social 与 JSON-LD（SITE_URL / 版本号由 vite.config.ts 从 release.ts 注入） -->
     <!--OGMETA-->
     <meta name="theme-color" content="#FBF9F4" />
-    <script type="application/ld+json">
-      {
-        "@context": "https://schema.org",
-        "@type": "SoftwareApplication",
-        "name": "题舟 Tizhou（砺知考公工作台）",
-        "url": "https://tizhou.nghqqa.cn/",
-        "operatingSystem": "Windows 10, Windows 11",
-        "applicationCategory": "EducationalApplication",
-        "license": "https://opensource.org/licenses/MIT",
-        "codeRepository": "https://github.com/nghqqa/tizhou",
-        "isAccessibleForFree": true
-      }
-    </script>
+    <meta name="color-scheme" content="light" />
+    <!--JSONLD-->
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><!--PRERENDER--></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

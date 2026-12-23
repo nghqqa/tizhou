@@ -4,25 +4,24 @@ export interface RenderInlineOptions {
   relativeLinkBase?: string
 }
 
-/**
- * 解析并渲染常用行内 Markdown（加粗、行内代码、链接）。
- */
-export function renderInline(text: string, options?: RenderInlineOptions): ReactNode[] {
+function renderInnerTokens(
+  text: string,
+  options: RenderInlineOptions | undefined,
+  keyPrefix: string
+): ReactNode[] {
   const nodes: ReactNode[] = []
-  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g
+  const innerRe = /(`[^`]+`|\[[^\]]+\]\([^)]+\))/g
   let lastIndex = 0
   let match: RegExpExecArray | null
   let key = 0
 
-  while ((match = tokenRe.exec(text)) !== null) {
+  while ((match = innerRe.exec(text)) !== null) {
     if (match.index > lastIndex) {
       nodes.push(text.slice(lastIndex, match.index))
     }
     const token = match[0]
-    if (token.startsWith('**') && token.endsWith('**')) {
-      nodes.push(<strong key={key++}>{token.slice(2, -2)}</strong>)
-    } else if (token.startsWith('`') && token.endsWith('`')) {
-      nodes.push(<code key={key++}>{token.slice(1, -1)}</code>)
+    if (token.startsWith('`') && token.endsWith('`')) {
+      nodes.push(<code key={`${keyPrefix}-c${key++}`}>{token.slice(1, -1)}</code>)
     } else if (token.startsWith('[')) {
       const linkMatch = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/)
       if (linkMatch) {
@@ -31,7 +30,7 @@ export function renderInline(text: string, options?: RenderInlineOptions): React
         if (href.startsWith('#')) {
           nodes.push(
             <a
-              key={key++}
+              key={`${keyPrefix}-a${key++}`}
               href={href}
               onClick={(e) => {
                 e.preventDefault()
@@ -49,7 +48,7 @@ export function renderInline(text: string, options?: RenderInlineOptions): React
               ? `${options.relativeLinkBase}${href}`
               : href
           nodes.push(
-            <a key={key++} href={resolved} target="_blank" rel="noreferrer">
+            <a key={`${keyPrefix}-a${key++}`} href={resolved} target="_blank" rel="noreferrer">
               {label}
             </a>
           )
@@ -61,6 +60,31 @@ export function renderInline(text: string, options?: RenderInlineOptions): React
 
   if (lastIndex < text.length) {
     nodes.push(text.slice(lastIndex))
+  }
+  return nodes
+}
+
+/**
+ * 解析并渲染常用行内 Markdown（加粗及其内部嵌套的行内代码/链接）。
+ */
+export function renderInline(text: string, options?: RenderInlineOptions): ReactNode[] {
+  const nodes: ReactNode[] = []
+  const boldRe = /\*\*([^*]+)\*\*/g
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  let key = 0
+
+  while ((match = boldRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(...renderInnerTokens(text.slice(lastIndex, match.index), options, `t${key++}`))
+    }
+    const inner = match[1] ?? ''
+    nodes.push(<strong key={`b${key++}`}>{renderInnerTokens(inner, options, `bi${key}`)}</strong>)
+    lastIndex = match.index + match[0].length
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(...renderInnerTokens(text.slice(lastIndex), options, `t${key++}`))
   }
   return nodes
 }
