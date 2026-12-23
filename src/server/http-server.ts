@@ -9,6 +9,7 @@ import {
 import { createRequire } from 'node:module'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { join, resolve } from 'node:path'
+import { pipeline } from 'node:stream'
 import type { AppSettings, BootstrapData, ServerRuntimeInfo, VaultInfo } from '../shared/contracts'
 import { localDateKeyOf } from '../shared/datetime'
 import {
@@ -61,7 +62,7 @@ import { handleAuthRequest } from './auth/routes'
 import { AuthStore } from './auth/store'
 import { AuthError, type AuthSession, AuthService } from './auth/service'
 import { mergeLearningData } from './users/merge'
-import { UserStore, type UserServicesFactory } from './users/user-store'
+import { UserStore, type UserServicesFactory, type UserWorkspace } from './users/user-store'
 
 /** RPC 请求体上限：笔记、草稿、对话都不大，超过这个量级只可能是误用或攻击 */
 const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
@@ -82,6 +83,9 @@ const DEFAULT_ATTEMPTS_PER_MINUTE = 30
 const CLIENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
 const USER_DATABASE_FILE_PATTERN = /^([A-Za-z0-9_-]{1,64})\.sqlite(?:-wal|-shm)?$/
 const STATIC_SECURITY_HEADERS = { 'X-Content-Type-Options': 'nosniff' } as const
+
+/** 单用户同时允许进行的 AI 推理请求数上限，防止并发刷爆额度或打满上游连接 */
+const MAX_IN_FLIGHT_AI_PER_USER = 2
 
 /** 会花平台模型额度的接口：按次计入每日配额。模型列表查询不产生推理开销，不计 */
 const AI_QUOTA_METHODS = new Set([
@@ -393,23 +397,31 @@ export async function createWorkbenchServer(
     const auth = new AuthService(
       authStore,
       {
-        mergeLearningData: (sourceUserId, targetUserId) => {
-          // 访客身份随即作废：先断开它的实时连接，再并入数据
+        mergeLearningData: async (sourceUserId, targetUserId) => {
+          // 访客身份随即作废：先断开实时连接并冻结驱逐其工作区，等在途写入结束后再只读打开合并
           hub.closeUser(sourceUserId)
-          const target = store.acquire(targetUserId)
+          let target: UserWorkspace | undefined
           try {
+            await store.freezeAndEvict(sourceUserId)
+            target = store.acquire(targetUserId)
             return mergeLearningData({
               target: target.database,
               sourcePath: store.userDatabasePath(sourceUserId),
               sourceId: sourceUserId
             }).merged
+          } catch (error) {
+            store.unfreeze(sourceUserId)
+            throw error
           } finally {
-            store.release(targetUserId)
+            if (target) store.release(targetUserId)
           }
         },
         deleteLearningData: (userId) => {
           hub.closeUser(userId)
           store.removeDatabase(userId)
+        },
+        onSessionsRevoked: (userId) => {
+          hub.closeUser(userId)
         },
         log
       },
@@ -447,6 +459,9 @@ export async function createWorkbenchServer(
       authOptions.attemptsPerMinute ?? DEFAULT_ATTEMPTS_PER_MINUTE,
       60_000
     )
+    const aiDiscoverLimiter = new RateLimiter(10, 60_000)
+    const ticketLimiter = new RateLimiter(60, 60_000)
+    const inFlightAiCount = new Map<string, number>()
     const assetsRoot = join(bankDir, ASSETS_DIR_NAME)
     const catalogDocumentBuckets: NonNullable<VaultInfo['documentBuckets']> = {
       '/knowledge/xingce': 0,
@@ -591,17 +606,42 @@ export async function createWorkbenchServer(
       const userId = session.identity.userId
       // 之后的处理只碰这一个用户的学习库；请求结束时释放，工作区才允许被换出
       const workspace = store.acquire(userId)
+      let inFlightIncremented = false
+      let reservedDay: string | undefined
       try {
-        const counted =
-          AI_QUOTA_METHODS.has(request.method) && aiPolicy.usesPlatformKey(workspace.database)
-        if (counted) {
-          const quota = aiPolicy.viewFor(session.identity, workspace.database)
-          if (quota.dailyLimit !== null && quota.usedToday >= quota.dailyLimit)
-            throw new RpcError(
-              429,
-              `今日 AI 使用次数已用完（每个账号每天 ${quota.dailyLimit} 次），请明天再试或使用自己的 API Key`,
-              'quota-exceeded'
-            )
+        if (request.method === 'ai.models.discover') {
+          if (!aiDiscoverLimiter.allow(`ai-discover:${userId}`)) {
+            throw new RpcError(429, '模型列表探测过于频繁，请稍后再试', 'rate-limited')
+          }
+          // 平台托管 Key 时不携带平台凭据探测上游 /models，仅返回当前平台模型名
+          if (aiPolicy.usesPlatformKey(workspace.database)) {
+            const models = aiPolicy.config.platform ? [aiPolicy.config.platform.model] : []
+            sendJson(res, 200, { ok: true, result: models }, cors)
+            return
+          }
+        }
+        const isAiQuotaMethod = AI_QUOTA_METHODS.has(request.method)
+        const counted = isAiQuotaMethod && aiPolicy.usesPlatformKey(workspace.database)
+        if (isAiQuotaMethod) {
+          const active = inFlightAiCount.get(userId) ?? 0
+          if (active >= MAX_IN_FLIGHT_AI_PER_USER) {
+            throw new RpcError(429, '同时进行的 AI 请求过多，请等待当前回复完成后再试', 'rate-limited')
+          }
+          if (counted) {
+            const quota = aiPolicy.viewFor(session.identity, workspace.database)
+            if (quota.dailyLimit !== null) {
+              reservedDay = auth.tryReserveAiUsage(session.identity, quota.dailyLimit)
+              if (!reservedDay) {
+                throw new RpcError(
+                  429,
+                  `今日 AI 使用次数已用完（每个账号每天 ${quota.dailyLimit} 次），请明天再试或使用自己的 API Key`,
+                  'quota-exceeded'
+                )
+              }
+            }
+          }
+          inFlightAiCount.set(userId, active + 1)
+          inFlightIncremented = true
         }
         // 每个请求一份轻量上下文：流式事件只会路由到「这个用户的这个标签页」
         const handlers = createWebHandlerTable(
@@ -635,16 +675,26 @@ export async function createWorkbenchServer(
           }
         )
         const result = await handlers[request.method]!(request.params as never)
-        // 只有成功完成的调用才计入配额：参数校验失败、模型报错都不占用户当天的次数
-        if (counted) auth.recordAiUse(session.identity)
         sendJson(res, 200, { ok: true, result }, cors)
       } catch (error) {
+        // 仅在明确的非超时/非取消错误（如参数校验或上游报错）时退还预占配额，防止超时/取消白嫖
+        if (
+          reservedDay &&
+          !(error instanceof Error && /超时|abort|cancel|中止/i.test(error.message))
+        ) {
+          auth.releaseAiUsage(userId, reservedDay)
+        }
         // 业务处理器抛出的是面向用户的提示（如「确认文字不匹配」「当前筛选条件下没有可用题目」）。
         // 这类预期内的失败走 HTTP 200 + ok:false 信封：浏览器不会把它当成资源加载失败写进控制台，
         // 与桌面端 IPC 拒绝的表现一致；协议层错误（JSON 不合法、越权、超限、超配额）才使用 4xx 状态码
         if (error instanceof RpcError) sendFailed(res, error, cors)
         else sendJson(res, 200, { ok: false, error: sanitizeClientError(error, log) }, cors)
       } finally {
+        if (inFlightIncremented) {
+          const next = (inFlightAiCount.get(userId) ?? 1) - 1
+          if (next > 0) inFlightAiCount.set(userId, next)
+          else inFlightAiCount.delete(userId)
+        }
         store.release(userId)
       }
     }
@@ -655,6 +705,9 @@ export async function createWorkbenchServer(
       cors: Record<string, string>
     ): void => {
       const session = requireSession(req)
+      if (!ticketLimiter.allow(`ticket:${session.identity.userId}`)) {
+        throw new RpcError(429, 'SSE 票据申请过于频繁，请稍后再试', 'rate-limited')
+      }
       const clientId = readClientId(req)
       if (!clientId) throw new RpcError(400, '缺少有效的 X-Tizhou-Client-Id 请求头')
       // 票据绑定「用户 + 标签页」：换了标签页标识或换了用户，票据都兑不出连接
@@ -693,7 +746,7 @@ export async function createWorkbenchServer(
       }
       const unregister = hub.register(userId, clientId, channel)
       const heartbeat = setInterval(() => {
-        if (open) res.write(': ping\n\n')
+        if (open) channel.write(': ping\n\n')
       }, heartbeatMs)
       heartbeat.unref()
       const cleanup = (): void => {
@@ -702,8 +755,9 @@ export async function createWorkbenchServer(
         clearInterval(heartbeat)
         unregister()
       }
-      // 浏览器关闭标签页或断网时清理连接表与定时器
+      // 浏览器关闭标签页、响应出错或断网时清理连接表与定时器
       res.on('close', cleanup)
+      res.on('error', cleanup)
       req.on('error', cleanup)
     }
 
@@ -729,7 +783,10 @@ export async function createWorkbenchServer(
         })
         sendJson(res, 200, { ok: true, pack }, cors)
       } catch (error) {
-        sendJson(res, 400, { ok: false, error: errorMessage(error) }, cors)
+        const message = sanitizeClientError(error, log)
+        const isBadInput =
+          error instanceof Error && error.message === 'subject 只能是 xingce 或 shenlun'
+        sendJson(res, isBadInput ? 400 : 500, { ok: false, error: message }, cors)
       } finally {
         store.release(session.identity.userId)
       }
@@ -781,9 +838,9 @@ export async function createWorkbenchServer(
         res.end()
         return
       }
-      const stream = createReadStream(located.filePath)
-      stream.on('error', () => res.destroy())
-      stream.pipe(res)
+      pipeline(createReadStream(located.filePath), res, (error) => {
+        if (error && !res.destroyed) res.destroy()
+      })
     }
 
     const methodNotAllowed = (
@@ -948,6 +1005,8 @@ export async function createWorkbenchServer(
         ['tickets', () => tickets.sweep()],
         ['guestLimiter', () => guestLimiter.sweep()],
         ['attemptLimiter', () => attemptLimiter.sweep()],
+        ['aiDiscoverLimiter', () => aiDiscoverLimiter.sweep()],
+        ['ticketLimiter', () => ticketLimiter.sweep()],
         ['runtime', () => sweep()]
       ] as const) {
         try {

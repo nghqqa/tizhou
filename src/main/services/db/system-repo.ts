@@ -492,6 +492,8 @@ export function resetLearningData(db: DatabaseSync): void {
       'constructed_attempts',
       'plan_completions',
       'learning_plans',
+      'study_snippets',
+      'sync_mutations',
       'ai_training_attempts',
       'ai_conversations',
       'learner_memories'

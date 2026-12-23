@@ -23,6 +23,9 @@ export interface AuthRequestContext {
   maxBodyBytes: number
 }
 
+/** 认证路由请求体上限：只接收账号凭据与恢复码，绝不需要 4MB 缓冲 */
+const AUTH_MAX_BODY_BYTES = 16 * 1024
+
 function methodNotAllowed(res: ServerResponse, cors: Record<string, string>, allow: string): void {
   sendJson(res, 405, { ok: false, error: '不支持的请求方法' }, { ...cors, Allow: allow })
 }
@@ -35,8 +38,9 @@ export async function handleAuthRequest(
   method: string
 ): Promise<boolean> {
   const { req, res, cors } = ctx
+  const authBodyLimit = Math.min(ctx.maxBodyBytes, AUTH_MAX_BODY_BYTES)
   const json = async (): Promise<Record<string, unknown>> => {
-    const parsed = await readJsonBody(req, ctx.maxBodyBytes)
+    const parsed = await readJsonBody(req, authBodyLimit)
     if (!parsed.ok) throw parsed.error
     // 没有请求体或不是对象时当作空参数，由各接口自行给出「请输入邮箱」之类的提示
     return parsed.body !== null && typeof parsed.body === 'object' && !Array.isArray(parsed.body)
@@ -67,8 +71,8 @@ export async function handleAuthRequest(
       method: 'POST',
       allow: 'POST',
       handle: async () => {
-        await json()
         limit(deps.guestLimiter, 'guest')
+        await json()
         sendJson(res, 200, { ok: true, ...deps.auth.createGuest() }, cors)
       }
     },
@@ -76,8 +80,8 @@ export async function handleAuthRequest(
       method: 'POST',
       allow: 'POST',
       handle: async () => {
-        const body = await json()
         limit(deps.attemptLimiter, 'attempt')
+        const body = await json()
         sendJson(
           res,
           200,
@@ -90,8 +94,8 @@ export async function handleAuthRequest(
       method: 'POST',
       allow: 'POST',
       handle: async () => {
-        const body = await json()
         limit(deps.attemptLimiter, 'attempt')
+        const body = await json()
         sendJson(res, 200, { ok: true, ...(await deps.auth.login(body, optionalSession())) }, cors)
       }
     },
@@ -149,8 +153,8 @@ export async function handleAuthRequest(
       method: 'POST',
       allow: 'POST',
       handle: async () => {
-        const body = await json()
         limit(deps.attemptLimiter, 'attempt')
+        const body = await json()
         sendJson(
           res,
           200,
@@ -167,6 +171,7 @@ export async function handleAuthRequest(
       allow: 'POST',
       handle: async () => {
         requireSession()
+        limit(deps.attemptLimiter, 'attempt')
         await json()
         sendJson(res, 200, { ok: true, ...deps.auth.createRecoveryCode(requireSession()) }, cors)
       }
@@ -175,12 +180,12 @@ export async function handleAuthRequest(
       method: 'POST',
       allow: 'POST',
       handle: async () => {
-        const body = await json()
         limit(deps.attemptLimiter, 'attempt')
+        const body = await json()
         sendJson(
           res,
           200,
-          { ok: true, ...deps.auth.claimRecoveryCode(body.code, optionalSession()) },
+          { ok: true, ...(await deps.auth.claimRecoveryCode(body.code, optionalSession())) },
           cors
         )
       }

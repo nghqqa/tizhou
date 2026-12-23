@@ -278,6 +278,18 @@ describe('RateLimiter', () => {
     expect(limiter.trackedKeys).toBe(0)
   })
 
+  it('超过 maxKeys 容量上限时淘汰最旧键，避免无界内存增长', () => {
+    const limiter = new RateLimiter(5, 60_000, 3)
+    expect(limiter.allow('ip-1', 100)).toBe(true)
+    expect(limiter.allow('ip-2', 200)).toBe(true)
+    expect(limiter.allow('ip-3', 300)).toBe(true)
+    expect(limiter.trackedKeys).toBe(3)
+    expect(limiter.allow('ip-4', 400)).toBe(true)
+    expect(limiter.trackedKeys).toBe(3)
+    expect(limiter.allow('ip-1', 500)).toBe(true)
+    expect(limiter.trackedKeys).toBe(3)
+  })
+
   it('参数不合法时拒绝构造', () => {
     expect(() => new RateLimiter(0, 1000)).toThrow('正整数')
     expect(() => new RateLimiter(1, 0)).toThrow('正整数')

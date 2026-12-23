@@ -228,10 +228,33 @@ describe('SseTickets', () => {
     expect(tickets.pending).toBe(0)
   })
 
+  it('支持单用户与全局票据上限淘汰，签发时不扫全表', () => {
+    const tickets = new SseTickets(30_000, 2, 3)
+    const start = Date.parse('2026-12-14T12:00:00.000Z')
+    const a1 = tickets.issue('alice', 'tab-1', start).ticket
+    const a2 = tickets.issue('alice', 'tab-2', start).ticket
+    const a3 = tickets.issue('alice', 'tab-3', start).ticket
+    expect(tickets.pending).toBe(2)
+    expect(tickets.redeem(a1, 'tab-1', start)).toBeUndefined()
+    expect(tickets.redeem(a2, 'tab-2', start)).toBe('alice')
+    expect(tickets.redeem(a3, 'tab-3', start)).toBe('alice')
+
+    const u1 = tickets.issue('u1', 'tab-1', start).ticket
+    const u2 = tickets.issue('u2', 'tab-1', start).ticket
+    const u3 = tickets.issue('u3', 'tab-1', start).ticket
+    const u4 = tickets.issue('u4', 'tab-1', start).ticket
+    expect(tickets.pending).toBe(3)
+    expect(tickets.redeem(u1, 'tab-1', start)).toBeUndefined()
+    expect(tickets.redeem(u2, 'tab-1', start)).toBe('u2')
+    expect(tickets.redeem(u3, 'tab-1', start)).toBe('u3')
+    expect(tickets.redeem(u4, 'tab-1', start)).toBe('u4')
+  })
+
   it('到期的票据被清理，不会无限堆积', () => {
     const tickets = new SseTickets()
     const start = Date.parse('2026-12-14T12:00:00.000Z')
-    for (let index = 0; index < 50; index += 1) tickets.issue('alice', `tab-${index}`, start)
+    for (let index = 0; index < 50; index += 1)
+      tickets.issue(`alice-${index}`, `tab-${index}`, start)
     expect(tickets.pending).toBe(50)
     tickets.sweep(start + 29_999)
     expect(tickets.pending).toBe(50)

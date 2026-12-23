@@ -1,6 +1,7 @@
-import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs'
+import { createReadStream, realpathSync, statSync, type Stats } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, join, posix, resolve } from 'node:path'
+import { pipeline } from 'node:stream'
 import { isWithin } from '../main/utils/common'
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
@@ -81,8 +82,8 @@ export class StaticSite {
       sendText(res, 404, 'Not Found', headers)
       return
     }
-    const stat = existsSync(target) ? statSync(target) : undefined
-    if (!stat?.isFile()) {
+    const resolved = this.resolveRealFile(target)
+    if (!resolved) {
       // 站点根路径直接给入口页；其余地址只有「没有扩展名且浏览器要的是文档」才回退给前端路由
       const wantsHtml = normalized === '/' || (req.headers.accept ?? '').includes('text/html')
       // 带扩展名的地址不存在就是真不存在；其余交给前端路由
@@ -90,12 +91,12 @@ export class StaticSite {
         sendText(res, 404, 'Not Found', headers)
         return
       }
-      const indexPath = join(this.root, 'index.html')
-      if (!existsSync(indexPath)) {
+      const fallback = this.resolveRealFile(join(this.root, 'index.html'))
+      if (!fallback) {
         sendText(res, 404, 'Not Found', headers)
         return
       }
-      this.sendFile(req, res, indexPath, 'no-cache', headers)
+      this.sendFile(req, res, fallback.filePath, fallback.stat, 'no-cache', headers)
       return
     }
     // Vite 产物里的 /assets/ 文件名带内容哈希，可以永久缓存；入口页与 PWA 探测文件必须每次校验
@@ -104,17 +105,28 @@ export class StaticSite {
       : extname(normalized) === '.html' || NO_CACHE_FILES.has(normalized)
         ? 'no-cache'
         : 'public, max-age=3600'
-    this.sendFile(req, res, target, cacheControl, headers)
+    this.sendFile(req, res, resolved.filePath, resolved.stat, cacheControl, headers)
+  }
+
+  private resolveRealFile(candidate: string): { filePath: string; stat: Stats } | undefined {
+    try {
+      const realTarget = realpathSync.native(candidate)
+      if (!isWithin(this.root, realTarget)) return undefined
+      const stat = statSync(realTarget)
+      return stat.isFile() ? { filePath: realTarget, stat } : undefined
+    } catch {
+      return undefined
+    }
   }
 
   private sendFile(
     req: IncomingMessage,
     res: ServerResponse,
     filePath: string,
+    stat: Stats,
     cacheControl: string,
     headers: Record<string, string>
   ): void {
-    const stat = statSync(filePath)
     const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`
     const baseHeaders = {
       ...headers,
@@ -138,9 +150,8 @@ export class StaticSite {
       res.end()
       return
     }
-    const stream = createReadStream(filePath)
-    // 传输中途读失败：响应头已发出，只能断开连接让浏览器重试，不能改写成错误页
-    stream.on('error', () => res.destroy())
-    stream.pipe(res)
+    pipeline(createReadStream(filePath), res, (error) => {
+      if (error && !res.destroyed) res.destroy()
+    })
   }
 }

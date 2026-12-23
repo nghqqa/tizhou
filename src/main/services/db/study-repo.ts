@@ -552,6 +552,7 @@ export function finishExam(db: DatabaseSync, examId: string, uncertainIds?: stri
   const exam = getExamById(db, examId)
   if (!exam) throw new Error('模考不存在')
   if (exam.status === 'finished') return exam
+  if (exam.status !== 'active') throw new Error('该模考已结束或已放弃，无法重新交卷')
   const cleanUncertain = [
     ...new Set(
       (uncertainIds ?? exam.uncertainIds ?? []).filter((id) => exam.questionIds.includes(id))

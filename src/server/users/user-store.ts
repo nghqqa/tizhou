@@ -55,6 +55,9 @@ export class UserStore {
   private readonly busy = new Map<string, number>()
   /** 身份已失效、但仍有请求在用其学习库：等最后一个请求结束时再删文件 */
   private readonly pendingRemovals = new Set<string>()
+  /** 正在合并/迁移中的身份：禁止新请求打开学习库 */
+  private readonly frozen = new Set<string>()
+  private readonly idleWaiters = new Map<string, Array<() => void>>()
   private readonly maxOpen: number
   private readonly log: (line: string) => void
   private closed = false
@@ -78,6 +81,7 @@ export class UserStore {
   acquire(userId: string): UserWorkspace {
     assertUserId(userId)
     if (this.closed) throw new Error('用户工作区池已关闭')
+    if (this.frozen.has(userId)) throw new Error('当前账号数据正在合并，请稍后重试')
     const workspace = this.open(userId)
     this.busy.set(userId, (this.busy.get(userId) ?? 0) + 1)
     return workspace
@@ -90,6 +94,11 @@ export class UserStore {
       return
     }
     this.busy.delete(userId)
+    const waiters = this.idleWaiters.get(userId)
+    if (waiters) {
+      this.idleWaiters.delete(userId)
+      for (const notify of waiters) notify()
+    }
     // 这个身份在请求进行期间失效了：现在没有请求再用它，把它的学习库文件删掉。
     // 这里在请求的 finally 里执行，失败只能记日志，不能盖掉请求本身的结果
     if (this.pendingRemovals.delete(userId)) {
@@ -99,8 +108,43 @@ export class UserStore {
         this.log(
           `删除用户 ${userId} 的学习库文件失败：${error instanceof Error ? error.message : String(error)}`
         )
+      } finally {
+        this.frozen.delete(userId)
       }
     }
+  }
+
+  /** 冻结某用户的新写入、等待其在途请求结束并驱逐关闭连接（供访客数据合并前消除并发与 WAL 冲突） */
+  async freezeAndEvict(userId: string, timeoutMs = 10_000): Promise<void> {
+    assertUserId(userId)
+    this.frozen.add(userId)
+    if (this.isInUse(userId)) {
+      await new Promise<void>((resolveWait, rejectWait) => {
+        const timer = setTimeout(() => {
+          const list = this.idleWaiters.get(userId)
+          if (list) {
+            const idx = list.indexOf(onIdle)
+            if (idx >= 0) list.splice(idx, 1)
+            if (list.length === 0) this.idleWaiters.delete(userId)
+          }
+          this.frozen.delete(userId)
+          rejectWait(new Error('等待访客在途请求结束超时，请稍后重试'))
+        }, timeoutMs)
+        const onIdle = (): void => {
+          clearTimeout(timer)
+          resolveWait()
+        }
+        const list = this.idleWaiters.get(userId)
+        if (list) list.push(onIdle)
+        else this.idleWaiters.set(userId, [onIdle])
+      })
+    }
+    this.evict(userId)
+  }
+
+  /** 合并失败时解除冻结，允许原访客继续正常使用 */
+  unfreeze(userId: string): void {
+    this.frozen.delete(userId)
   }
 
   /** 当前是否正在处理该用户的请求 */
@@ -126,7 +170,11 @@ export class UserStore {
       this.pendingRemovals.add(userId)
       return
     }
-    this.deleteDatabaseFiles(userId)
+    try {
+      this.deleteDatabaseFiles(userId)
+    } finally {
+      this.frozen.delete(userId)
+    }
   }
 
   databaseExists(userId: string): boolean {
@@ -139,6 +187,11 @@ export class UserStore {
     this.busy.clear()
     // 没来得及删的文件下次启动后由例行清理作为无主文件删除
     this.pendingRemovals.clear()
+    this.frozen.clear()
+    for (const waiters of this.idleWaiters.values()) {
+      for (const notify of waiters) notify()
+    }
+    this.idleWaiters.clear()
     this.closed = true
   }
 

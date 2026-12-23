@@ -964,8 +964,10 @@ describe('服务端多用户与账号体系', () => {
     expect(exhausted.status).toBe(429)
     expect(exhausted.body.code).toBe('quota-exceeded')
     expect(String(exhausted.body.error)).toContain('每天 2 次')
-    // 不花模型额度的接口不受影响
-    expect((await rpc(started.origin, guest.token, 'ai.models.discover')).status).toBe(200)
+    // 不花模型额度的接口不受影响，且 managed 模式直接返回平台模型名而不持平台 Key 探测上游
+    const discoverRes = await rpc(started.origin, guest.token, 'ai.models.discover')
+    expect(discoverRes.status).toBe(200)
+    expect(discoverRes.body.result).toEqual(['platform-model'])
 
     // 注册用户有独立的额度，不沿用访客的用量
     const userToken = tokenOf(await register(started.origin, 'grace@example.com', PASSWORD))
@@ -1355,5 +1357,40 @@ describe('服务端多用户与账号体系', () => {
         detail: '第 2 空缺少横线'
       }
     ])
+  })
+
+  it('平台 AI 配额原子预占与并发限流：并发请求不得突破 dailyLimit 与单用户并发上限', async () => {
+    const platform = {
+      provider: 'openai-compatible' as const,
+      protocol: 'openai-chat' as const,
+      baseUrl: 'https://platform.example.com/v1',
+      model: 'platform-model',
+      apiKey: 'platform-secret-key-concurrent',
+      temperature: 0.3,
+      maxTokens: 1024
+    }
+    const started = await start({
+      aiPolicy: { mode: 'managed', platform, guestDailyLimit: 2, userDailyLimit: 5 },
+      createServices: (database) => {
+        const fake = createFakeUserServices(database)
+        const services = fake.factory(database, 'concurrent-test')
+        services.ai.ask = async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60))
+          return { content: 'OK', provider: 'fake', model: 'platform-model' }
+        }
+        return services
+      }
+    })
+    const guest = await createGuest(started.origin)
+    const ask = () =>
+      rpc(started.origin, guest.token, 'ai.ask', {
+        messages: [{ role: 'user', content: '并发测试' }],
+        purpose: 'chat'
+      })
+    const responses = await Promise.all([ask(), ask(), ask(), ask()])
+    const okCount = responses.filter((r) => r.status === 200 && r.body.ok === true).length
+    const limitedCount = responses.filter((r) => r.status === 429).length
+    expect(okCount).toBe(2)
+    expect(limitedCount).toBe(2)
   })
 })

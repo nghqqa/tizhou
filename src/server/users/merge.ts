@@ -1,7 +1,6 @@
 import { existsSync } from 'node:fs'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import type { Row } from '../../main/services/db/mappers'
-import { openDatabase } from '../../main/services/db/migrations'
 import type { DatabaseService } from '../../main/services/database'
 
 /** 目标库 app_meta 里的并入登记键前缀：登记与并入在同一个事务里提交，同一个来源只会真正并入一次 */
@@ -114,9 +113,9 @@ export function mergeLearningData(params: {
     return { merged: false, counts: {} }
   }
 
-  const source = openDatabase(params.sourcePath)
+  // 以只读模式打开来源库：避免触发 WAL 写 pragma 与双连接写冲突
+  const source = new DatabaseSync(params.sourcePath, { readOnly: true })
   try {
-    // 这条连接只读来源库：合并只往目标库写
     source.exec('PRAGMA query_only = ON')
     const counts: Record<string, number> = {}
     const count = (table: string, inserted: number): void => {

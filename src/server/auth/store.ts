@@ -199,8 +199,8 @@ export class AuthStore {
     this.db.prepare('UPDATE guests SET last_seen_at = ? WHERE user_id = ?').run(lastSeenAt, userId)
   }
 
-  /** 从未并入正式账号、且超过 cutoff 没有再访问过的访客 */
-  listIdleGuests(cutoff: string): GuestRecord[] {
+  /** 从未并入正式账号、且超过 cutoff 没有再访问过的访客（仅在 now 仍有效的未使用恢复码可保活） */
+  listIdleGuests(cutoff: string, now = new Date().toISOString()): GuestRecord[] {
     return (
       this.db
         .prepare(
@@ -211,7 +211,7 @@ export class AuthStore {
                WHERE c.user_id = g.user_id AND c.used_at IS NULL AND c.expires_at > ?
              )`
         )
-        .all(cutoff, cutoff) as Row[]
+        .all(cutoff, now) as Row[]
     ).map(mapGuest)
   }
 
@@ -287,10 +287,50 @@ export class AuthStore {
     }
   }
 
-  markRecoveryCodeUsed(codeHash: string, usedAt: string): void {
-    this.db
-      .prepare('UPDATE recovery_codes SET used_at = ? WHERE code_hash = ?')
-      .run(usedAt, codeHash)
+  markRecoveryCodeUsed(codeHash: string, usedAt: string): boolean {
+    return (
+      Number(
+        this.db
+          .prepare('UPDATE recovery_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL')
+          .run(usedAt, codeHash).changes
+      ) === 1
+    )
+  }
+
+  /** 原子修改密码并撤销该用户全部会话 */
+  updatePasswordAndRevokeSessions(userId: string, passwordHash: string, revokedAt: string): void {
+    runInTransaction(this.db, () => {
+      this.updateUserPassword(userId, passwordHash)
+      this.revokeAllForUser(userId, revokedAt)
+    })
+  }
+
+  /** 原子消耗恢复码、重置密码并撤销该用户全部会话；恢复码已被消耗时整体不写入 */
+  consumeRecoveryCodeAndResetPassword(
+    userId: string,
+    passwordHash: string,
+    codeHash: string,
+    now: string
+  ): boolean {
+    return runInTransaction(this.db, () => {
+      if (!this.markRecoveryCodeUsed(codeHash, now)) return false
+      this.updateUserPassword(userId, passwordHash)
+      this.revokeAllForUser(userId, now)
+      return true
+    })
+  }
+
+  /** 原子消耗恢复码并撤销认领前会话 */
+  consumeRecoveryCodeForClaim(
+    codeHash: string,
+    previousTokenHash: string | undefined,
+    now: string
+  ): boolean {
+    return runInTransaction(this.db, () => {
+      if (!this.markRecoveryCodeUsed(codeHash, now)) return false
+      if (previousTokenHash) this.revokeSession(previousTokenHash, now)
+      return true
+    })
   }
 
   /** 作废某人全部未使用的恢复码（生成新码即轮换） */
@@ -346,6 +386,32 @@ export class AuthStore {
       )
       .run(userId, day)
     return this.getAiUsage(userId, day)
+  }
+
+  /** 原子预占一次每日平台 AI 配额：未超限则自增并返回 true，否则返回 false */
+  tryReserveAiUsage(userId: string, day: string, limit: number): boolean {
+    return runInTransaction(this.db, () => {
+      this.db
+        .prepare('INSERT OR IGNORE INTO ai_usage_daily(user_id, day, used) VALUES (?, ?, 0)')
+        .run(userId, day)
+      return (
+        Number(
+          this.db
+            .prepare(
+              'UPDATE ai_usage_daily SET used = used + 1 WHERE user_id = ? AND day = ? AND used < ?'
+            )
+            .run(userId, day, limit).changes
+        ) === 1
+      )
+    })
+  }
+
+  releaseAiUsage(userId: string, day: string): void {
+    this.db
+      .prepare(
+        'UPDATE ai_usage_daily SET used = CASE WHEN used > 0 THEN used - 1 ELSE 0 END WHERE user_id = ? AND day = ?'
+      )
+      .run(userId, day)
   }
 
   /** 例行清理：早已过期的会话与恢复码、很久以前的 AI 配额记账 */

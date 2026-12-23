@@ -142,6 +142,8 @@ export class EventHub {
 
 const TICKET_BYTES = 24
 const TICKET_TTL_MS = 30_000
+const DEFAULT_MAX_TICKETS_PER_USER = 16
+const DEFAULT_MAX_TICKETS_GLOBAL = 10_000
 
 interface TicketRecord {
   userId: string
@@ -157,14 +159,34 @@ interface TicketRecord {
  */
 export class SseTickets {
   private readonly tickets = new Map<string, TicketRecord>()
+  private readonly ticketsByUser = new Map<string, Set<string>>()
 
-  constructor(private readonly ttlMs: number = TICKET_TTL_MS) {}
+  constructor(
+    private readonly ttlMs: number = TICKET_TTL_MS,
+    private readonly maxPerUser: number = DEFAULT_MAX_TICKETS_PER_USER,
+    private readonly maxGlobal: number = DEFAULT_MAX_TICKETS_GLOBAL
+  ) {}
 
   issue(userId: string, clientId: string, now = Date.now()): { ticket: string; expiresAt: number } {
-    this.sweep(now)
+    let userSet = this.ticketsByUser.get(userId)
+    if (!userSet) {
+      userSet = new Set()
+      this.ticketsByUser.set(userId, userSet)
+    }
+    while (userSet.size >= this.maxPerUser) {
+      const oldest = userSet.values().next().value
+      if (oldest === undefined) break
+      this.deleteTicket(oldest)
+    }
+    while (this.tickets.size >= this.maxGlobal) {
+      const oldest = this.tickets.keys().next().value
+      if (oldest === undefined) break
+      this.deleteTicket(oldest)
+    }
     const ticket = randomBytes(TICKET_BYTES).toString('base64url')
     const expiresAt = now + this.ttlMs
     this.tickets.set(ticket, { userId, clientId, expiresAt })
+    userSet.add(ticket)
     return { ticket, expiresAt }
   }
 
@@ -172,15 +194,26 @@ export class SseTickets {
   redeem(ticket: string, clientId: string, now = Date.now()): string | undefined {
     const record = this.tickets.get(ticket)
     if (!record) return undefined
-    this.tickets.delete(ticket)
+    this.deleteTicket(ticket)
     if (record.expiresAt <= now || record.clientId !== clientId) return undefined
     return record.userId
   }
 
-  /** 丢掉已到期的票据。issue() 会顺带清理；服务端另外定时调用，长期没有新票据时记录也不会滞留 */
+  /** 丢掉已到期的票据；服务端定时调用，避免高频签发时在 issue() 内退化为 O(N²) */
   sweep(now = Date.now()): void {
     for (const [ticket, record] of this.tickets)
-      if (record.expiresAt <= now) this.tickets.delete(ticket)
+      if (record.expiresAt <= now) this.deleteTicket(ticket)
+  }
+
+  private deleteTicket(ticket: string): void {
+    const record = this.tickets.get(ticket)
+    if (!record) return
+    this.tickets.delete(ticket)
+    const userSet = this.ticketsByUser.get(record.userId)
+    if (userSet) {
+      userSet.delete(ticket)
+      if (userSet.size === 0) this.ticketsByUser.delete(record.userId)
+    }
   }
 
   get pending(): number {
