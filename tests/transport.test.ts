@@ -19,7 +19,8 @@ import {
   EVENTS_TICKET_PATH,
   OFFLINE_PACKS_PATH,
   RPC_PATH,
-  SSE_TICKET_QUERY
+  SSE_TICKET_QUERY,
+  type AuthIdentity
 } from '../src/shared/server-protocol'
 import { getTransport, hasElectronBridge, setTransport } from '../src/renderer/src/transport'
 
@@ -134,7 +135,7 @@ describe('ElectronTransport', () => {
 
   it('resolveAssetUrl 直接抛错（桌面端图片走 vault.asset）', () => {
     const transport = new ElectronTransport(() => fakeApi())
-    expect(() => transport.resolveAssetUrl('a.md', 'images/x.png')).toThrow(
+    expect(() => (transport as any).resolveAssetUrl('a.md', 'images/x.png')).toThrow(
       '桌面端图片经 vault.asset 读取，不支持 HTTP 图片地址'
     )
   })
@@ -456,7 +457,7 @@ describe('HttpTransport.invoke', () => {
       expect((error as TransportError).kind).toBe('network')
     })
     const rejected = makeHttpTransport(makeFetch({ ok: false, error: '题目不存在' }))
-    await rejected.invoke({ method: 'attempt.submit' }).catch((error: unknown) => {
+    await rejected.invoke({ method: 'attempt.submit' } as any).catch((error: unknown) => {
       expect((error as TransportError).kind).toBe('business')
     })
     const expired = makeHttpTransport(
@@ -499,7 +500,7 @@ describe('HttpTransport.invoke', () => {
     expect(typeof transport.offlinePacks?.fetchPack).toBe('function')
     // 桌面端没有账号体系
     vi.stubGlobal('window', { workbench: fakeApi() })
-    expect(new ElectronTransport().account).toBeUndefined()
+    expect((new ElectronTransport() as any).account).toBeUndefined()
     vi.unstubAllGlobals()
   })
 })
@@ -536,7 +537,7 @@ describe('HttpTransport.account（账号与云同步）', () => {
     await settle()
     const login = vi.fn(async () => sessionResponse(USER_IDENTITY, 'user-token', true))
     fetchMock.mockImplementation(async (input: RequestInfo | URL) =>
-      String(input).endsWith(AUTH_PATH.login) ? login() : makeRoutingFetch()(input)
+      String(input).endsWith(AUTH_PATH.login) ? login() : (makeRoutingFetch() as any)(input)
     )
     const result = await transport.account!.login('alice@example.com', 'correct-horse-battery')
     expect(result).toMatchObject({ token: 'user-token', merged: true })
@@ -743,7 +744,7 @@ describe('HttpTransport.account（账号与云同步）', () => {
           })
         }
       if (url.endsWith(AUTH_PATH.logout)) return { status: 200, json: async () => ({ ok: true }) }
-      return makeRoutingFetch()(input, init)
+      return (makeRoutingFetch() as any)(input, init)
     })
     const events: string[] = []
     transport.account!.onSessionChanged((event) => events.push(event.reason))
@@ -779,7 +780,7 @@ describe('HttpTransport.account（账号与云同步）', () => {
             expiresAt: '2027-01-01T00:00:00.000Z'
           })
         }
-      return makeRoutingFetch()(input, init)
+      return (makeRoutingFetch() as any)(input, init)
     })
     const events: string[] = []
     transport.account!.onSessionChanged((event) => events.push(event.reason))
@@ -823,7 +824,7 @@ describe('HttpTransport.account（账号与云同步）', () => {
       const url = String(input)
       if (url.includes(OFFLINE_PACKS_PATH))
         return { status: 200, json: async () => ({ ok: true, pack }) }
-      return makeRoutingFetch()(input, init)
+      return (makeRoutingFetch() as any)(input, init)
     })
     const transport = makeHttpTransport(fetchMock)
     await expect(
@@ -1163,11 +1164,11 @@ describe('HttpTransport SSE 通道', () => {
     await settleChannel(sources)
     expect(sources).toHaveLength(1)
     expect(sources[0]!.url).toContain('ticket=ticket-2')
-    const ticketCalls = fetchMock.mock.calls.filter((call) =>
+    const callList = fetchMock.mock.calls.filter((call) =>
       String(call[0]).endsWith(EVENTS_TICKET_PATH)
-    )
-    expect(ticketCalls[0]![1]!.headers).toMatchObject({ Authorization: 'Bearer stale-token' })
-    expect(ticketCalls[1]![1]!.headers).toMatchObject({ Authorization: 'Bearer renewed-token' })
+    ) as unknown as Array<[string | URL | Request, RequestInit | undefined]>
+    expect(callList[0]![1]!.headers).toMatchObject({ Authorization: 'Bearer stale-token' })
+    expect(callList[1]![1]!.headers).toMatchObject({ Authorization: 'Bearer renewed-token' })
     off()
   })
 

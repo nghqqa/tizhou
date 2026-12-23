@@ -162,13 +162,15 @@ describe('Phase 4 健壮性与安全纵深回归', () => {
     const database = new DatabaseService(join(root, 'agent.sqlite'), root, join(root, 'backups'))
     try {
       const ai = new AiService(database, new AesGcmSecretCipher(randomBytes(32)))
-      const runtime = new AgentRuntime(database, new StudyService(database), ai)
+      const runtime = new AgentRuntime(database, new StudyService(database, ai), ai)
       expect(() =>
         runtime.executeAction({
           id: 'forged-id',
           kind: 'save_note',
           title: '伪造',
           summary: '伪造',
+          reason: '测试',
+          status: 'pending',
           payload: { questionId: 'q1', content: 'hack' }
         })
       ).toThrow(/无效或已过期/)
@@ -305,7 +307,14 @@ describe('Phase 4 健壮性与安全纵深回归', () => {
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
           status: 'running',
-          options: { mode: 'questions', subject: 'xingce', quality: 'standard', tags: [], instruction: '', rightsConfirmed: true },
+          options: {
+            mode: 'questions',
+            subject: 'xingce',
+            quality: 'standard',
+            tags: [],
+            instruction: '',
+            rightsConfirmed: true
+          },
           files: [],
           artifactIds: [],
           cancelRequested: false,

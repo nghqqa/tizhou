@@ -339,7 +339,7 @@ describe('图形题选项（图片选项）', () => {
     )
     vaults.connect(vaultDirectory)
     writeFileSync(
-      paths[1],
+      paths[1]!,
       QUESTION.replace('小王不是乙', '小王1不是乙').replace('根据逆否命题', '根据逆否命题（修订）'),
       'utf8'
     )

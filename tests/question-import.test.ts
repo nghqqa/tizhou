@@ -21,7 +21,6 @@ import {
   toLines
 } from '../src/main/services/question-import'
 import type { AiService } from '../src/main/services/ai'
-import type { VaultService } from '../src/main/services/vault'
 
 const temporaryDirectories: string[] = []
 
@@ -423,6 +422,7 @@ describe('knowledge builder direct mode', () => {
       version: 'test',
       pythonPath: 'test-python',
       ocrAvailable: false,
+      structuredParseAvailable: false,
       message: 'ready',
       supportedExtensions: ['.md']
     })
@@ -529,6 +529,7 @@ describe('knowledge builder direct mode', () => {
       version: 'test',
       pythonPath: 'test-python',
       ocrAvailable: false,
+      structuredParseAvailable: false,
       message: 'ready',
       supportedExtensions: ['.md']
     })
@@ -649,6 +650,7 @@ describe('knowledge builder direct mode', () => {
       version: 'test',
       pythonPath: 'test-python',
       ocrAvailable: false,
+      structuredParseAvailable: false,
       message: 'ready',
       supportedExtensions: ['.md']
     })
@@ -767,6 +769,7 @@ describe('knowledge builder direct mode', () => {
       version: 'test',
       pythonPath: 'test-python',
       ocrAvailable: false,
+      structuredParseAvailable: false,
       message: 'ready',
       supportedExtensions: ['.md']
     })
@@ -862,6 +865,7 @@ describe('knowledge builder direct mode', () => {
       version: 'test',
       pythonPath: 'test-python',
       ocrAvailable: false,
+      structuredParseAvailable: false,
       message: 'ready',
       supportedExtensions: ['.md']
     })
@@ -954,6 +958,7 @@ describe('knowledge builder direct mode', () => {
       version: 'test',
       pythonPath: 'test-python',
       ocrAvailable: false,
+      structuredParseAvailable: false,
       message: 'ready',
       supportedExtensions: ['.md']
     })
@@ -1152,6 +1157,7 @@ describe('直导批次质量分层与汇总（管线级）', () => {
       version: 'test',
       pythonPath: 'test-python',
       ocrAvailable: false,
+      structuredParseAvailable: false,
       message: 'ready',
       supportedExtensions: ['.md']
     })
@@ -1469,6 +1475,7 @@ describe('直导批次质量分层与汇总（管线级）', () => {
       version: 'test',
       pythonPath: 'test-python',
       ocrAvailable: false,
+      structuredParseAvailable: false,
       message: 'ready',
       supportedExtensions: ['.md']
     })

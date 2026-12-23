@@ -647,7 +647,9 @@ export function SettingsPage(): React.JSX.Element {
                 </div>
                 <Switch
                   checked={settings.hapticsEnabled ?? true}
-                  onChange={(_, value) => setSettings({ ...settings, hapticsEnabled: value.checked })}
+                  onChange={(_, value) =>
+                    setSettings({ ...settings, hapticsEnabled: value.checked })
+                  }
                 />
               </div>
             )}

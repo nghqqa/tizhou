@@ -40,6 +40,7 @@ function useFakeConversionEngine(service: KnowledgeBuilderService, ocrAvailable 
     version: 'test',
     pythonPath: 'test-python',
     ocrAvailable,
+    structuredParseAvailable: ocrAvailable,
     message: 'Test conversion engine is ready',
     supportedExtensions: ['.txt']
   })
@@ -512,8 +513,8 @@ describe('knowledge builder', () => {
     }
     const options = {
       mode: 'convert-only' as const,
-      quality: 'standard',
-      subject: 'auto',
+      quality: 'standard' as const,
+      subject: 'auto' as const,
       tags: [],
       instruction: '',
       rightsConfirmed: true
@@ -707,7 +708,7 @@ describe('publish gate and direct-batch asset isolation', () => {
       vaults.vault as unknown as VaultService
     )
     const stored = service as unknown as {
-      loadJob: (id: string) => never & {
+      loadJob: (id: string) => {
         artifactIds: string[]
         outputPath: string
       }
@@ -1506,7 +1507,7 @@ describe('publish gate and direct-batch asset isolation', () => {
             subject: 'xingce',
             category: '图形推理',
             type: 'single',
-            stem: GRAPHIC_STEMS[0],
+            stem: GRAPHIC_STEMS[0]!,
             options: [
               { key: 'A', text: '', image: 'images/q1-opt-a.png' },
               { key: 'B', text: '', image: 'images/q1-opt-b.png' }

@@ -275,7 +275,7 @@ describe('今日工作台精简验收（五种状态 + 跳转预填 + 桌面布�
   it('验收主场景：0 / 30 题、推荐行测 12 题、到期复习 8 题，入口唯一、跳转预填正确且多分辨率无空白列', async () => {
     onTestFailed(async () => {
       failed = true
-      await dumpE2EArtifacts(app?.page, 'dashboard-acceptance')
+      await dumpE2EArtifacts(app!.page, 'dashboard-acceptance')
     })
     app = await launchDashboardScenario({
       yesterdayXingceAttempts: { total: 12, correct: 3 }, // 25% 正确率，12 次作答
@@ -382,7 +382,7 @@ describe('今日工作台精简验收（五种状态 + 跳转预填 + 桌面布�
   it('首次使用状态：推荐首组 10 题，无到期复习按钮，点击预填 10 题', async () => {
     onTestFailed(async () => {
       failed = true
-      await dumpE2EArtifacts(app?.page, 'dashboard-first-use')
+      await dumpE2EArtifacts(app!.page, 'dashboard-first-use')
     })
     app = await launchDashboardScenario({ dailyTarget: 30, theme: 'light' })
     const { page } = app
@@ -411,7 +411,7 @@ describe('今日工作台精简验收（五种状态 + 跳转预填 + 桌面布�
   it('题库为空状态：展示导入题库与连接本地题库入口，点击可直达', async () => {
     onTestFailed(async () => {
       failed = true
-      await dumpE2EArtifacts(app?.page, 'dashboard-empty-bank')
+      await dumpE2EArtifacts(app!.page, 'dashboard-empty-bank')
     })
     app = await launchDashboardScenario({ emptyBank: true, dailyTarget: 30, theme: 'light' })
     const { page } = app
@@ -447,7 +447,7 @@ describe('今日工作台精简验收（五种状态 + 跳转预填 + 桌面布�
   it('无到期复习状态：不渲染复习按钮，仅展示静默提示，训练推荐正常', async () => {
     onTestFailed(async () => {
       failed = true
-      await dumpE2EArtifacts(app?.page, 'dashboard-no-due')
+      await dumpE2EArtifacts(app!.page, 'dashboard-no-due')
     })
     app = await launchDashboardScenario({
       yesterdayXingceAttempts: { total: 10, correct: 4 },
@@ -476,7 +476,7 @@ describe('今日工作台精简验收（五种状态 + 跳转预填 + 桌面布�
   it('今日目标已完成状态：进度满格、显示已达成，仍可点击自愿加练并预填 10 题', async () => {
     onTestFailed(async () => {
       failed = true
-      await dumpE2EArtifacts(app?.page, 'dashboard-goal-completed')
+      await dumpE2EArtifacts(app!.page, 'dashboard-goal-completed')
     })
     app = await launchDashboardScenario({
       todayXingceAttempts: { total: 30, correct: 21 },

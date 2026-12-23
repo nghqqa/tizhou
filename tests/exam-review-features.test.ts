@@ -295,7 +295,7 @@ describe('Exam, Review, Snippets & Plan Sync Features', () => {
         durationMinutes: 150,
         questionCount: 3,
         paper: paperName
-      },
+      } as any,
       paperQuestions
     )
     database.saveExamAnswer(exam.id, {

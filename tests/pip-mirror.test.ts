@@ -121,9 +121,9 @@ describe('installWithMirrorQueue', () => {
       .fn()
       .mockRejectedValueOnce(new PipSourceFailure('… 403 Forbidden'))
       .mockRejectedValueOnce(new PipSourceFailure('connection reset by peer'))
-    const failure = await installWithMirrorQueue({ queue: sources, run }).catch(
+    const failure = (await installWithMirrorQueue({ queue: sources, run }).catch(
       (error: unknown) => error
-    )
+    )) as Error
     expect(failure).toBeInstanceOf(Error)
     expect(failure.message).toContain('源A')
     expect(failure.message).toContain('源B')
@@ -133,11 +133,11 @@ describe('installWithMirrorQueue', () => {
 
   it('appends an actionable hint when a pinned mirror returns 403', async () => {
     const run = vi.fn().mockRejectedValue(new PipSourceFailure('ERROR: 403 Forbidden'))
-    const failure = await installWithMirrorQueue({
+    const failure = (await installWithMirrorQueue({
       queue: [sources[0]!],
       run,
       buildHint: (output) => pipMirrorFailureHint(output, 'tuna')
-    }).catch((error: unknown) => error)
+    }).catch((error: unknown) => error)) as Error
     expect(failure.message).toContain('建议将组件安装源改为「自动」或「腾讯云镜像」后重试')
   })
 

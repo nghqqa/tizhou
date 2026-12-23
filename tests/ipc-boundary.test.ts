@@ -77,6 +77,7 @@ function makeSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     autoBackup: true,
     backupRetention: 10,
     autoCheckUpdates: true,
+    hapticsEnabled: true,
     ...overrides
   }
 }
@@ -98,7 +99,7 @@ describe('IPC 路由边界', () => {
     // 任意两组之间的方法键不得相交，防止对象展开时静默覆盖另一个处理器
     for (let i = 0; i < groups.length; i++) {
       for (let j = i + 1; j < groups.length; j++) {
-        const overlap = Object.keys(groups[i]).filter((key) => Object.hasOwn(groups[j], key))
+        const overlap = Object.keys(groups[i]!).filter((key) => Object.hasOwn(groups[j]!, key))
         expect(overlap).toEqual([])
       }
     }
@@ -320,19 +321,19 @@ describe('IPC 路由边界', () => {
 
     const withoutWin = createDesktopHandlers(makeIpcContext({ getMainWindow: () => null }))
     showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['E:/笔记库'] })
-    await expect(withoutWin['vault.choose']()).resolves.toBe('E:/笔记库')
+    await expect(withoutWin['vault.choose'](undefined)).resolves.toBe('E:/笔记库')
     expect(showOpenDialog.mock.calls[0] as unknown[]).toHaveLength(1)
 
     const win = { isDestroyed: () => false } as unknown as BrowserWindow
     const withWin = createDesktopHandlers(makeIpcContext({ getMainWindow: () => win }))
     showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['E:/另一个库'] })
-    await expect(withWin['vault.choose']()).resolves.toBe('E:/另一个库')
+    await expect(withWin['vault.choose'](undefined)).resolves.toBe('E:/另一个库')
     const call = showOpenDialog.mock.calls[1] as unknown[]
     expect(call).toHaveLength(2)
     expect(call[0]).toBe(win)
 
     showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
-    await expect(withWin['vault.choose']()).resolves.toBeUndefined()
+    await expect(withWin['vault.choose'](undefined)).resolves.toBeUndefined()
   })
 
   it('questions.library.export：保存对话框取消时返回 undefined 且不写任何文件', async () => {
@@ -342,7 +343,7 @@ describe('IPC 路由边界', () => {
     const handlers = createDesktopHandlers(
       makeIpcContext({ database: database as unknown as IpcContext['database'] })
     )
-    showSaveDialog.mockResolvedValueOnce({ canceled: true })
+    showSaveDialog.mockResolvedValueOnce({ canceled: true, filePath: '' })
     const params = { tab: 'wrong', format: 'markdown' } as unknown as Parameters<
       (typeof handlers)['questions.library.export']
     >[0]

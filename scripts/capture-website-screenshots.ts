@@ -37,10 +37,10 @@ const OUT_WEBP_DIR = join(ROOT, 'website', 'public', 'screenshots')
 const OUT_JPG_DIR = join(ROOT, 'assets', 'readme')
 const WORK = mkdtempSync(join(tmpdir(), 'tizhou-shot-'))
 const DATA_DIR = join(WORK, 'data')
-const FIXTURE_DIR = process.env.SHOT_FIXTURE_DIR ?? join('E:\\考公资料', '2025国考冲刺卷')
-// 题库种子目录用纯 ASCII 路径：本机安全软件钩子会对 node 的 fs 操作在某些中文路径上
-// 直接崩掉进程（rmSync/cpSync 均复现），ASCII 路径实测稳定；界面只显示库名（中文），路径不可见
-const SHOT_STUDIO = 'E:\\tizhou-shot-studio'
+const FIXTURE_DIR = process.env.SHOT_FIXTURE_DIR ?? join(WORK, 'fixtures')
+// 题库种子目录默认置于系统临时目录 WORK 下（可通过环境变量覆盖），避免写入硬编码本地盘符；
+// 如本机安全软件拦截含中文路径，请将 SHOT_STUDIO_DIR 指向纯 ASCII 路径。
+const SHOT_STUDIO = process.env.SHOT_STUDIO_DIR ?? join(WORK, 'studio')
 const VAULT_DIR = join(SHOT_STUDIO, 'md-vault')
 const VIEW_W = 1280
 const VIEW_H = 800

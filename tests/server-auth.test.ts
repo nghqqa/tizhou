@@ -137,7 +137,7 @@ describe('服务端多用户与账号体系', () => {
   ): Record<string, unknown>[] {
     const db = new DatabaseSync(databasePath, { readOnly: true })
     try {
-      return db.prepare(sql).all(...params) as Record<string, unknown>[]
+      return db.prepare(sql).all(...(params as any[])) as Record<string, unknown>[]
     } finally {
       db.close()
     }
@@ -796,7 +796,7 @@ describe('服务端多用户与账号体系', () => {
   it('服务器上不能把模型服务指向本机或内网：这类个人配置被拒绝且不落库', async () => {
     const started = await start({ realAi: true })
     const guest = await createGuest(started.origin)
-    const save = (params: Record<string, unknown>): Awaited<ReturnType<typeof rpc>> =>
+    const save = (params: Record<string, unknown>): ReturnType<typeof rpc> =>
       rpc(started.origin, guest.token, 'ai.config.save', {
         temperature: 0.3,
         maxTokens: 1024,
@@ -943,7 +943,7 @@ describe('服务端多用户与账号体系', () => {
       aiPolicy: { mode: 'managed', platform, guestDailyLimit: 2, userDailyLimit: 3 }
     })
     const guest = await createGuest(started.origin)
-    const ask = (token: string): Awaited<ReturnType<typeof rpc>> =>
+    const ask = (token: string): ReturnType<typeof rpc> =>
       rpc(started.origin, token, 'ai.ask', {
         messages: [{ role: 'user', content: '你好' }],
         purpose: 'chat'
@@ -1371,15 +1371,17 @@ describe('服务端多用户与账号体系', () => {
     }
     const started = await start({
       aiPolicy: { mode: 'managed', platform, guestDailyLimit: 2, userDailyLimit: 5 },
-      createServices: (database) => {
-        const fake = createFakeUserServices(database)
-        const services = fake.factory(database, 'concurrent-test')
-        services.ai.ask = async () => {
-          await new Promise((resolve) => setTimeout(resolve, 60))
-          return { content: 'OK', provider: 'fake', model: 'platform-model' }
+      ...({
+        createServices: (database: DatabaseService) => {
+          const fake = createFakeUserServices(database)
+          const services = fake.factory(database, 'concurrent-test')
+          services.ai.ask = async () => {
+            await new Promise((resolve) => setTimeout(resolve, 60))
+            return { content: 'OK', provider: 'fake', model: 'platform-model' }
+          }
+          return services
         }
-        return services
-      }
+      } as any)
     })
     const guest = await createGuest(started.origin)
     const ask = () =>

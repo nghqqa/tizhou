@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
  * 独立 smoke 构建验证：
- * - 输出到 dist-smoke/（不污染正式 dist/）
- * - 使用独立数据目录（不影响真实用户数据）
- * - 断言 SMOKE_READY + exit 0 + stderr 无错误
+ * - 支持 --unpacked-dir <dir> 直接复用已打好的解包目录（如 dist/win-unpacked），避免发版重复打包
+ * - 默认构建并解包到 dist-smoke/（不污染正式 dist/），仅打 win-unpacked（--dir），通过后自动清理
+ * - 检测源码是否比 out/main/index.js 更新，避免误测旧 out/ 产物
+ * - 使用独立数据目录（不影响真实用户数据），断言 SMOKE_READY + exit 0 + stderr 无致命错误
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -14,43 +15,96 @@ import { randomUUID } from 'node:crypto'
 const ROOT = resolve(import.meta.dirname, '..')
 const SMOKE_DIST = join(ROOT, 'dist-smoke')
 const SMOKE_DATA_DIR = join(tmpdir(), `tizhou-smoke-${randomUUID().slice(0, 8)}`)
-const SMOKE_EXE = join(SMOKE_DIST, 'win-unpacked', '题舟.exe')
+const IS_WIN = process.platform === 'win32'
+const NPM_BIN = IS_WIN ? 'npm.cmd' : 'npm'
+const NPX_BIN = IS_WIN ? 'npx.cmd' : 'npx'
 
-// 1. 清理旧 smoke 产物
-if (existsSync(SMOKE_DIST)) rmSync(SMOKE_DIST, { recursive: true, force: true })
-console.log(`[smoke] 清理 ${SMOKE_DIST}`)
-
-// 2. 确保已构建（如 out/ 不存在则先 build）
-const outDir = join(ROOT, 'out')
-if (!existsSync(join(outDir, 'main', 'index.js'))) {
-  console.log('[smoke] out/ 不存在，先执行 build...')
-  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-  execFileSync(npmBin, ['run', 'build'], {
-    cwd: ROOT,
-    stdio: 'inherit',
-    timeout: 120000,
-    shell: process.platform === 'win32'
-  })
+function parseSmokeArgs(argv) {
+  let unpackedDir = ''
+  let forceBuild = false
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--rebuild') forceBuild = true
+    else if (arg === '--unpacked-dir') unpackedDir = String(argv[++i] ?? '')
+    else if (arg.startsWith('--unpacked-dir=')) unpackedDir = arg.slice('--unpacked-dir='.length)
+  }
+  return { unpackedDir: unpackedDir.trim(), forceBuild }
 }
 
-// 3. 打包到 dist-smoke（不影响 dist/）
-console.log('[smoke] 打包到 dist-smoke/ ...')
-execFileSync(
-  'npx.cmd',
-  ['electron-builder', '--win', 'nsis', '--config.directories.output=dist-smoke'],
-  { cwd: ROOT, stdio: 'inherit', timeout: 300000, shell: true }
-)
+function latestMtimeMs(targetPath) {
+  if (!existsSync(targetPath)) return 0
+  const st = statSync(targetPath)
+  if (!st.isDirectory()) return st.mtimeMs
+  let max = st.mtimeMs
+  for (const entry of readdirSync(targetPath, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'out') continue
+    const childMax = latestMtimeMs(join(targetPath, entry.name))
+    if (childMax > max) max = childMax
+  }
+  return max
+}
 
-// 4. 验证 exe 存在
-if (!existsSync(SMOKE_EXE)) {
-  console.error(`[smoke] FAIL: 未找到 ${SMOKE_EXE}`)
+function isOutStale(outEntry) {
+  if (!existsSync(outEntry)) return true
+  const outTime = statSync(outEntry).mtimeMs
+  const watchTargets = [
+    join(ROOT, 'src', 'main'),
+    join(ROOT, 'src', 'preload'),
+    join(ROOT, 'src', 'shared'),
+    join(ROOT, 'src', 'renderer'),
+    join(ROOT, 'electron.vite.config.ts'),
+    join(ROOT, 'package.json')
+  ]
+  return watchTargets.some((target) => latestMtimeMs(target) > outTime)
+}
+
+const { unpackedDir, forceBuild } = parseSmokeArgs(process.argv.slice(2))
+const usingCustomDir = Boolean(unpackedDir)
+const targetUnpackedDir = usingCustomDir
+  ? resolve(ROOT, unpackedDir)
+  : join(SMOKE_DIST, 'win-unpacked')
+const exeName = IS_WIN ? '题舟.exe' : 'tizhou'
+const smokeExe = join(targetUnpackedDir, exeName)
+
+if (!usingCustomDir) {
+  // 1. 清理旧 smoke 产物
+  if (existsSync(SMOKE_DIST)) rmSync(SMOKE_DIST, { recursive: true, force: true })
+  console.log(`[smoke] 清理 ${SMOKE_DIST}`)
+
+  // 2. 确保 out/ 存在且不陈旧（避免误测旧构建产物）
+  const outEntry = join(ROOT, 'out', 'main', 'index.js')
+  if (forceBuild || isOutStale(outEntry)) {
+    console.log('[smoke] out/ 缺失或已陈旧，先执行 npm run build ...')
+    execFileSync(NPM_BIN, ['run', 'build'], {
+      cwd: ROOT,
+      stdio: 'inherit',
+      timeout: 180000,
+      shell: IS_WIN
+    })
+  }
+
+  // 3. 仅解包到 dist-smoke/（避免白打一遍完整 NSIS 安装包，不影响 dist/）
+  console.log('[smoke] 解包到 dist-smoke/ ...')
+  const targetFlags = IS_WIN ? ['--win', '--dir'] : ['--dir']
+  execFileSync(
+    NPX_BIN,
+    ['electron-builder', ...targetFlags, '--config.directories.output=dist-smoke'],
+    { cwd: ROOT, stdio: 'inherit', timeout: 300000, shell: IS_WIN }
+  )
+} else {
+  console.log(`[smoke] 复用已解包目录: ${targetUnpackedDir}`)
+}
+
+// 4. 验证可执行文件存在
+if (!existsSync(smokeExe)) {
+  console.error(`[smoke] FAIL: 未找到 ${smokeExe}`)
   process.exit(1)
 }
-console.log(`[smoke] exe 存在: ${SMOKE_EXE}`)
+console.log(`[smoke] exe 存在: ${smokeExe}`)
 
 // 5. 启动 --smoke-test，使用独立数据目录
 console.log(`[smoke] 数据目录: ${SMOKE_DATA_DIR}`)
-const result = spawnSync(SMOKE_EXE, ['--smoke-test'], {
+const result = spawnSync(smokeExe, ['--smoke-test'], {
   timeout: 60000,
   encoding: 'utf8',
   env: {
@@ -88,9 +142,13 @@ for (const pattern of FATAL_PATTERNS) {
 }
 console.log('[smoke] stderr 无致命错误 ✓')
 
-// 9. 清理 smoke 数据目录
+// 9. 清理 smoke 临时数据目录；通过后一并清理 dist-smoke/ 避免堆积
 try {
   if (existsSync(SMOKE_DATA_DIR)) rmSync(SMOKE_DATA_DIR, { recursive: true, force: true })
+  if (!usingCustomDir && existsSync(SMOKE_DIST)) {
+    rmSync(SMOKE_DIST, { recursive: true, force: true })
+    console.log(`[smoke] 已清理 ${SMOKE_DIST} ✓`)
+  }
 } catch {
   // 清理失败不阻断
 }

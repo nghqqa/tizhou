@@ -1,4 +1,5 @@
-import { createServer, type AddressInfo, type Server } from 'node:http'
+import { createServer, type RequestListener, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -35,9 +36,7 @@ function makeDb(): DatabaseService {
   return db
 }
 
-async function startHttpServer(
-  handler: Parameters<typeof createServer>[0]
-): Promise<{ url: string }> {
+async function startHttpServer(handler: RequestListener): Promise<{ url: string }> {
   const server = createServer(handler)
   servers.push(server)
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))

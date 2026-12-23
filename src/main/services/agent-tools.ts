@@ -955,7 +955,9 @@ export function executeApprovedAction(
 
     case 'save_memory': {
       const category =
-        typeof payload.category === 'string' ? payload.category.trim().slice(0, 40) || '综合规律' : '综合规律'
+        typeof payload.category === 'string'
+          ? payload.category.trim().slice(0, 40) || '综合规律'
+          : '综合规律'
       const content =
         typeof payload.content === 'string' ? payload.content.trim().slice(0, 500) : ''
       const evidence =
@@ -978,7 +980,10 @@ export function executeApprovedAction(
       if (!rawPlan || !Array.isArray(rawPlan.items)) throw new Error('缺少学习计划载荷')
       const saved = database.savePlan({
         ...rawPlan,
-        title: String(rawPlan.title ?? '学习计划').trim().slice(0, 120) || '学习计划',
+        title:
+          String(rawPlan.title ?? '学习计划')
+            .trim()
+            .slice(0, 120) || '学习计划',
         items: rawPlan.items.slice(0, 30),
         status: 'active',
         startDate: new Date().toISOString()

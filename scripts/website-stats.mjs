@@ -433,9 +433,17 @@ function parseCliArgs(argv) {
 }
 
 function resolveBashExecutable() {
+  if (process.env.GIT_BASH && existsSync(process.env.GIT_BASH)) return process.env.GIT_BASH
   if (process.platform === 'win32') {
-    const gitBash = 'C:\\Program Files\\Git\\bin\\bash.exe'
-    if (existsSync(gitBash)) return gitBash
+    const candidates = [
+      process.env.ProgramFiles ? join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : '',
+      process.env['ProgramFiles(x86)']
+        ? join(process.env['ProgramFiles(x86)'], 'Git', 'bin', 'bash.exe')
+        : ''
+    ].filter(Boolean)
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) return candidate
+    }
   }
   return 'bash'
 }

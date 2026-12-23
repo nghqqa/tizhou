@@ -625,7 +625,11 @@ export async function createWorkbenchServer(
         if (isAiQuotaMethod) {
           const active = inFlightAiCount.get(userId) ?? 0
           if (active >= MAX_IN_FLIGHT_AI_PER_USER) {
-            throw new RpcError(429, '同时进行的 AI 请求过多，请等待当前回复完成后再试', 'rate-limited')
+            throw new RpcError(
+              429,
+              '同时进行的 AI 请求过多，请等待当前回复完成后再试',
+              'rate-limited'
+            )
           }
           if (counted) {
             const quota = aiPolicy.viewFor(session.identity, workspace.database)

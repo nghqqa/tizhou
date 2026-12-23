@@ -167,7 +167,15 @@ describe('Nginx 302 跳转片段生成与官网访问统计', () => {
     ]
     const handle = await startStatsUiServer({
       sourceLabel: '测试样例',
-      loadPayload: async ({ days, includeBots, forceRefresh }) => {
+      loadPayload: async ({
+        days,
+        includeBots,
+        forceRefresh
+      }: {
+        days: number
+        includeBots: boolean
+        forceRefresh: boolean
+      }) => {
         if (forceRefresh || calls === 0) calls += 1
         return {
           stats: aggregateWebsiteStats(sampleLines, {

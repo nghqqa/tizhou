@@ -5,7 +5,8 @@ After=network.target nginx.service
 [Service]
 Type=simple
 EnvironmentFile=/etc/tizhou-stats.env
-ExecStart=/root/miniconda3/bin/python3 /opt/tizhou-stats/stats-server.py
+# 指向实际部署的 Python 解释器（建议使用独立虚拟环境，例如 /opt/tizhou-stats/.venv/bin/python3）
+ExecStart=/usr/bin/python3 /opt/tizhou-stats/stats-server.py
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true

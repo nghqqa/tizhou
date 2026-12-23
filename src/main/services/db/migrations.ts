@@ -372,7 +372,10 @@ export function migrateUserDatabase(db: DatabaseSync): void {
   if (version < USER_SCHEMA_VERSION) {
     db.exec(userSchemaSql(''))
     migrateUserColumns(db)
-    db.prepare('INSERT OR IGNORE INTO app_meta(key, value) VALUES (?, ?)').run('schema_version', '1')
+    db.prepare('INSERT OR IGNORE INTO app_meta(key, value) VALUES (?, ?)').run(
+      'schema_version',
+      '1'
+    )
     db.exec(`PRAGMA user_version = ${USER_SCHEMA_VERSION}`)
   }
   maybePruneClientMutations(db)

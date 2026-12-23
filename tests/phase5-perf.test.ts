@@ -46,7 +46,9 @@ describe('Phase 5 数据库性能与一致性回归', () => {
     const database = new DatabaseService(join(root, 'idx.sqlite'), root, join(root, 'bak'))
     try {
       const names = (
-        database.userDb.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{
+        database.userDb
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+          .all() as Array<{
           name: string
         }>
       ).map((r) => r.name)
@@ -131,6 +133,7 @@ describe('Phase 5 数据库性能与一致性回归', () => {
         startDate: nowIso,
         durationDays: 1,
         dailyMinutes: 30,
+        focus: ['资料分析'],
         status: 'active',
         createdAt: nowIso,
         items: [
@@ -138,7 +141,7 @@ describe('Phase 5 数据库性能与一致性回归', () => {
             id: 'item-1',
             day: 1,
             title: '练习：资料分析',
-            type: 'practice',
+            type: 'official_practice',
             target: 2,
             completed: 0,
             done: false

@@ -580,11 +580,11 @@ export async function verifyLocalDistCore(
 async function stage2BuildAndVerify(ctx) {
   banner(2, '校验、打包与 SHA256SUMS 自检')
   if (!ctx.dryRun) {
-    const steps = ['format:check', 'typecheck', 'test', 'test:e2e', 'smoke:packaged']
+    const steps = ['format:check', 'typecheck', 'test', 'test:e2e']
     if (ctx.skipTests) {
-      log(`ℹ --skip-tests：跳过 ${steps.join(' → ')}`)
+      log(`ℹ --skip-tests：跳过 ${steps.join(' → ')} → smoke:packaged`)
     } else {
-      const timeouts = { test: 20 * 60_000, 'test:e2e': 60 * 60_000, 'smoke:packaged': 15 * 60_000 }
+      const timeouts = { test: 20 * 60_000, 'test:e2e': 60 * 60_000 }
       for (const step of steps) {
         log(`▸ npm run ${step} ...`)
         run('npm', ['run', step], { inherit: true, timeout: timeouts[step] ?? 10 * 60_000 })
@@ -594,6 +594,14 @@ async function stage2BuildAndVerify(ctx) {
     log('▸ npm run package ...')
     run('npm', ['run', 'package'], { inherit: true, timeout: 30 * 60_000 })
     log('✓ npm run package 完成')
+    if (!ctx.skipTests) {
+      log('▸ smoke:packaged（复用 dist/win-unpacked，避免重复打 NSIS）...')
+      run('node', ['tools/smoke-packaged.mjs', '--unpacked-dir', 'dist/win-unpacked'], {
+        inherit: true,
+        timeout: 15 * 60_000
+      })
+      log('✓ smoke:packaged 通过')
+    }
   } else {
     log('ℹ --dry-run：不执行测试与打包，直接核验既有 dist/ 产物')
   }
@@ -974,12 +982,24 @@ async function stage6WebsiteSync(ctx) {
   })
   log('▸ 根仓 verify-website ...')
   run('node', ['scripts/verify-website.ts'], { inherit: true, timeout: 10 * 60_000 })
+  const seoDiff = run('git', [
+    'status',
+    '--porcelain',
+    'website/public/sitemap.xml',
+    'website/public/robots.txt'
+  ]).trim()
+  const addFiles = [
+    'website/package.json',
+    'website/package-lock.json',
+    'website/src/release.ts',
+    ...(seoDiff ? ['website/public/sitemap.xml', 'website/public/robots.txt'] : [])
+  ]
   log('✓ 官网元数据同步与本地验收全绿')
   console.log(`
 ──────────────────────────────────────────────────
 发版收尾提示（脚本不做 git 提交与官网部署）：
   1. 提交官网元数据：
-     git add website/package.json website/package-lock.json website/src/release.ts
+     git add ${addFiles.join(' ')}
      git commit -m "chore(website): 发布元数据同步 ${version}"
   2. 推送：git push origin master && git push cnb master
   3. 部署官网：bash website/deploy/deploy.sh

@@ -33,6 +33,20 @@ describe('桌面端打包卫生与 NSIS 升级前置清理约束', () => {
     expect(lockRootDeps.sort()).toEqual(Object.keys(pkg.dependencies ?? {}).sort())
   })
 
+  it('桌面端运行时 dependencies 仅保留主进程必需依赖且 build.files 不再冗余包含 electron-updater', () => {
+    const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>
+      devDependencies?: Record<string, string>
+      build?: { files?: string[] }
+    }
+    const prodDeps = Object.keys(pkg.dependencies ?? {}).sort()
+    const devDeps = Object.keys(pkg.devDependencies ?? {})
+    // remark-math 仅由渲染层动态 import，Vite 会内联打包；electron-updater 由 electron-builder 自动收集完整依赖树
+    expect(prodDeps).toEqual(['electron-updater', 'gray-matter'])
+    expect(devDeps).toContain('remark-math')
+    expect(pkg.build?.files ?? []).not.toContain('node_modules/electron-updater/**/*')
+  })
+
   it('build/installer.nsh 在保留进程检查的同时预先清理历史 @capacitor 缓存', () => {
     const nshPath = resolve(ROOT, 'build', 'installer.nsh')
     expect(existsSync(nshPath)).toBe(true)

@@ -109,7 +109,7 @@ describe('手工 sourceEvidence → 正式 renderJobEvidence 往返（契约测�
       makePdf(join(sourceDir, '证据测试.pdf'))
       const svc = makeService(dataDir)
       // 引擎状态走真实检测（指向用户引擎 venv）
-      vi.spyOn(svc, 'engineStatus' as never).mockResolvedValue({
+      vi.spyOn(svc as any, 'engineStatus').mockResolvedValue({
         available: true,
         installing: false,
         version: 'test',
@@ -240,7 +240,7 @@ describe('手工 sourceEvidence → 正式 renderJobEvidence 往返（契约测�
     async () => {
       makePdf(join(sourceDir, '路径测试.pdf'))
       const svc = makeService(dataDir)
-      vi.spyOn(svc, 'engineStatus' as never).mockResolvedValue({
+      vi.spyOn(svc as any, 'engineStatus').mockResolvedValue({
         available: true,
         installing: false,
         version: 'test',
@@ -323,7 +323,7 @@ describe('真实完整管线：动态 PDF → 正式 scan → startJob → 真�
 
       const svc = makeService(dataDir)
       // 引擎状态指向真实 venv——不 mock convert，让真实 worker 执行
-      vi.spyOn(svc, 'engineStatus' as never).mockResolvedValue({
+      vi.spyOn(svc as any, 'engineStatus').mockResolvedValue({
         available: true,
         installing: false,
         version: 'test',

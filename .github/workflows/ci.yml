@@ -44,3 +44,38 @@ jobs:
 
       - name: Build server
         run: npm run build:server
+
+  linux-and-website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build server (Linux)
+        run: npm run build:server
+
+      - name: Run core server tests (Linux)
+        run: npx vitest run tests/server.test.ts tests/server-auth.test.ts tests/server-ai-policy.test.ts tests/server-rpc.test.ts tests/server-config.test.ts tests/server-build-bank.test.ts tests/phase2-security.test.ts tests/database-split.test.ts tests/platform-boundaries.test.ts
+
+      - name: Install website dependencies
+        working-directory: website
+        run: npm ci
+
+      - name: Type check website
+        working-directory: website
+        run: npm run typecheck
+
+      - name: Build website
+        working-directory: website
+        run: npm run build

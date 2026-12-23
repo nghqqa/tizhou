@@ -73,9 +73,15 @@ function collectSourceFiles(dir: string, out: string[]): void {
   }
 }
 
-/** 网页端全部源码（渲染层 + 共享层 + 构建配置）的内容哈希：SW 版本与 build-info 都取自它。
+/** 参与网页端构建哈希的环境变量：变化即换 SW 版本，避免变更后端地址或隐私链接后仍命中旧缓存 */
+export interface WebBuildEnv {
+  apiBaseUrl?: string
+  privacyPolicyUrl?: string
+}
+
+/** 网页端全部源码（渲染层 + 共享层 + 构建配置 + 关键环境变量）的内容哈希：SW 版本与 build-info 都取自它。
  *  必须同步实现：服务端测试里也会调用它 */
-export function computeWebSourceHash(): string {
+export function computeWebSourceHash(env?: WebBuildEnv): string {
   const files: string[] = []
   for (const dir of WEB_SOURCE_DIRS) collectSourceFiles(resolve(dir), files)
   for (const name of WEB_SOURCE_FILES) files.push(resolve(name))
@@ -83,6 +89,14 @@ export function computeWebSourceHash(): string {
     const key = relative(resolve('.'), file).split(sep).join('/')
     return `${key}\n${readFileSync(file, 'utf8')}`
   })
+  const apiBaseUrl = (env?.apiBaseUrl ?? process.env.VITE_API_BASE_URL ?? '').trim()
+  const privacyPolicyUrl = (
+    env?.privacyPolicyUrl ??
+    process.env.VITE_PRIVACY_POLICY_URL ??
+    ''
+  ).trim()
+  entries.push(`__env__/VITE_API_BASE_URL\n${apiBaseUrl}`)
+  entries.push(`__env__/VITE_PRIVACY_POLICY_URL\n${privacyPolicyUrl}`)
   entries.sort()
   return createHash('sha256').update(entries.join('\n'), 'utf8').digest('hex')
 }
@@ -180,12 +194,14 @@ export function selectPrecacheBundleFiles(bundle: Record<string, BundleItemLike>
 
 export default function webPwa(): Plugin {
   let apiBaseUrl: string | undefined = process.env.VITE_API_BASE_URL
+  let privacyPolicyUrl: string | undefined = process.env.VITE_PRIVACY_POLICY_URL
   let allowLocalDev = false
   return {
     name: 'tizhou-web-pwa',
     configResolved(config) {
-      const fromViteEnv = (config.env as Record<string, string | undefined>).VITE_API_BASE_URL
-      apiBaseUrl = fromViteEnv ?? process.env.VITE_API_BASE_URL
+      const env = config.env as Record<string, string | undefined>
+      apiBaseUrl = env.VITE_API_BASE_URL ?? process.env.VITE_API_BASE_URL
+      privacyPolicyUrl = env.VITE_PRIVACY_POLICY_URL ?? process.env.VITE_PRIVACY_POLICY_URL
       allowLocalDev = config.command === 'serve'
     },
     transformIndexHtml(html) {
@@ -253,7 +269,12 @@ export default function webPwa(): Plugin {
         for (const name of readdirSync(iconsDir)) precache.add(`./icons/${name}`)
         const list = [...precache].sort()
 
-        const sourceHash = computeWebSourceHash()
+        const normalizedApiBaseUrl = apiBaseUrl?.trim() || ''
+        const normalizedPrivacyUrl = privacyPolicyUrl?.trim() || ''
+        const sourceHash = computeWebSourceHash({
+          apiBaseUrl: normalizedApiBaseUrl,
+          privacyPolicyUrl: normalizedPrivacyUrl
+        })
         const template = readFileSync(resolve('src/renderer/pwa-sw/sw.js'), 'utf8')
         for (const placeholder of ['__TZ_PRECACHE__', '__TZ_SW_VERSION__']) {
           if (!template.includes(placeholder)) {
@@ -272,7 +293,13 @@ export default function webPwa(): Plugin {
           }
         ).version
         const buildInfo = `${JSON.stringify(
-          { sourceHash, builtAt: new Date().toISOString(), version },
+          {
+            sourceHash,
+            builtAt: new Date().toISOString(),
+            version,
+            apiBaseUrl: normalizedApiBaseUrl,
+            privacyPolicyUrl: normalizedPrivacyUrl
+          },
           null,
           2
         )}\n`

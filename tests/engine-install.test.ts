@@ -284,11 +284,11 @@ describe('portable python runtime', () => {
       return { bytes: PORTABLE_PYTHON.expectedBytes, digest: 'deadbeef'.repeat(8) }
     })
     const runner = scriptedRunner([{ stdout: 'Python 3.12.16' }])
-    const error = await ensurePortablePythonRuntime({
+    const error = (await ensurePortablePythonRuntime({
       runtimeRoot: root,
       runner,
       downloadArchive: download
-    }).catch((error: unknown) => error)
+    }).catch((err: unknown) => err)) as Error
     expect(download).toHaveBeenCalledTimes(2)
     expect(download.mock.calls[1]?.[0]).toMatchObject({ label: 'GitHub Release' })
     expect(error.message).toContain('npmmirror CDN')
@@ -358,7 +358,7 @@ describe('portable python runtime', () => {
       ]
     }
     const seenSignals: unknown[] = []
-    const fetchFn = vi.fn(async (input: unknown, init?: { signal?: AbortSignal }) => {
+    const fetchFn = vi.fn(async (input: unknown, init?: RequestInit) => {
       seenSignals.push(init?.signal)
       if (String(input).includes('primary.test'))
         throw new DOMException('The operation was aborted.', 'AbortError')

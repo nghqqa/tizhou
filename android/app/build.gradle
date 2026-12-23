@@ -23,6 +23,7 @@ android {
     defaultConfig {
         applicationId "com.tizhou.app"
         minSdkVersion rootProject.ext.minSdkVersion
+        targetSdk = rootProject.ext.targetSdkVersion
         versionCode 10063
         versionName "1.0.63-preview"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -55,6 +56,14 @@ android {
             }
         }
     }
+}
+
+def isReleaseTaskRequested = gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }
+def allowUnsignedRelease = project.hasProperty('allowUnsignedRelease')
+if (isReleaseTaskRequested && !hasReleaseKey && !allowUnsignedRelease) {
+    throw new GradleException(
+        'Missing android/key.properties for Release build. Configure signing credentials or pass -PallowUnsignedRelease to explicitly allow an unsigned artifact.'
+    )
 }
 
 dependencies {

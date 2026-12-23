@@ -114,7 +114,7 @@ describe('tools/lib/bank-curation 零成本扩容精修逻辑', () => {
     ]
 
     const { items: out, stats } = repairVaultGroups(items)
-    const byId = new Map(out.map((x) => [x.id, x]))
+    const byId = new Map<string, any>(out.map((x: any) => [x.id, x]))
 
     expect(stats.collisionSplitGroups).toBe(1)
     expect(stats.nonDaPollutedGroupsFixed).toBe(1)
@@ -172,8 +172,8 @@ describe('tools/lib/bank-curation 零成本扩容精修逻辑', () => {
       expect(c).toBe(expected)
       expect(canonicalPaperTitle(c)).toBe(c)
     }
-    expect(canonicalPaperTitle(cases[2][0])).not.toBe(canonicalPaperTitle(cases[3][0]))
-    expect(canonicalPaperTitle(cases[5][0])).not.toBe(canonicalPaperTitle(cases[6][0]))
+    expect(canonicalPaperTitle(cases[2]![0])).not.toBe(canonicalPaperTitle(cases[3]![0]))
+    expect(canonicalPaperTitle(cases[5]![0])).not.toBe(canonicalPaperTitle(cases[6]![0]))
   })
 
   it('calibrateVaultPapers 去重单题双条目、脱离跨源同卷重叠题、并消除同卷题号冲突', () => {
@@ -230,7 +230,7 @@ describe('tools/lib/bank-curation 零成本扩容精修逻辑', () => {
     })
 
     const { items: res, stats } = calibrateVaultPapers(baseItems)
-    const byId = new Map(res.map((x) => [x.id, x]))
+    const byId = new Map<string, any>(res.map((x: any) => [x.id, x]))
 
     expect(stats.singleQuestionDupRefsRemoved).toBeGreaterThanOrEqual(11)
     expect(stats.crossSourcePaperDupsDetached).toBe(1)
@@ -315,7 +315,7 @@ describe('tools/lib/bank-curation 零成本扩容精修逻辑', () => {
     ]
 
     const first = curateXingceBankItems(samples)
-    expect(first.items.map((x) => x.category)).toEqual([
+    expect(first.items.map((x: any) => x.category)).toEqual([
       '判断推理-定义判断',
       '判断推理-类比推理',
       '言语理解与表达-语句表达',

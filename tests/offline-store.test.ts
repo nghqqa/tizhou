@@ -92,7 +92,9 @@ function setup(options: { online?: boolean } = {}): Harness {
     send,
     queue: async () => (await storage.entries<PendingMutation>('queue')).map(([, item]) => item),
     sentIds: () =>
-      send.mock.calls.map((call) => (call[0] as { params: AttemptInput }).params.clientMutationId),
+      send.mock.calls.map(
+        (call) => ((call as unknown[])[0] as { params: AttemptInput }).params.clientMutationId!
+      ),
     emitSession: (event: SessionChangeEvent) => {
       for (const listener of [...sessionListeners]) listener(event)
     },
@@ -451,7 +453,7 @@ describe('OfflineStore：断网图片缓存', () => {
 
     // 相对地址原样去取；只有一张图
     expect(fetchImpl).toHaveBeenCalledTimes(1)
-    expect(String(fetchImpl.mock.calls[0]![0])).toBe(
+    expect(String((fetchImpl.mock.calls[0] as unknown[])[0])).toBe(
       '/api/assets?sourceFilePath=xingce%2Fq.md&assetPath=assets%2Fa.png'
     )
     // 联网时不介入：传输层照常给服务端地址

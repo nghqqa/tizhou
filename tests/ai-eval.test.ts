@@ -73,7 +73,7 @@ function parseLooseJson(text: string): Record<string, unknown> | undefined {
   const direct = tryParse(trimmed)
   if (direct) return direct
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/)
-  if (fenced) return tryParse(fenced[1].trim())
+  if (fenced) return tryParse(fenced[1]!.trim())
   const braced = trimmed.match(/\{[\s\S]*\}/)
   return braced ? tryParse(braced[0]) : undefined
 }

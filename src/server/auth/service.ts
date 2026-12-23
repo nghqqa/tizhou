@@ -495,7 +495,10 @@ export class AuthService {
    * 访客身份让位给目标身份：学习数据并入目标库，访客身份作废，全部会话撤销，学习库文件删除。
    * 并入在目标库里留有登记，重试不会重复计入；登记的同时访客令牌即失效，不会出现两份都能写的活跃副本
    */
-  private async adoptGuest(current: AuthSession | undefined, targetUserId: string): Promise<boolean> {
+  private async adoptGuest(
+    current: AuthSession | undefined,
+    targetUserId: string
+  ): Promise<boolean> {
     if (!current || current.identity.kind !== 'guest') return false
     const guestUserId = current.identity.userId
     if (guestUserId === targetUserId) return false

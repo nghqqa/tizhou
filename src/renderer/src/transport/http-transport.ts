@@ -660,7 +660,10 @@ export class HttpTransport implements WorkbenchTransport {
     return promise
   }
 
-  private async performRenewSession(staleToken: string, skipChannelReopen = false): Promise<string> {
+  private async performRenewSession(
+    staleToken: string,
+    skipChannelReopen = false
+  ): Promise<string> {
     this.rejectedTokens.add(staleToken)
     // 1. 本标签页内已有并发请求换过会话，直接用它
     if (this.token !== staleToken) return this.ensureToken()
@@ -686,10 +689,7 @@ export class HttpTransport implements WorkbenchTransport {
     return fresh
   }
 
-  private emitSession(
-    reason: SessionChangeReason,
-    previousIdentity?: AuthIdentity | null
-  ): void {
+  private emitSession(reason: SessionChangeReason, previousIdentity?: AuthIdentity | null): void {
     const event: SessionChangeEvent = {
       identity: this.identity,
       reason,

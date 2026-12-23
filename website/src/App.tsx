@@ -788,8 +788,9 @@ export function App(): React.JSX.Element {
                       </span>
                       <h3>Android 客户端</h3>
                       <p>
-                        {release.androidPreview.minAndroid}。与网页版进度和题库互通，支持离线题包与触觉反馈。iOS
-                        推荐用 Safari 添加到主屏幕。
+                        {release.androidPreview.minAndroid}
+                        。与网页版进度和题库互通，支持离线题包与触觉反馈。iOS 推荐用 Safari
+                        添加到主屏幕。
                       </p>
                       <div className="pf-acts">
                         <a
@@ -830,9 +831,8 @@ export function App(): React.JSX.Element {
                       </p>
                     )}
                     <p>
-                      <strong>架构与隐私:</strong> MIT
-                      开源协议，无遥测、无广告。桌面端采用本机 SQLite 学习库 + Markdown
-                      题库双存储；仅「扫描版 PDF 导入」需 Python
+                      <strong>架构与隐私:</strong> MIT 开源协议，无遥测、无广告。桌面端采用本机
+                      SQLite 学习库 + Markdown 题库双存储；仅「扫描版 PDF 导入」需 Python
                       OCR（未安装时应用会自动按需下载独立运行时）；自备模型 API Key 经系统加密存储。
                     </p>
                     <p className="dev-links">

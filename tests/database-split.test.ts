@@ -169,7 +169,7 @@ function runLearningScript(database: DatabaseService): Record<string, unknown> {
     filter: { category: '判断推理' }
   })
   const session = database.createPracticeSession(
-    { mode: 'practice', count: 4, feedbackMode: 'summary' },
+    { mode: 'sequence', count: 4, feedbackMode: 'summary' },
     picked
   )
   database.updatePracticeSession(session.id, { currentIndex: 2, uncertainIds: [picked[1]!.id] })
@@ -397,7 +397,10 @@ describe('分库模式对等（只读题库 + 独立用户库）', () => {
   })
 
   it('学习闭环（作答、错题、SM-2 复习、模考、申论、计划、记忆、对话）与单库逐步一致', () => {
-    const singleLog = stable(runLearningScript(pair.single), pair.prefixes)
+    const singleLog = stable(runLearningScript(pair.single), pair.prefixes) as Record<
+      string,
+      unknown
+    >
     const splitLog = stable(runLearningScript(pair.split), pair.prefixes)
     expect(splitLog).toEqual(singleLog)
     // 脚本确实覆盖到了预期路径，而不是两边都空转
@@ -515,7 +518,8 @@ describe('分库模式：题库重新发布与离线补传', () => {
 
   function count(database: DatabaseService, sql: string, ...params: unknown[]): number {
     return Number(
-      (database.userDb.prepare(sql).get(...params) as { count: number } | undefined)?.count ?? -1
+      (database.userDb.prepare(sql).get(...(params as any[])) as { count: number } | undefined)
+        ?.count ?? -1
     )
   }
 
@@ -734,7 +738,7 @@ describe('分库模式：题库重新发布与离线补传', () => {
       expect(() => a.getQuestion(pick(b, 'q-1').id)).toThrow('数据库已关闭')
       // 重复关闭无害；共享连接仍由注入方持有，其余用户照常使用
       expect(() => a.close()).not.toThrow()
-      expect(b.getQuestion(pick(b, 'q-1').id).id).toContain(':q-1')
+      expect(b.getQuestion(pick(b, 'q-1').id)!.id).toContain(':q-1')
     } finally {
       b.close()
       shared.close()

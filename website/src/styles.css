@@ -18,8 +18,11 @@
   --radius: 14px;
   --radius-small: 8px;
   --pill: 980px;
-  --font-serif: 'Songti SC', 'STSong', 'Noto Serif SC', 'Source Han Serif SC', 'STZhongsong', Georgia, serif;
-  --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-serif:
+    'Songti SC', 'STSong', 'Noto Serif SC', 'Source Han Serif SC', 'STZhongsong', Georgia, serif;
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC',
+    'Microsoft YaHei', system-ui, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Consolas, 'Cascadia Code', monospace;
   --mono: var(--font-mono);
   --sh-frame: 0 2px 6px rgba(27, 25, 23, 0.04), 0 20px 44px rgba(27, 25, 23, 0.08);

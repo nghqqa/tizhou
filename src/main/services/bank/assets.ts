@@ -184,7 +184,12 @@ export function decodeHtmlEntities(value: string): string {
       const hex = entity[1]?.toLowerCase() === 'x'
       const code = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10)
       // 只还原合法的 Unicode 码点，代理区与越界值保持原样
-      if (!Number.isFinite(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
+      if (
+        !Number.isFinite(code) ||
+        code < 0 ||
+        code > 0x10ffff ||
+        (code >= 0xd800 && code <= 0xdfff)
+      )
         return whole
       try {
         return String.fromCodePoint(code)

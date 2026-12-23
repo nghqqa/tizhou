@@ -257,14 +257,19 @@ describe('release.ts 版本替换', () => {
     const source = `version: '1.0.1', url: 'x/v1.0.16/a.exe'`
     const nextBoundary = applyReleaseTsReplacement(source, {
       oldVersion: '1.0.1',
-      newVersion: '1.0.2'
+      newVersion: '1.0.2',
+      sizeHint: ''
     })
     expect(nextBoundary).toBe(`version: '1.0.2', url: 'x/v1.0.16/a.exe'`)
   })
 
   it('版本号格式非法直接抛错', () => {
     expect(() =>
-      applyReleaseTsReplacement(RELEASE_TS_SAMPLE, { oldVersion: 'abc', newVersion: '1.0.17' })
+      applyReleaseTsReplacement(RELEASE_TS_SAMPLE, {
+        oldVersion: 'abc',
+        newVersion: '1.0.17',
+        sizeHint: ''
+      })
     ).toThrow(/格式非法/)
   })
 
@@ -545,7 +550,7 @@ describe('本地 dist 归属判定（verifyLocalDistCore）', () => {
     await withTempDist(async (dir) => {
       makeLocalDist(dir, '1.0.17')
       const exeName = 'tizhou-setup-1.0.17.exe'
-      const ctx = { version: '1.0.17', exeName }
+      const ctx: Record<string, any> = { version: '1.0.17', exeName }
       const ok = await verifyLocalDistCore(pathsFor(dir, exeName), ctx, { writeSums: true })
       expect(ok).toBe(true)
       expect(ctx.exeSize).toBe(2048)
@@ -570,7 +575,7 @@ describe('本地 dist 归属判定（verifyLocalDistCore）', () => {
         'utf8'
       )
       const exeName = 'tizhou-setup-1.0.17.exe'
-      const ctx = { version: '1.0.17', exeName }
+      const ctx: Record<string, any> = { version: '1.0.17', exeName }
       const ok = await verifyLocalDistCore(pathsFor(dir, exeName), ctx, { writeSums: true })
       expect(ok).toBe(true)
       const byName = parseSha256SumsText(readFileSync(join(dir, 'SHA256SUMS.txt'), 'utf8'))
@@ -589,7 +594,7 @@ describe('本地 dist 归属判定（verifyLocalDistCore）', () => {
         'utf8'
       )
       const exeName = 'tizhou-setup-1.0.17.exe'
-      const ctx = { version: '1.0.17', exeName }
+      const ctx: Record<string, any> = { version: '1.0.17', exeName }
       await expect(
         verifyLocalDistCore(pathsFor(dir, exeName), ctx, { writeSums: false })
       ).rejects.toThrow(/缺少 tizhou-setup-1\.0\.17\.exe 条目/)
@@ -600,7 +605,7 @@ describe('本地 dist 归属判定（verifyLocalDistCore）', () => {
     await withTempDist(async (dir) => {
       makeLocalDist(dir, '1.0.17')
       const exeName = 'tizhou-setup-1.0.17.exe'
-      const ctx = { version: '1.0.17', exeName }
+      const ctx: Record<string, any> = { version: '1.0.17', exeName }
       const ok = await verifyLocalDistCore(pathsFor(dir, exeName), ctx, { writeSums: false })
       expect(ok).toBe(true)
       expect(ctx.exeSize).toBe(2048)
@@ -614,7 +619,7 @@ describe('本地 dist 归属判定（verifyLocalDistCore）', () => {
       makeLocalDist(dir, '1.0.17')
       const exeName = 'tizhou-setup-1.0.17.exe'
       rmSync(join(dir, `${exeName}.blockmap`))
-      const ctx = { version: '1.0.17', exeName }
+      const ctx: Record<string, any> = { version: '1.0.17', exeName }
       const ok = await verifyLocalDistCore(pathsFor(dir, exeName), ctx, { writeSums: false })
       expect(ok).toBe(false)
     })

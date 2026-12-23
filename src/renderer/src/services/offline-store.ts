@@ -419,8 +419,7 @@ export class OfflineStore {
     return entries
       .map(([, saved]) => saved)
       .filter(
-        (saved) =>
-          !currentUserId || !saved.ownerUserId || saved.ownerUserId === currentUserId
+        (saved) => !currentUserId || !saved.ownerUserId || saved.ownerUserId === currentUserId
       )
       .sort((left, right) => right.savedAt.localeCompare(left.savedAt))
   }

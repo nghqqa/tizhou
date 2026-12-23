@@ -52,7 +52,7 @@ export interface FixtureVault {
   /** 从题库里移走一个文件（正斜杠相对路径），用来制造「题库内容变化」 */
   remove: (relativePath: string) => void
   /** 往题库里写一个新文件 */
-  write: (relativePath: string, bytes: Buffer) => void
+  write: (relativePath: string, bytes: Buffer | string) => void
   cleanup: () => void
 }
 

@@ -6,11 +6,11 @@
 
 ## 1. 环境准备
 
-| 平台        | 必需工具                           | 最低要求                                          |
-| :---------- | :--------------------------------- | :------------------------------------------------ |
-| **通用**    | Node.js / npm                      | Node 22+（当前项目使用 Node 24）                  |
-| **Android** | JDK + Android Studio + Android SDK | JDK 17、Android SDK Platform 34+、Build-Tools 34+ |
-| **iOS**     | macOS + Xcode + CocoaPods / SPM    | macOS 14+、Xcode 16+（含 iOS SDK 18+）            |
+| 平台        | 必需工具                           | 最低要求                                         |
+| :---------- | :--------------------------------- | :----------------------------------------------- |
+| **通用**    | Node.js / npm                      | Node 22+（当前项目使用 Node 24）                 |
+| **Android** | JDK + Android Studio + Android SDK | JDK 21、Android SDK Platform 37、Build-Tools 36+ |
+| **iOS**     | macOS + Xcode + CocoaPods / SPM    | macOS 14+、Xcode 16+（含 iOS SDK 18+）           |
 
 > 仓库已配置 `.gitignore` 严格忽略所有签名密钥、证书与本地构建产物（`*.keystore`、`*.jks`、`key.properties`、`*.p8`、`*.cer`、`*.mobileprovision`、`android/local.properties`、`android/app/build/`、`ios/DerivedData/` 等）。**严禁**将密钥、证书或生产 `.env` 提交进 Git。
 
@@ -202,8 +202,8 @@ npm run cap:ios     # 在 Xcode 中打开 ios/App/App.xcworkspace 或 App.xcodep
    - 确认 **Bundle Identifier** 为 `com.tizhou.app`。
 2. 在 **General -> Identity** 中同步：
    - **Display Name**：`题舟`
-   - **Version**：与 `package.json` 的 `version` 一致（如 `1.0.61`）
-   - **Build**：每次上传 TestFlight 必须递增（如 `1`, `2`, `3`）
+   - **Version**：与 `package.json` 的 `version` 一致（如 `1.0.63`）
+   - **Build**：每次上传 TestFlight 必须递增（建议与 Android `versionCode` 对齐，如 `10063`）
 3. 核对 `Info.plist`：
    - 状态栏支持浅色/深色动态切换：`UIViewControllerBasedStatusBarAppearance = YES`。
    - 仅申请实际使用的权限；**不要**添加未使用的相机/相册/定位/通讯录权限声明，否则会被审核退回。

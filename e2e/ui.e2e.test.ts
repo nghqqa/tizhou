@@ -54,7 +54,7 @@ function itE2E(name: string, fn: (page: Page) => Promise<void>): void {
     async () => {
       onTestFailed(async () => {
         failedInCurrentSuite = true
-        await dumpE2EArtifacts(app?.page, name)
+        await dumpE2EArtifacts(app!.page, name)
       })
       await fn(app!.page)
     },
@@ -92,7 +92,7 @@ describe('启动、导航与全局功能', () => {
     await page.getByText('保存中').waitFor({ state: 'hidden', timeout: 30_000 })
 
     // 关闭应用后用同一临时数据目录重启：草稿从数据库恢复（持久化证据）
-    const dataDir = app.dataDir
+    const dataDir = app!.dataDir
     await closeCurrent()
     // Windows 下句柄释放有延迟：稍候再重启，避免 SQLite 锁冲突
     await new Promise((resolve) => setTimeout(resolve, 1_500))

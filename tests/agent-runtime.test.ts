@@ -1,4 +1,5 @@
-import { createServer, type AddressInfo, type Server } from 'node:http'
+import { createServer, type IncomingMessage, type RequestListener, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -46,9 +47,7 @@ function makeDb(): DatabaseService {
   return db
 }
 
-async function startHttpServer(
-  handler: Parameters<typeof createServer>[0]
-): Promise<{ url: string }> {
+async function startHttpServer(handler: RequestListener): Promise<{ url: string }> {
   const server = createServer(handler)
   servers.push(server)
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
@@ -56,9 +55,7 @@ async function startHttpServer(
   return { url: `http://127.0.0.1:${port}` }
 }
 
-function readJsonBody(
-  req: Parameters<NonNullable<Parameters<typeof createServer>[0]>>[0]
-): Promise<Record<string, unknown>> {
+function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     req.on('data', (chunk) => chunks.push(Buffer.from(chunk)))

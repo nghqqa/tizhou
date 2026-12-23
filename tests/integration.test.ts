@@ -261,7 +261,7 @@ def build_pdf(path, pages, page_size=(595, 842)):
     const outPath = join(dir, 'output.md')
     const stdout = runWorker(pdfPath, outPath)
     const lines = stdout.trim().split('\n')
-    const lastLine = lines[lines.length - 1]
+    const lastLine = lines[lines.length - 1]!
     const payload = parseOcrWorkerLine(lastLine)
     expect(payload?.type).toBe('quality')
     const quality = payload as OcrQualityPayload
@@ -278,7 +278,7 @@ def build_pdf(path, pages, page_size=(595, 842)):
     const outPath = join(dir, 'output.md')
     const stdout = runWorker(pdfPath, outPath)
     const lines = stdout.trim().split('\n')
-    const lastLine = lines[lines.length - 1]
+    const lastLine = lines[lines.length - 1]!
     const payload = parseOcrWorkerLine(lastLine)
     expect(payload?.type).toBe('quality')
     const quality = payload as OcrQualityPayload
@@ -300,7 +300,7 @@ def build_pdf(path, pages, page_size=(595, 842)):
       const outPath = join(dir, 'output.md')
       const stdout = runWorker(pdfPath, outPath)
       const lines = stdout.trim().split('\n')
-      const lastLine = lines[lines.length - 1]
+      const lastLine = lines[lines.length - 1]!
       const payload = parseOcrWorkerLine(lastLine)
       expect(payload?.type).toBe('quality')
       const quality = payload as OcrQualityPayload

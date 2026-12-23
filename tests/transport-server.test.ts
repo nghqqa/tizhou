@@ -156,10 +156,10 @@ describe('HttpTransport 对接真实服务端', () => {
   function browserTab(
     handle: WorkbenchServerHandle,
     clientId: string
-  ): {
-    transport: HttpTransport
+  ): HttpTransport & {
     sources: HttpEventSource[]
     tokens: string[]
+    sessionEvents: () => Array<SessionChangeEvent['reason']>
   } {
     const sources: HttpEventSource[] = []
     const tokens: string[] = []
@@ -260,7 +260,9 @@ describe('HttpTransport 对接真实服务端', () => {
 
   it('注册：访客期间的学习记录并入账号；之后请求带账号令牌，SSE 连接用新会话重建', async () => {
     const tab = browserTab(started, 'tab-register')
-    const questions = await tab.invoke<Array<Record<string, any>>>({ method: 'vault.search' })
+    const questions = await tab.invoke<Array<Record<string, any>>>({
+      method: 'vault.search'
+    } as any)
     const target = questions.find((question) => question.id.endsWith(':q-plain'))!
     await tab.invoke({
       method: 'attempt.submit',
@@ -362,7 +364,9 @@ describe('HttpTransport 对接真实服务端', () => {
 
   it('恢复码换机：新标签页认领后拿到账号会话，并带上访客数据', async () => {
     const first = browserTab(started, 'tab-recovery-a')
-    const questions = await first.invoke<Array<Record<string, any>>>({ method: 'vault.search' })
+    const questions = await first.invoke<Array<Record<string, any>>>({
+      method: 'vault.search'
+    } as any)
     const code = await first.account!.createRecoveryCode()
     expect(code.code).toMatch(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){2}$/)
 

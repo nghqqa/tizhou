@@ -42,7 +42,11 @@ describe('Phase 2 安全与数据一致性回归', () => {
         lastSeenAt: '2026-10-01T00:00:00.000Z'
       })
       store.createRecoveryCode(
-        { codeHash: 'hash-expired', userId: 'g-expired-code', expiresAt: '2026-11-15T00:00:00.000Z' },
+        {
+          codeHash: 'hash-expired',
+          userId: 'g-expired-code',
+          expiresAt: '2026-11-15T00:00:00.000Z'
+        },
         '2026-10-01T00:00:00.000Z'
       )
 
@@ -77,7 +81,7 @@ describe('Phase 2 安全与数据一致性回归', () => {
       const questions = database.listQuestions({ subject: 'xingce' })
       expect(questions.length).toBeGreaterThan(0)
       const exam = database.createExam(
-        { title: '放弃测试', subject: 'xingce', durationMinutes: 30, count: 1 },
+        { title: '放弃测试', subject: 'xingce', durationMinutes: 30, questionCount: 1 },
         [questions[0]!]
       )
       database.userDb
@@ -121,7 +125,9 @@ describe('Phase 2 安全与数据一致性回归', () => {
       return
     }
     const site = new StaticSite(siteDir)
-    const server = createServer((req, res) => site.serve(req, res, new URL(req.url!, 'http://x').pathname, {}))
+    const server = createServer((req, res) =>
+      site.serve(req, res, new URL(req.url!, 'http://x').pathname, {})
+    )
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     try {
       const addr = server.address() as { port: number }

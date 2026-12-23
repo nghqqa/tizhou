@@ -241,9 +241,10 @@ async function checkViewport(
     // 灯箱：点击截图放大，Esc 关闭
     await page.locator('.shot-body').first().click()
     if (!(await page.locator('.lightbox img').isVisible())) fail('[desktop] 灯箱未打开')
-    const zoomLoaded = await page
-      .locator('.lightbox img')
-      .evaluate((img) => img.complete && img.naturalWidth > 0)
+    const zoomLoaded = await page.locator('.lightbox img').evaluate((el) => {
+      const img = el as HTMLImageElement
+      return img.complete && img.naturalWidth > 0
+    })
     if (!zoomLoaded) fail('[desktop] 灯箱大图未加载成功')
     await page.keyboard.press('Escape')
     const closed = await page

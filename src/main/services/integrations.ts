@@ -197,8 +197,7 @@ export class IntegrationService {
   async openObsidian(): Promise<void> {
     const stored = this.getStored()
     const vaultPath = (stored.obsidianVaultPath || '').trim()
-    if (!vaultPath || !existsSync(vaultPath))
-      throw new Error('请先配置有效的 Obsidian Vault 路径')
+    if (!vaultPath || !existsSync(vaultPath)) throw new Error('请先配置有效的 Obsidian Vault 路径')
     const vaultName = basename(resolve(vaultPath))
     if (stored.obsidianExecutable) {
       const safeExecutable = validateObsidianExecutable(stored.obsidianExecutable)

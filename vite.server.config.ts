@@ -10,7 +10,7 @@ export default defineConfig({
   build: {
     outDir: resolve('dist-server'),
     emptyOutDir: true,
-    target: 'node22',
+    target: 'node24',
     // 服务端代码保持可读并带 source map：线上排障靠的是能对回源码的调用栈
     minify: false,
     sourcemap: true,

@@ -277,9 +277,7 @@ export class MigrationService {
   ) {}
 
   exportTo(targetPath: string): { message: string } {
-    const vaults = this.database
-      .listVaults()
-      .filter((vault) => !vault.isBuiltin && !vault.readOnly)
+    const vaults = this.database.listVaults().filter((vault) => !vault.isBuiltin && !vault.readOnly)
     const root = resolve(targetPath)
     if (!existsSync(root)) mkdirSync(root, { recursive: true })
     // 同名知识库（不同父目录下的同名目录）会在导出时互相覆盖——拒绝而不是丢数据
@@ -461,7 +459,11 @@ export class MigrationService {
         for (const item of stagedRenames) {
           const { vault, newPath, newId, oldIds } = item
           for (const { tempId } of oldIds) {
-            db.prepare('UPDATE vault_registry SET id=?, path=? WHERE id=?').run(newId, newPath, tempId)
+            db.prepare('UPDATE vault_registry SET id=?, path=? WHERE id=?').run(
+              newId,
+              newPath,
+              tempId
+            )
             remapPrefixAcrossTables(tempId, newId)
           }
           if (oldIds.length === 0) {

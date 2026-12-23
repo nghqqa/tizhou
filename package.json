@@ -24,7 +24,7 @@
     "preview": "electron-vite preview",
     "package": "npm run build && electron-builder --win nsis",
     "build:web": "vite build --config vite.web.config.ts",
-    "build:app": "npm run build:web && npm run cap:sync",
+    "build:app": "node scripts/check-app-env.mjs && npm run build:web && npm run cap:sync",
     "cap:sync": "cap sync",
     "cap:android": "cap open android",
     "cap:ios": "cap open ios",
@@ -39,7 +39,7 @@
     "eval:ai": "vitest run tests/ai-eval.test.ts",
     "dedup:scan": "node tools/dedup-simhash.mjs",
     "audit:shenlun": "node tools/direct-import.mjs audit-shenlun",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.test.json",
     "smoke:packaged": "node tools/smoke-packaged.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -51,8 +51,7 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.9",
-    "gray-matter": "4.0.3",
-    "remark-math": "^6.0.0"
+    "gray-matter": "4.0.3"
   },
   "devDependencies": {
     "@capacitor/android": "^9.2.0",
@@ -69,7 +68,7 @@
     "@capacitor/status-bar": "^9.0.2",
     "@fluentui/react-components": "9.74.6",
     "@phosphor-icons/react": "2.1.10",
-    "@types/node": "26.2.0",
+    "@types/node": "^24.19.5",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.4",
     "@vitejs/plugin-react": "5.0.4",
@@ -88,6 +87,7 @@
     "rehype-raw": "^7.0.0",
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "4.0.1",
+    "remark-math": "^6.0.0",
     "typescript": "7.0.2",
     "vite": "7.3.6",
     "vitest": "4.1.10",
@@ -109,7 +109,6 @@
     "files": [
       "out/**/*",
       "package.json",
-      "node_modules/electron-updater/**/*",
       "!node_modules/@capacitor/**",
       "!node_modules/**/.gradle/**",
       "!node_modules/**/android/build/**",

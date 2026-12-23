@@ -89,7 +89,7 @@ function createMockAdapter(
     network: {
       getStatus: vi.fn(async () => ({
         connected: options.initialConnected ?? true,
-        connectionType: (options.initialConnected ?? true) ? 'wifi' : 'none'
+        connectionType: ((options.initialConnected ?? true) ? 'wifi' : 'none') as 'wifi' | 'none'
       })),
       addListener: vi.fn(async (_eventName, listener) => {
         networkListener = listener
@@ -192,12 +192,17 @@ describe('持久化凭据（@capacitor/preferences）', () => {
 
     // 写入与清除同步落盘到 Preferences（串行写队列异步按序完成）
     authStorage.setToken('fresh-token-456')
-    authStorage.setIdentity({ userId: 'u-2', kind: 'guest' })
+    authStorage.setIdentity({
+      userId: 'u-2',
+      kind: 'guest',
+      createdAt: '2026-01-01T00:00:00.000Z'
+    })
     await new Promise((r) => setTimeout(r, 0))
     expect(store.get(AUTH_TOKEN_STORAGE_KEY)).toBe('fresh-token-456')
     expect(JSON.parse(store.get(AUTH_IDENTITY_STORAGE_KEY)!)).toEqual({
       userId: 'u-2',
-      kind: 'guest'
+      kind: 'guest',
+      createdAt: '2026-01-01T00:00:00.000Z'
     })
 
     authStorage.setToken(null)
@@ -426,7 +431,11 @@ describe('原生网络监听联动 OfflineStore', () => {
     })
     const fakeTransport = createHttpTransport({ target: 'capacitor' })
     const stopStore = store.start(fakeTransport, network.target)
-    store.setIdentity({ userId: 'u-offline', kind: 'guest' })
+    store.setIdentity({
+      userId: 'u-offline',
+      kind: 'guest',
+      createdAt: '2026-01-01T00:00:00.000Z'
+    })
 
     // 离线期间入队作答：不发送
     await store.enqueueAttempt({

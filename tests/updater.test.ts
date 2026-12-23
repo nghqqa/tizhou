@@ -38,6 +38,7 @@ function createFakeAutoUpdater(options?: {
         const list = listeners.get(event) ?? []
         list.push(cb)
         listeners.set(event, list)
+        return this
       },
       checkForUpdates,
       downloadUpdate,
@@ -66,7 +67,7 @@ describe('UpdateManager', () => {
       isE2EMode: false,
       e2eScenario: 'none',
       getCurrentVersion: () => '1.0.58',
-      autoUpdater: fake.autoUpdater,
+      autoUpdater: fake.autoUpdater as any,
       resolveFeed: async () => ({
         provider: 'generic',
         url: 'https://cnb.cool/nghqqa/tizhou/-/releases/download/v1.0.59',
@@ -106,7 +107,7 @@ describe('UpdateManager', () => {
       isE2EMode: false,
       e2eScenario: 'none',
       getCurrentVersion: () => '1.0.58',
-      autoUpdater: fake.autoUpdater,
+      autoUpdater: fake.autoUpdater as any,
       resolveFeed: async () => ({ provider: 'github', source: 'github' }),
       loadReleaseNotes: async () => undefined
     })
@@ -139,7 +140,7 @@ describe('UpdateManager', () => {
       isE2EMode: false,
       e2eScenario: 'none',
       getCurrentVersion: () => '1.0.58',
-      autoUpdater: fake.autoUpdater,
+      autoUpdater: fake.autoUpdater as any,
       resolveFeed: async () => ({ provider: 'github', source: 'github' }),
       loadReleaseNotes: async () => '说明'
     })
@@ -166,7 +167,7 @@ describe('UpdateManager', () => {
       isE2EMode: false,
       e2eScenario: 'none',
       getCurrentVersion: () => '1.0.58',
-      autoUpdater: fake.autoUpdater,
+      autoUpdater: fake.autoUpdater as any,
       resolveFeed: async () => ({ provider: 'github', source: 'github' }),
       loadReleaseNotes: async () => undefined,
       onStatusChange: (status) => statuses.push(status)
@@ -200,7 +201,7 @@ describe('UpdateManager', () => {
       isE2EMode: false,
       e2eScenario: 'none',
       getCurrentVersion: () => '1.0.58',
-      autoUpdater: fake.autoUpdater,
+      autoUpdater: fake.autoUpdater as any,
       resolveFeed: async () => ({ provider: 'github', source: 'github' }),
       loadReleaseNotes: async () => '更新说明',
       onStatusChange: (status) => statuses.push(status)
@@ -249,7 +250,7 @@ describe('UpdateManager', () => {
       isE2EMode: false,
       e2eScenario: 'none',
       getCurrentVersion: () => '1.0.58',
-      autoUpdater: fake.autoUpdater,
+      autoUpdater: fake.autoUpdater as any,
       resolveFeed: async () => ({ provider: 'github', source: 'github' }),
       loadReleaseNotes: async () => undefined,
       onStatusChange: (status) => statuses.push(status)

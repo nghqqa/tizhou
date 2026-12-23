@@ -55,7 +55,11 @@ describe('conversion cache', () => {
       textLayerPages: 2,
       ocrPages: 2,
       emptyPages: 0,
-      averageConfidence: 0.93
+      averageConfidence: 0.93,
+      ocrLineCount: 20,
+      lowConfidenceLines: 1,
+      removedPageNumbers: 0,
+      warnings: []
     })
     const ocrHit = await cache.fetch(sourcePath, 'ocr@rapidocr==3.9.2')
     expect(ocrHit?.ocrQuality?.averageConfidence).toBeCloseTo(0.93)

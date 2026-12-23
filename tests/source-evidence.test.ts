@@ -115,6 +115,7 @@ describe('buildSourceEvidence', () => {
           role: 'preserved-page',
           sourceId: 's',
           relativePath: 'a.pdf',
+          linePageMap: [],
           exactPages: Array.from({ length: EVIDENCE_PAGE_LIMIT + 1 }, (_, i) => i + 1)
         }
       ]
@@ -213,7 +214,7 @@ describe('finalizeSourceEvidenceStatus（资产可用性与页码来源分离）
 
   it('全部页有 assetId → available', async () => {
     const { finalizeSourceEvidenceStatus } = await import('../src/main/services/source-evidence')
-    const evidence = base(['ev-1', 'ev-2'])
+    const evidence = base(['ev-1', 'ev-2']) as any
     finalizeSourceEvidenceStatus(evidence)
     expect(evidence.status).toBe('available')
     expect(evidence.partialReason).toBeUndefined()
@@ -221,7 +222,7 @@ describe('finalizeSourceEvidenceStatus（资产可用性与页码来源分离）
 
   it('部分页有 assetId → partial 并写原因', async () => {
     const { finalizeSourceEvidenceStatus } = await import('../src/main/services/source-evidence')
-    const evidence = base(['ev-1', undefined, 'ev-3'])
+    const evidence = base(['ev-1', undefined, 'ev-3']) as any
     finalizeSourceEvidenceStatus(evidence)
     expect(evidence.status).toBe('partial')
     expect(evidence.partialReason).toContain('2/3')
@@ -229,7 +230,7 @@ describe('finalizeSourceEvidenceStatus（资产可用性与页码来源分离）
 
   it('全部无 assetId → unavailable 并写原因（页码映射保留）', async () => {
     const { finalizeSourceEvidenceStatus } = await import('../src/main/services/source-evidence')
-    const evidence = base([undefined, undefined])
+    const evidence = base([undefined, undefined]) as any
     finalizeSourceEvidenceStatus(evidence)
     expect(evidence.status).toBe('unavailable')
     expect(evidence.partialReason).toContain('0/2')

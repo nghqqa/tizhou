@@ -45,7 +45,7 @@ describe('resolveUpdateFeed', () => {
     const calls: string[] = []
     const fetchImpl = ((url: string | URL) => {
       calls.push(String(url))
-      return fetchJson(url, { tag_name: 'v1.0.9' })
+      return fetchJson(String(url), { tag_name: 'v1.0.9' })
     }) as unknown as typeof fetch
     const feed = await resolveUpdateFeed(fetchImpl)
     expect(feed.source).toBe('cnb')
@@ -57,7 +57,7 @@ describe('resolveUpdateFeed', () => {
   it('cnb 不可达但 GitHub 可达 → 回退 GitHub', async () => {
     const fetchImpl = ((url: string | URL) => {
       if (String(url).includes('cnb')) throw new Error('blocked')
-      return fetchJson(url, { tag_name: 'v1.0.9' })
+      return fetchJson(String(url), { tag_name: 'v1.0.9' })
     }) as unknown as typeof fetch
     const feed = await resolveUpdateFeed(fetchImpl)
     expect(feed.source).toBe('github')
@@ -66,7 +66,7 @@ describe('resolveUpdateFeed', () => {
 
   it('cnb 版本落后于 GitHub → 回退 GitHub（避免陈旧镜像）', async () => {
     const fetchImpl = ((url: string | URL) =>
-      fetchJson(url, {
+      fetchJson(String(url), {
         tag_name: String(url).includes('cnb') ? 'v1.0.8' : 'v1.0.9'
       })) as unknown as typeof fetch
     const feed = await resolveUpdateFeed(fetchImpl)
@@ -75,7 +75,7 @@ describe('resolveUpdateFeed', () => {
 
   it('cnb 为同版本 prerelease 而 GitHub 为正式版 → 回退 GitHub', async () => {
     const fetchImpl = ((url: string | URL) =>
-      fetchJson(url, {
+      fetchJson(String(url), {
         tag_name: String(url).includes('cnb') ? 'v1.0.63-preview' : 'v1.0.63'
       })) as unknown as typeof fetch
     const feed = await resolveUpdateFeed(fetchImpl)

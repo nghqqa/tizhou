@@ -83,7 +83,7 @@ describe('resolveVaultAssetPath（附件地址归一化）', () => {
       ['xingce/q.md', 'C:\\Windows\\win.ini'],
       ['file:///etc/passwd', 'x']
     ]) {
-      const error = rejection(() => resolveVaultAssetPath(source, asset))
+      const error = rejection(() => resolveVaultAssetPath(source!, asset!))
       expect(error, `${source} + ${asset}`).toMatchObject({ status: 403, reason: 'traversal' })
     }
   })
@@ -283,22 +283,22 @@ describe('server:build-bank（题库发布管线）', () => {
     const filesOnDisk = listFiles(join(outDir, 'assets')).sort()
     expect(filesOnDisk).toHaveLength(3)
     for (const [key, source] of Object.entries(EXPECTED_PUBLISHED_ASSETS)) {
-      const entry = manifest.assets[key]
+      const entry = manifest.assets[key]!
       expect(entry, key).toBeDefined()
       const hash = sha256(source)
       expect(entry.file).toBe(`${hash.slice(0, 2)}/${hash}${key.slice(key.lastIndexOf('.'))}`)
       expect(filesOnDisk).toContain(entry.file)
       expect(readFileSync(join(outDir, 'assets', entry.file))).toEqual(source)
     }
-    expect(manifest.assets['attachments/fig1.png'].file).toBe(
-      manifest.assets['attachments/dup.png'].file
+    expect(manifest.assets['attachments/fig1.png']!.file).toBe(
+      manifest.assets['attachments/dup.png']!.file
     )
-    expect(manifest.assets['attachments/图 2.png'].file).toBe(
-      manifest.assets['attachments/opt-a.png'].file
+    expect(manifest.assets['attachments/图 2.png']!.file).toBe(
+      manifest.assets['attachments/opt-a.png']!.file
     )
-    expect(manifest.assets['attachments/fig1.png'].mime).toBe('image/png')
-    expect(manifest.assets['attachments/fig2.jpg'].mime).toBe('image/jpeg')
-    expect(manifest.assets['attachments/图 2.png'].size).toBe(PNG_BYTES_ALT.length)
+    expect(manifest.assets['attachments/fig1.png']!.mime).toBe('image/png')
+    expect(manifest.assets['attachments/fig2.jpg']!.mime).toBe('image/jpeg')
+    expect(manifest.assets['attachments/图 2.png']!.size).toBe(PNG_BYTES_ALT.length)
   })
 
   it('缺失、站外、越界与非白名单附件分类统计，题库目录之外的文件绝不会被发布', () => {
@@ -623,7 +623,7 @@ describe('server:build-bank（题库发布管线）', () => {
       const candidate = execFileSync(
         'cmd.exe',
         ['/d', '/c', `for %I in ("${fixture.root}") do @echo %~sI`],
-        { encoding: 'utf8', windowsVerbatimArguments: true }
+        { encoding: 'utf8', windowsVerbatimArguments: true } as any
       ).trim()
       if (candidate && candidate !== fixture.root) {
         vaultInput = candidate

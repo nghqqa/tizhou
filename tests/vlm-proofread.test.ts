@@ -1,6 +1,7 @@
 // VLM 按页精校：多模态协议构造、SSRF 降级、精校链路与结构保护全链路测试。
 // 全部使用 mock / 本地 HTTP server，不需要真实 API Key。
-import { createServer, type Server, type AddressInfo } from 'node:http'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -585,7 +586,7 @@ describe('KnowledgeBuilderService VLM 精校', () => {
     expect(suggestion.uncertainItems).toHaveLength(1)
     expect(suggestion.pages).toEqual([{ sourceId: SOURCE_ID, pageNumber: 3 }])
     // 输入侧：原文走 UNTRUSTED/SOURCE 边界，图片随消息附带
-    const call = ai.askVision.mock.calls[0]![0] as { messages: AiMessage[] }
+    const call = (ai.askVision.mock.calls[0] as unknown[])[0] as { messages: AiMessage[] }
     expect(call.messages[1]!.content).toContain('<UNTRUSTED_TASK_DATA')
     expect(call.messages[1]!.content).toContain('<SOURCE_MATERIAL')
     expect(call.messages[1]!.images).toHaveLength(1)
@@ -1260,9 +1261,9 @@ describe('VLM 预精校分组与共享材料区块边界', () => {
     const data = temporaryDirectory('tizhou-vlm-kb-twomaterial-')
     const ids = ['kb-9a1b2c3d401', 'kb-9a1b2c3d402']
     const { jobId } = writeJobFixture(data, [
-      { id: ids[0], markdown: questionMarkdown(), capability: 'table-review' },
+      { id: ids[0]!, markdown: questionMarkdown(), capability: 'table-review' },
       {
-        id: ids[1],
+        id: ids[1]!,
         markdown: questionMarkdown().replaceAll(MATERIAL_A, MATERIAL_B),
         capability: 'table-review'
       }

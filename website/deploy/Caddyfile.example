@@ -1,5 +1,5 @@
-# 题舟官网 Caddy 配置模板
-# 用法：cp Caddyfile.example /etc/caddy/Caddyfile（或放入站点配置目录）后修改域名与目录
+# 题舟官网 Caddy 配置模板（与 deploy.sh 的 Nginx 方案二选一）
+# 用法：cp Caddyfile.example /etc/caddy/Caddyfile（或放入站点配置目录）后修改域名与目录（需与 .env.deploy 的 DEPLOY_TARGET 一致）
 #
 # 方式 A（推荐）：绑定域名后 Caddy 自动向 Let's Encrypt 申请并续期 HTTPS 证书
 # 方式 B：裸 IP 临时预览（HTTP，仅用于上线前验证，不建议对外宣传）

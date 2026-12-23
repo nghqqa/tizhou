@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 仅 Debug 变体允许明文 HTTP（局域网真机联调），Release 保持系统默认仅 HTTPS -->
+    <application android:networkSecurityConfig="@xml/network_security_config" />
+</manifest>

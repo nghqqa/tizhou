@@ -1,7 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AUTH_PATH, EVENTS_TICKET_PATH, RPC_PATH, type AuthIdentity, type OfflinePack } from '../src/shared/server-protocol'
+import {
+  AUTH_PATH,
+  EVENTS_TICKET_PATH,
+  RPC_PATH,
+  type AuthIdentity,
+  type OfflinePack
+} from '../src/shared/server-protocol'
 import {
   HttpTransport,
   TransportError,
@@ -333,7 +339,13 @@ describe('Phase 3 多账号隔离、401 离线同步、PWA 与移动端回归', 
     expect(order).toEqual(['set-start:first'])
     releaseFirst()
     await new Promise((r) => setTimeout(r, 20))
-    expect(order).toEqual(['set-start:first', 'set-end:first', 'remove', 'set-start:final', 'set-end:final'])
+    expect(order).toEqual([
+      'set-start:first',
+      'set-end:first',
+      'remove',
+      'set-start:final',
+      'set-end:final'
+    ])
 
     const vibrate = vi.fn(() => true)
     vi.stubGlobal('navigator', { vibrate })

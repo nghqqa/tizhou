@@ -35,7 +35,7 @@ describe('桌面端一键导入公共题库（Electron E2E）', () => {
   it('在内置 8 题工作台点击一键导入后完成下载解包入库并可查看题图与只读公共库状态', async () => {
     onTestFailed(async () => {
       failed = true
-      await dumpE2EArtifacts(app?.page, 'public-bank-import-e2e')
+      await dumpE2EArtifacts(app!.page, 'public-bank-import-e2e')
     })
 
     const fixture = createFixtureVault()
