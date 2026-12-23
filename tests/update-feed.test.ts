@@ -30,6 +30,11 @@ describe('versionGte', () => {
     expect(versionGte('v1.0.9', 'v1.0.10')).toBe(false)
     expect(versionGte('v1.1.0', 'v1.0.99')).toBe(true)
   })
+  it('预发布版本低于同版本正式版，不误将 prerelease 当作最新正式版', () => {
+    expect(versionGte('v1.0.63-preview', 'v1.0.63')).toBe(false)
+    expect(versionGte('v1.0.63', 'v1.0.63-preview')).toBe(true)
+    expect(versionGte('v1.0.63-preview.2', 'v1.0.63-preview')).toBe(true)
+  })
   it('异常格式保守返回 false（回退 GitHub）', () => {
     expect(versionGte('not-a-version', 'v1.0.9')).toBe(false)
   })
@@ -63,6 +68,15 @@ describe('resolveUpdateFeed', () => {
     const fetchImpl = ((url: string | URL) =>
       fetchJson(url, {
         tag_name: String(url).includes('cnb') ? 'v1.0.8' : 'v1.0.9'
+      })) as unknown as typeof fetch
+    const feed = await resolveUpdateFeed(fetchImpl)
+    expect(feed.source).toBe('github')
+  })
+
+  it('cnb 为同版本 prerelease 而 GitHub 为正式版 → 回退 GitHub', async () => {
+    const fetchImpl = ((url: string | URL) =>
+      fetchJson(url, {
+        tag_name: String(url).includes('cnb') ? 'v1.0.63-preview' : 'v1.0.63'
       })) as unknown as typeof fetch
     const feed = await resolveUpdateFeed(fetchImpl)
     expect(feed.source).toBe('github')

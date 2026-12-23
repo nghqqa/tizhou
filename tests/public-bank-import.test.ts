@@ -1194,4 +1194,70 @@ describe('PublicBankImporter（拆分发布与断点续传）', () => {
       await teardownRelease(context, network)
     }
   })
+
+  it('断流前仅收到小块缓冲数据时仍安全落盘，下次 Range 续传不丢进度', async () => {
+    const network = createNetwork()
+    const context = await setupRelease(network, 'bank-small-flush')
+    const { hits, ranges, releaseDir, userDataDir, database, vaults } = context
+    const coreFile = context.packed.manifest.core!.file
+    const corePath = `/downloads/${coreFile}`
+    const fullBuf = readFileSync(join(releaseDir, coreFile))
+    const tinyPrefix = Math.min(256, fullBuf.length - 1)
+    let firstAttempt = true
+    const srv = createServer((req, res) => {
+      const pathName = decodeURIComponent((req.url ?? '/').split('?')[0] ?? '/')
+      hits.set(pathName, (hits.get(pathName) ?? 0) + 1)
+      if (req.headers.range) {
+        ranges.push({ path: pathName, range: req.headers.range })
+      }
+      if (pathName === corePath && firstAttempt) {
+        firstAttempt = false
+        res.writeHead(200, { 'Content-Length': String(fullBuf.length) })
+        res.write(fullBuf.subarray(0, tinyPrefix))
+        setTimeout(() => res.socket?.destroy(), 10)
+        return
+      }
+      const key = pathName.replace(/^\/downloads\//, '')
+      try {
+        const buf = readFileSync(join(releaseDir, ...key.split('/')))
+        const m = /^bytes=(\d+)-$/.exec(req.headers.range ?? '')
+        if (m) {
+          const start = Number(m[1])
+          res.writeHead(206, {
+            'Content-Length': String(buf.length - start),
+            'Content-Range': `bytes ${start}-${buf.length - 1}/${buf.length}`
+          })
+          res.end(buf.subarray(start))
+          return
+        }
+        res.writeHead(200, { 'Content-Length': String(buf.length) })
+        res.end(buf)
+      } catch {
+        res.writeHead(404)
+        res.end('nf')
+      }
+    })
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r))
+    const port = (srv.address() as AddressInfo).port
+    const importer = new PublicBankImporter(database, vaults, userDataDir, {
+      manifestUrl: `http://127.0.0.1:${port}/downloads/tizhou-public-bank.json`,
+      retryDelayScale: 0.01
+    })
+    try {
+      hits.clear()
+      ranges.length = 0
+      importer.startImport()
+      const done = await importer.waitForIdle()
+      expect(done.error).toBeUndefined()
+      expect(done.phase).toBe('completed')
+      expect(ranges.some((r) => r.path === corePath && r.range === `bytes=${tinyPrefix}-`)).toBe(
+        true
+      )
+    } finally {
+      await importer.waitForAssetSyncIdle().catch(() => {})
+      srv.closeAllConnections()
+      await new Promise<void>((r) => srv.close(() => r()))
+      await teardownRelease(context, network)
+    }
+  })
 })

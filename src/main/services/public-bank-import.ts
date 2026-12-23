@@ -352,14 +352,13 @@ function partFileNameForSha256(expectedSha256: string): string {
 }
 
 async function closeWriteStreamSafe(stream: WriteStream, destroyFirst: boolean): Promise<void> {
+  if (stream.closed) return
   if (destroyFirst) {
-    if (!stream.closed) {
-      await new Promise<void>((resolveClosed) => {
-        stream.once('close', () => resolveClosed())
-        stream.once('error', () => resolveClosed())
-        if (!stream.destroyed) stream.destroy()
-      })
-    }
+    await new Promise<void>((resolveClosed) => {
+      stream.once('close', () => resolveClosed())
+      stream.once('error', () => resolveClosed())
+      if (!stream.destroyed) stream.destroy()
+    })
     return
   }
   await new Promise<void>((resolveEnd, rejectEnd) => {
@@ -377,7 +376,7 @@ async function closeWriteStreamSafe(stream: WriteStream, destroyFirst: boolean):
     }
     stream.once('error', onError)
     stream.once('close', onClose)
-    stream.end()
+    if (!stream.writableEnded && !stream.destroyed) stream.end()
   })
 }
 
@@ -793,6 +792,11 @@ export class PublicBankImporter {
 
     mkdirSync(this.publicBanksRoot, { recursive: true })
     const out = createWriteStream(partPath, startOffset > 0 ? { flags: 'a' } : { flags: 'w' })
+    let writeError: Error | undefined
+    const onOutError = (err: Error): void => {
+      writeError = err
+    }
+    out.once('error', onOutError)
     const reader = response.body.getReader()
     let received = 0
 
@@ -857,6 +861,7 @@ export class PublicBankImporter {
               resolveDrain()
             }
             const onError = (error: Error): void => {
+              writeError = error
               cleanupDrain()
               rejectDrain(error)
             }
@@ -871,9 +876,26 @@ export class PublicBankImporter {
         }
         params.onProgress?.(startOffset + received)
       }
+      out.off('error', onOutError)
+      if (writeError) {
+        await closeWriteStreamSafe(out, true)
+        await reader.cancel().catch(() => {})
+        throw writeError
+      }
       await closeWriteStreamSafe(out, false)
     } catch (error) {
-      await closeWriteStreamSafe(out, true)
+      out.off('error', onOutError)
+      const shouldDestroy =
+        error instanceof DownloadSizeMismatchError ||
+        Boolean(writeError) ||
+        out.destroyed ||
+        out.errored !== null
+      if (shouldDestroy) {
+        await closeWriteStreamSafe(out, true)
+      } else {
+        // 网络中断或主动取消：先刷完已收缓冲再关闭，保留完整进度供下次 Range 续传
+        await closeWriteStreamSafe(out, false).catch(() => closeWriteStreamSafe(out, true))
+      }
       await reader.cancel().catch(() => {})
       throw error
     }

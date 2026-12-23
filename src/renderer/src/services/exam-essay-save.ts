@@ -201,11 +201,16 @@ export interface AnswerSaveOutcome {
   error?: string
 }
 
+interface VersionedAnswerSaveRequest extends AnswerSaveRequest {
+  revision: number
+}
+
 export class ExamAnswerSaveController {
   private queue: Promise<void> = Promise.resolve()
   /** questionId → 最新未保存答案（新答案覆盖旧答案，中间版本不发送） */
-  private readonly latest = new Map<string, AnswerSaveRequest>()
-  private readonly failed = new Map<string, AnswerSaveRequest>()
+  private readonly latest = new Map<string, VersionedAnswerSaveRequest>()
+  private readonly failed = new Map<string, VersionedAnswerSaveRequest>()
+  private revisionCounter = 0
   private active = true
 
   constructor(
@@ -216,8 +221,17 @@ export class ExamAnswerSaveController {
   /** 用户作答时调用：入队最新答案（同题重复调用自动去重为一次保存） */
   save(request: AnswerSaveRequest): void {
     if (!this.active) return
-    this.latest.set(request.questionId, { ...request, answer: [...request.answer] })
-    this.failed.delete(request.questionId)
+    this.revisionCounter += 1
+    const versioned: VersionedAnswerSaveRequest = {
+      ...request,
+      answer: [...request.answer],
+      revision: this.revisionCounter
+    }
+    this.latest.set(request.questionId, versioned)
+    const prevFailed = this.failed.get(request.questionId)
+    if (prevFailed && prevFailed.revision < versioned.revision) {
+      this.failed.delete(request.questionId)
+    }
     this.queue = this.queue.then(() => this.pump())
   }
 
@@ -228,12 +242,26 @@ export class ExamAnswerSaveController {
       const request = this.latest.get(firstKey)!
       this.latest.delete(firstKey)
       try {
-        await this.saveFn(request)
+        await this.saveFn({
+          examId: request.examId,
+          questionId: request.questionId,
+          answer: request.answer
+        })
+        const prevFailed = this.failed.get(request.questionId)
+        if (prevFailed && prevFailed.revision <= request.revision) {
+          this.failed.delete(request.questionId)
+        }
         this.onSettled?.({ questionId: request.questionId, ok: true })
       } catch (error) {
-        // 失败只进 failed（由用户重试/交卷 drain 驱动），不回 latest——
-        // 否则 pump 会对同一失败请求无限重试
-        this.failed.set(request.questionId, request)
+        // 仅当同一题没有更新的待保存或失败版本时才记录失败，避免旧失败覆写新答案
+        const newerPending = this.latest.get(request.questionId)
+        const prevFailed = this.failed.get(request.questionId)
+        const hasNewer =
+          (newerPending !== undefined && newerPending.revision > request.revision) ||
+          (prevFailed !== undefined && prevFailed.revision > request.revision)
+        if (!hasNewer) {
+          this.failed.set(request.questionId, request)
+        }
         this.onSettled?.({
           questionId: request.questionId,
           ok: false,
@@ -263,8 +291,17 @@ export class ExamAnswerSaveController {
 
   /** 串行重试全部失败题 */
   retryAll(): void {
-    for (const request of this.failed.values()) this.save(request)
+    const toRetry = [...this.failed.values()]
     this.failed.clear()
+    for (const request of toRetry) {
+      const pending = this.latest.get(request.questionId)
+      if (pending && pending.revision > request.revision) continue
+      this.save({
+        examId: request.examId,
+        questionId: request.questionId,
+        answer: request.answer
+      })
+    }
   }
 
   failedQuestionIds(): string[] {

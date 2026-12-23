@@ -81,6 +81,11 @@ export function OfflinePacksSection(): React.JSX.Element | null {
       .catch(() => setCategories([]))
   }, [offlineSupported, subject])
 
+  // 进入练习时滚到练习区：它排在身份与恢复码之后，不滚一下用户看不到题目
+  useEffect(() => {
+    if (practicing) practiceRef.current?.scrollIntoView({ block: 'start' })
+  }, [practicing])
+
   if (!offlineSupported) return null
 
   async function download(event: React.FormEvent): Promise<void> {
@@ -121,11 +126,6 @@ export function OfflinePacksSection(): React.JSX.Element | null {
     setPacks(await store.listPacks())
     setPendingDelete(null)
   }
-
-  // 进入练习时滚到练习区：它排在身份与恢复码之后，不滚一下用户看不到题目
-  useEffect(() => {
-    if (practicing) practiceRef.current?.scrollIntoView({ block: 'start' })
-  }, [practicing])
 
   if (practicing)
     return (

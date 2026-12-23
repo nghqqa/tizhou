@@ -168,4 +168,40 @@ describe('drain 在途保存竞态回归', () => {
     expect(controller.failedQuestionIds()).toEqual(['q1'])
     expect(saveCalls).toHaveLength(1) // 只调了一次（失败后不自动重试）
   })
+
+  it('在途旧答案 A 失败时若已改选新答案 B，B 成功后清空失败且 retryAll 不得以 A 覆写 B', async () => {
+    const firstGate = deferred<void>()
+    const saveCalls: Array<{ questionId: string; answer: string[] }> = []
+    let callIndex = 0
+    const saveFn = vi.fn(
+      async (request: { examId: string; questionId: string; answer: string[] }) => {
+        saveCalls.push({ questionId: request.questionId, answer: [...request.answer] })
+        callIndex += 1
+        if (callIndex === 1) {
+          await firstGate.promise
+          throw new Error('旧请求网络超时')
+        }
+      }
+    )
+    const controller = new ExamAnswerSaveController(saveFn as never)
+
+    controller.save({ examId: 'e', questionId: 'q1', answer: ['A'] })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    // 在 A 仍在途时用户改选 B
+    controller.save({ examId: 'e', questionId: 'q1', answer: ['B'] })
+    firstGate.resolve()
+
+    const failed = await controller.drain()
+    expect(failed).toEqual([])
+    expect(controller.failedQuestionIds()).toEqual([])
+    expect(saveCalls).toEqual([
+      { questionId: 'q1', answer: ['A'] },
+      { questionId: 'q1', answer: ['B'] }
+    ])
+
+    // retryAll 不得再把旧答案 A 重发覆盖新答案 B
+    controller.retryAll()
+    await controller.drain()
+    expect(saveCalls).toHaveLength(2)
+  })
 })

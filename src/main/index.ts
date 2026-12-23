@@ -22,7 +22,38 @@ const currentDirectory = dirname(fileURLToPath(import.meta.url))
 let mainWindow: BrowserWindow | null = null
 let database: DatabaseService | undefined
 let migration: MigrationService | undefined
+let aiService: AiService | undefined
+let agentRuntime: AgentRuntime | undefined
+let vaultService: VaultService | undefined
+let publicBankImporter: PublicBankImporter | undefined
 let knowledgeBuilder: KnowledgeBuilderService | undefined
+let shutdownCompleted = false
+
+function runCleanupStep(step: () => void): void {
+  try {
+    step()
+  } catch {
+    /* 退出清理时单项异常不阻断后续资源释放 */
+  }
+}
+
+function runShutdownCleanup(): void {
+  if (shutdownCompleted) return
+  shutdownCompleted = true
+  runCleanupStep(() => agentRuntime?.dispose())
+  runCleanupStep(() => aiService?.dispose())
+  runCleanupStep(() => updater.dispose())
+  runCleanupStep(() => publicBankImporter?.cancelImport())
+  runCleanupStep(() => vaultService?.stopWatching())
+  runCleanupStep(() => knowledgeBuilder?.dispose())
+  runCleanupStep(() => database?.close())
+  agentRuntime = undefined
+  aiService = undefined
+  publicBankImporter = undefined
+  vaultService = undefined
+  knowledgeBuilder = undefined
+  database = undefined
+}
 
 // 测试运行时判定（--smoke-test / WORKBENCH_E2E）：必须在 app.setPath 之前完成，
 // 数据目录覆盖只允许在测试运行时（冒烟或 E2E）下生效——
@@ -281,10 +312,13 @@ async function initialize(): Promise<void> {
   database = new DatabaseService(databasePath, dataDirectory, backupDirectory)
   migration = new MigrationService(database, dataDirectory)
   const vaults = new VaultService(database)
+  vaultService = vaults
   const ai = new AiService(database, new ElectronSafeStorageCipher())
+  aiService = ai
   const integrations = new IntegrationService(database)
   const study = new StudyService(database, ai)
   const agent = new AgentRuntime(database, study, ai)
+  agentRuntime = agent
   const builder = new KnowledgeBuilderService(dataDirectory, process.resourcesPath, ai, vaults)
   knowledgeBuilder = builder
   const publicBank = new PublicBankImporter(database, vaults, dataDirectory, {
@@ -294,6 +328,7 @@ async function initialize(): Promise<void> {
       }
     }
   })
+  publicBankImporter = publicBank
   // 公共题库配图缺图时按需联网补取：题库主体导入后即可刷题，图片随后到位
   vaults.setMissingCatalogAssetResolver((context) =>
     publicBank.fetchMissingCatalogAsset(context.realRoot, context.entry)
@@ -306,12 +341,6 @@ async function initialize(): Promise<void> {
   vaults.ensureBuiltinVault()
   // 烟雾测试会立即退出，不必挂磁盘监听
   if (!isSmokeTest) vaults.startWatching()
-  app.once('before-quit', () => {
-    updater.dispose()
-    publicBank.cancelImport()
-    vaults.stopWatching()
-    knowledgeBuilder?.dispose()
-  })
 
   const settings = database.getAppSettings()
   if (settings.autoBackup) {
@@ -384,4 +413,4 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-app.on('before-quit', () => database?.close())
+app.once('before-quit', runShutdownCleanup)

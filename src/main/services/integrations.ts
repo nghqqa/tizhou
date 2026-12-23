@@ -1,16 +1,18 @@
 import {
+  accessSync,
+  constants as fsConstants,
   existsSync,
-  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { basename, join, resolve } from 'node:path'
+import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { shell } from 'electron'
 import type { IntegrationConfig, ObsidianBackupInfo, ReportData } from '../../shared/contracts'
@@ -51,6 +53,112 @@ function copyDirectory(source: string, target: string): void {
   copyDirectorySafe(source, target, { errorOnExist: true, skipSymlinks: true })
 }
 
+const FORBIDDEN_EXECUTABLE_EXTENSIONS = new Set([
+  '.bat',
+  '.cmd',
+  '.ps1',
+  '.psm1',
+  '.vbs',
+  '.vbe',
+  '.js',
+  '.jse',
+  '.wsf',
+  '.wsh',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.fish',
+  '.com',
+  '.msi',
+  '.scr',
+  '.hta',
+  '.lnk',
+  '.py',
+  '.rb',
+  '.pl'
+])
+
+const FORBIDDEN_INTERPRETER_NAMES = new Set([
+  'cmd',
+  'cmd.exe',
+  'powershell',
+  'powershell.exe',
+  'pwsh',
+  'pwsh.exe',
+  'wscript',
+  'wscript.exe',
+  'cscript',
+  'cscript.exe',
+  'mshta',
+  'mshta.exe',
+  'rundll32',
+  'rundll32.exe',
+  'regsvr32',
+  'regsvr32.exe',
+  'bash',
+  'sh',
+  'zsh',
+  'fish',
+  'dash',
+  'python',
+  'python3',
+  'python.exe',
+  'node',
+  'node.exe'
+])
+
+const ALLOWED_OBSIDIAN_APPIMAGE_RE = /^obsidian(?:[-._a-z0-9]+)?\.appimage$/i
+
+function isAllowedObsidianFileName(fileName: string): boolean {
+  const lower = fileName.toLowerCase()
+  const ext = extname(lower)
+  if (FORBIDDEN_EXECUTABLE_EXTENSIONS.has(ext) || FORBIDDEN_INTERPRETER_NAMES.has(lower)) {
+    return false
+  }
+  return (
+    lower === 'obsidian.exe' || lower === 'obsidian' || ALLOWED_OBSIDIAN_APPIMAGE_RE.test(lower)
+  )
+}
+
+/** 校验 Obsidian 可执行文件路径：解析 realpath 防危险符号链接，禁止脚本/解释器，并要求命中合法文件名白名单 */
+export function validateObsidianExecutable(rawPath: string): string {
+  if (typeof rawPath !== 'string') throw new Error('Obsidian 可执行文件路径格式无效')
+  const trimmed = rawPath.trim()
+  if (!trimmed) return ''
+  if (trimmed.includes('\0')) throw new Error('Obsidian 可执行文件路径包含非法字符')
+  if (!isAbsolute(trimmed)) throw new Error('Obsidian 可执行文件必须是绝对路径')
+
+  const rawName = basename(trimmed)
+  if (!isAllowedObsidianFileName(rawName)) {
+    throw new Error('仅允许配置合法的 Obsidian 可执行文件（禁止脚本或命令解释器）')
+  }
+  if (!existsSync(trimmed)) throw new Error('Obsidian 可执行文件不存在')
+
+  let realPath: string
+  try {
+    realPath = realpathSync(trimmed)
+  } catch {
+    throw new Error('无法解析 Obsidian 可执行文件的真实路径')
+  }
+
+  const realName = basename(realPath)
+  if (!isAllowedObsidianFileName(realName)) {
+    throw new Error('Obsidian 可执行文件指向了非法的目标程序，已拒绝使用')
+  }
+
+  const stat = statSync(realPath)
+  if (!stat.isFile()) throw new Error('Obsidian 可执行文件路径不是有效文件')
+
+  if (process.platform !== 'win32') {
+    try {
+      accessSync(realPath, fsConstants.X_OK)
+    } catch {
+      throw new Error('Obsidian 可执行文件缺少执行权限')
+    }
+  }
+  return realPath
+}
+
 export class IntegrationService {
   constructor(private readonly database: DatabaseService) {}
 
@@ -67,7 +175,7 @@ export class IntegrationService {
     if (patch.obsidianVaultPath !== undefined)
       stored.obsidianVaultPath = patch.obsidianVaultPath.trim()
     if (patch.obsidianExecutable !== undefined)
-      stored.obsidianExecutable = patch.obsidianExecutable.trim()
+      stored.obsidianExecutable = validateObsidianExecutable(patch.obsidianExecutable)
     this.database.saveIntegrationRecord(JSON.stringify(stored))
     return this.getConfig()
   }
@@ -87,17 +195,33 @@ export class IntegrationService {
   }
 
   async openObsidian(): Promise<void> {
-    const config = this.getConfig()
-    if (!config.obsidianVaultPath || !existsSync(config.obsidianVaultPath))
+    const stored = this.getStored()
+    const vaultPath = (stored.obsidianVaultPath || '').trim()
+    if (!vaultPath || !existsSync(vaultPath))
       throw new Error('请先配置有效的 Obsidian Vault 路径')
-    const vaultName = basename(resolve(config.obsidianVaultPath))
-    if (config.obsidianExecutable && existsSync(config.obsidianExecutable)) {
-      spawn(config.obsidianExecutable, [config.obsidianVaultPath], {
+    const vaultName = basename(resolve(vaultPath))
+    if (stored.obsidianExecutable) {
+      const safeExecutable = validateObsidianExecutable(stored.obsidianExecutable)
+      spawn(safeExecutable, [vaultPath], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true
       }).unref()
       return
+    }
+    const detected = detectedObsidian()
+    if (detected) {
+      try {
+        const safeDetected = validateObsidianExecutable(detected)
+        spawn(safeDetected, [vaultPath], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true
+        }).unref()
+        return
+      } catch {
+        /* Microsoft Store 执行别名等无法 realpath 时回退 obsidian:// 协议 */
+      }
     }
     await shell.openExternal(`obsidian://open?vault=${encodeURIComponent(vaultName)}`)
   }

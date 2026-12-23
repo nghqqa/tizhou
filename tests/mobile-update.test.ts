@@ -21,10 +21,20 @@ afterEach(() => {
 })
 
 describe('version 语义化比较与移动端 APK 地址校验', () => {
-  it('忽略 v 前缀与 -preview 后缀正确对比数字版本', () => {
-    expect(compareNumericSemver('1.0.63-preview', '1.0.63')).toBe(0)
+  it('遵循标准 SemVer 预发布优先级正确对比版本（preview < preview.2 < 正式版）', () => {
+    expect(compareNumericSemver('1.0.63-preview', '1.0.63')).toBe(-1)
+    expect(compareNumericSemver('1.0.63', '1.0.63-preview')).toBe(1)
+    expect(compareNumericSemver('1.0.63-preview', '1.0.63-preview.2')).toBe(-1)
+    expect(compareNumericSemver('1.0.63-preview.2', '1.0.63-preview.10')).toBe(-1)
+    expect(compareNumericSemver('1.0.63-1', '1.0.63-alpha')).toBe(-1)
+    expect(compareNumericSemver('1.0.63-alpha', '1.0.63-beta')).toBe(-1)
+    expect(compareNumericSemver('v1.0.63-preview+build.1', '1.0.63-preview+build.2')).toBe(0)
     expect(compareNumericSemver('v1.0.64-preview', '1.0.63')).toBe(1)
     expect(compareNumericSemver('1.0.62-preview', '1.0.63')).toBe(-1)
+    expect(compareNumericSemver('1.0.63-', '1.0.63')).toBeUndefined()
+    expect(compareNumericSemver('1..2', '1.0.2')).toBeUndefined()
+    expect(isNewerVersion('1.0.63', '1.0.63-preview')).toBe(true)
+    expect(isNewerVersion('1.0.63-preview.2', '1.0.63-preview')).toBe(true)
     expect(isNewerVersion('1.0.64-preview', '1.0.63')).toBe(true)
     expect(isNewerVersion('1.0.63-preview', '1.0.63')).toBe(false)
   })

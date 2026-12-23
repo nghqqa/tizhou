@@ -514,12 +514,14 @@ function AppShell(): React.JSX.Element {
     if (offline && capabilities.offlinePacks) {
       return (
         <div className="app-shell is-offline">
-          <OfflineBootScreen
-            onRetry={() => {
-              if (!useAuthStore.getState().ai) void useAuthStore.getState().refresh()
-              void initialize()
-            }}
-          />
+          <RouteErrorBoundary key="offline-boot">
+            <OfflineBootScreen
+              onRetry={() => {
+                if (!useAuthStore.getState().ai) void useAuthStore.getState().refresh()
+                void initialize()
+              }}
+            />
+          </RouteErrorBoundary>
           {toast && (
             <div className="global-toast" role="status" aria-live="polite" onClick={clearToast}>
               {toast}

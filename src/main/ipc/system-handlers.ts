@@ -1,6 +1,7 @@
 import { existsSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { dialog, shell } from 'electron'
+import { validateObsidianExecutable } from '../services/integrations'
 import { isWithin } from '../utils/common'
 import type { IpcContext, IpcHandlerMap } from './types'
 
@@ -75,7 +76,17 @@ export function createSystemHandlers(ctx: IpcContext): Pick<IpcHandlerMap, Syste
     },
     'runtime.status': () => diagnostics.runtimeStatus(),
     'integration.get': () => integrations.getConfig(),
-    'integration.save': (params) => integrations.saveConfig(params),
+    'integration.save': (params) => {
+      const patch = {
+        ...(params.obsidianVaultPath !== undefined
+          ? { obsidianVaultPath: params.obsidianVaultPath }
+          : {}),
+        ...(params.obsidianExecutable !== undefined
+          ? { obsidianExecutable: validateObsidianExecutable(params.obsidianExecutable) }
+          : {})
+      }
+      return integrations.saveConfig(patch)
+    },
     'integration.openObsidian': () => integrations.openObsidian(),
     'obsidian.backups': () => integrations.listObsidianBackups(),
     'obsidian.backup': () => integrations.createObsidianBackup(),

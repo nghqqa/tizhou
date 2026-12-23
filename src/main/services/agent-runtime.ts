@@ -45,6 +45,7 @@ function truncateToolOutput(raw: string): string {
 
 export class AgentRuntime {
   private readonly cancelledIds = new Set<string>()
+  private readonly activeRequestIds = new Set<string>()
   private readonly database: DatabaseService
   private readonly study: StudyService
   private readonly ai: AiService
@@ -61,6 +62,14 @@ export class AgentRuntime {
     return this.ai.cancelStream(requestId)
   }
 
+  dispose(): void {
+    for (const requestId of this.activeRequestIds) {
+      this.cancelledIds.add(requestId)
+      this.ai.cancelStream(requestId)
+    }
+    this.activeRequestIds.clear()
+  }
+
   executeAction(proposal: AgentActionProposal): AgentActionExecuteResult {
     return executeApprovedAction(proposal, {
       database: this.database,
@@ -73,6 +82,7 @@ export class AgentRuntime {
     emit: (event: AgentStreamEvent) => void
   ): Promise<AgentRunResult> {
     const { requestId } = input
+    this.activeRequestIds.add(requestId)
     const toolSteps: AgentToolStep[] = []
     const proposals: AgentActionProposal[] = []
     const nativeDefinitions = AGENT_TOOLS.map((item) => item.definition)
@@ -359,6 +369,7 @@ export class AgentRuntime {
       emit({ requestId, type: 'error', error: message })
       throw error
     } finally {
+      this.activeRequestIds.delete(requestId)
       this.cancelledIds.delete(requestId)
     }
   }
