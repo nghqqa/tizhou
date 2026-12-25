@@ -168,6 +168,11 @@ server {
         proxy_read_timeout 30s;
     }
 
+    # 避免未知文本/配置/脚本后缀回落到 index.html 产生 Soft 404
+    location ~* \.(?:txt|xml|json|js|mjs|css|map)$ {
+        try_files $uri =404;
+    }
+
     # 官网单页站点回退
     location / {
         try_files $uri $uri/ /index.html;

@@ -1,48 +1,84 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { release } from './src/release'
+import { FAQ } from './src/faq'
 
-// OG / 分享标签与 JSON-LD：统一从 release.ts 读取唯一数据源，在 dev/build 时注入 index.html
+const SITE_TITLE = '题舟 Tizhou · 安静高效的开源考公学习工作台'
+const SITE_DESCRIPTION =
+  '打开浏览器就能刷 7 万+ 真题，手机电脑进度同步；桌面版支持把 PDF 题本转成题库，断网也能学。免费开源，无广告无会员。'
+
+// OG / 分享标签与 JSON-LD：统一从 release.ts 与 faq.ts 读取唯一数据源，在 dev/build 时注入 index.html
 function injectSocialMeta(): Plugin {
   const ogTags = [
     `<meta property="og:type" content="website" />`,
+    `<meta property="og:locale" content="zh_CN" />`,
     `<meta property="og:site_name" content="题舟 Tizhou" />`,
-    `<meta property="og:title" content="题舟 Tizhou · 安静高效的开源考公学习工作台" />`,
-    `<meta property="og:description" content="打开浏览器就能刷 7 万+ 真题，手机电脑进度同步；桌面版支持把 PDF 题本转成题库，断网也能学。免费开源，无广告无会员。" />`,
+    `<meta property="og:title" content="${SITE_TITLE}" />`,
+    `<meta property="og:description" content="${SITE_DESCRIPTION}" />`,
     `<meta property="og:url" content="${release.siteUrl}/" />`,
     `<meta property="og:image" content="${release.siteUrl}/og-image.jpg" />`,
     `<meta property="og:image:width" content="1200" />`,
     `<meta property="og:image:height" content="630" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:title" content="${SITE_TITLE}" />`,
+    `<meta name="twitter:description" content="${SITE_DESCRIPTION}" />`,
+    `<meta name="twitter:image" content="${release.siteUrl}/og-image.jpg" />`,
     `<link rel="canonical" href="${release.siteUrl}/" />`
   ].join('\n    ')
 
-  const jsonLd = JSON.stringify(
+  const fileSize = release.asset.sizeHint.replace(/^约\s*/, '').trim()
+  const graph = [
     {
-      '@context': 'https://schema.org',
       '@type': 'SoftwareApplication',
-      name: '题舟 Tizhou（砺知考公工作台）',
+      name: '题舟 Tizhou',
+      alternateName: ['Tizhou', '题舟考公学习工作台'],
+      description: SITE_DESCRIPTION,
       url: `${release.siteUrl}/`,
       image: `${release.siteUrl}/og-image.jpg`,
+      inLanguage: 'zh-CN',
       softwareVersion: release.version,
-      fileSize: '108 MB',
+      fileSize,
       operatingSystem: 'Windows 10, Windows 11, Android 8.0+, Web',
       applicationCategory: 'EducationalApplication',
       license: 'https://opensource.org/licenses/MIT',
       codeRepository: 'https://github.com/nghqqa/tizhou',
       downloadUrl: release.directDownload.url,
+      sameAs: ['https://github.com/nghqqa/tizhou', 'https://cnb.cool/nghqqa/tizhou'],
+      author: {
+        '@type': 'Person',
+        name: 'nghqqa',
+        url: 'https://github.com/nghqqa'
+      },
       isAccessibleForFree: true,
       offers: {
         '@type': 'Offer',
         price: '0',
-        priceCurrency: 'USD'
+        priceCurrency: 'CNY'
       },
       featureList: [
-        '网页版免安装直刷 7 万+ 真题与方法文档，支持离线题包',
+        '网页版免安装直刷 7 万+ 真题与 228 篇方法文档，支持离线题包',
         'Windows 桌面版支持本地离线刷题与 PDF 题本一键转题库',
         'Android 预览版与网页端进度互通',
-        '免费开源，无广告、无会员、无遥测'
+        '免费开源（MIT），无广告、无会员、无遥测'
       ]
+    },
+    {
+      '@type': 'FAQPage',
+      mainEntity: FAQ.map((item) => ({
+        '@type': 'Question',
+        name: item.q,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: item.a
+        }
+      }))
+    }
+  ]
+
+  const jsonLd = JSON.stringify(
+    {
+      '@context': 'https://schema.org',
+      '@graph': graph
     },
     null,
     2
@@ -58,10 +94,7 @@ function injectSocialMeta(): Plugin {
     transformIndexHtml: {
       order: 'pre',
       handler(html) {
-        return html
-          .replace('<!--OGMETA-->__PLACEHOLDER__', ogTags)
-          .replace('<!--OGMETA-->', ogTags)
-          .replace('<!--JSONLD-->', jsonLdTag)
+        return html.replace('<!--OGMETA-->', ogTags).replace('<!--JSONLD-->', jsonLdTag)
       }
     }
   }

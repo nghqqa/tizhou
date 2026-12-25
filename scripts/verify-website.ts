@@ -89,16 +89,29 @@ for (const ref of bundle.match(/screenshots\/[\w.-]+\.webp/g) ?? []) {
   if (!existsSync(join(DIST, ref))) fail(`bundle 引用的图片不存在：${ref}`)
 }
 
-// OG / robots / sitemap 一致性
+// OG / robots / sitemap / llms.txt / JSON-LD 一致性
 const indexHtml = readFileSync(join(DIST, 'index.html'), 'utf8')
 if (!indexHtml.includes(`content="${siteUrl}/og-image.jpg"`))
   fail('dist/index.html 缺少 og:image 或地址不符')
 if (!indexHtml.includes(`<meta property="og:title"`)) fail('dist/index.html 缺少 og:title')
+if (!indexHtml.includes(`<meta property="og:locale" content="zh_CN"`))
+  fail('dist/index.html 缺少 og:locale')
+if (!indexHtml.includes(`<meta name="twitter:image"`)) fail('dist/index.html 缺少 twitter:image')
 if (!indexHtml.includes('rel="canonical"')) fail('dist/index.html 缺少 canonical')
+if (!indexHtml.includes('"@type": "FAQPage"')) fail('dist/index.html 缺少 FAQPage JSON-LD')
+if (!indexHtml.includes('"sameAs"')) fail('dist/index.html 缺少 SoftwareApplication sameAs')
+if (indexHtml.includes('砺知')) fail('dist/index.html 仍残留旧品牌名「砺知」')
 const robots = readFileSync(join(DIST, 'robots.txt'), 'utf8')
 if (!robots.includes(`Sitemap: ${siteUrl}/sitemap.xml`)) fail('robots.txt 的 Sitemap 地址不符')
 const sitemap = readFileSync(join(DIST, 'sitemap.xml'), 'utf8')
 if (!sitemap.includes(`<loc>${siteUrl}/</loc>`)) fail('sitemap.xml 的 loc 地址不符')
+const llmsPath = join(DIST, 'llms.txt')
+if (!existsSync(llmsPath)) fail('dist/ 缺少 llms.txt')
+else {
+  const llms = readFileSync(llmsPath, 'utf8')
+  if (!llms.includes('# 题舟 Tizhou') || !llms.includes(`${siteUrl}/app/`))
+    fail('dist/llms.txt 缺少品牌标题或在线刷题入口')
+}
 if (indexHtml.includes('<!--OGMETA-->')) fail('index.html 的 OG 占位符未被替换')
 
 console.log(`[verify] 静态检查完成：扫描 ${checkedFiles} 个文本文件，5 张截图与引用完整性已核对`)
