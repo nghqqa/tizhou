@@ -17,12 +17,15 @@ function injectSocialMeta(): Plugin {
     `<meta property="og:description" content="${SITE_DESCRIPTION}" />`,
     `<meta property="og:url" content="${release.siteUrl}/" />`,
     `<meta property="og:image" content="${release.siteUrl}/og-image.jpg" />`,
+    `<meta property="og:image:type" content="image/jpeg" />`,
     `<meta property="og:image:width" content="1200" />`,
     `<meta property="og:image:height" content="630" />`,
+    `<meta property="og:image:alt" content="${SITE_TITLE}" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:title" content="${SITE_TITLE}" />`,
     `<meta name="twitter:description" content="${SITE_DESCRIPTION}" />`,
     `<meta name="twitter:image" content="${release.siteUrl}/og-image.jpg" />`,
+    `<meta name="twitter:image:alt" content="${SITE_TITLE}" />`,
     `<link rel="canonical" href="${release.siteUrl}/" />`
   ].join('\n    ')
 
