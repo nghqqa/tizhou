@@ -55,7 +55,7 @@ server {
     # 与前端仓库解耦；仓库内静态代码本身不含第三方埋点。
 
     # 带哈希指纹的官网构建产物：强缓存（子块使用 add_header 时需重复安全响应头，避免 Nginx 丢弃继承头）
-    location /assets/ {
+    location ^~ /assets/ {
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
         add_header X-Content-Type-Options "nosniff" always;
@@ -168,8 +168,15 @@ server {
         proxy_read_timeout 30s;
     }
 
-    # 避免未知文本/配置/脚本后缀回落到 index.html 产生 Soft 404
+    # 避免未知文本/配置/脚本后缀回落到 index.html 产生 Soft 404；robots/sitemap/llms 显式 UTF-8
     location ~* \.(?:txt|xml|json|js|mjs|css|map)$ {
+        charset utf-8;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Cache-Control "public, max-age=3600";
         try_files $uri =404;
     }
 
