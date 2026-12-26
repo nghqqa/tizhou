@@ -1,5 +1,13 @@
 # 更新日志
 
+## 1.0.65 - 2026-12-26
+
+### 核心服务与高频页面模块化重构、官网 SEO/GEO 与部署规范收口
+
+- **主进程核心服务模块化拆分（`ai/`、`question-import/`、`public-bank/`、`db/`）**：将 `ai.ts`、`question-import.ts`、`public-bank-import.ts`、`question-repo.ts` 四个大单文件按职责拆分为网络/协议/工具调用、行清洗/客观题/申论/合并、清单校验/断点续传、缓存/Vault 读写/题目查询/试卷矩阵等独立高内聚模块，原入口统一保留兼容导出，跨端边界与服务端白名单零破坏。
+- **练习与模考前端页面组件解耦（`practice/`、`exam/`）**：从 `Trainer.tsx` 拆出 `TrainerHeader.tsx`、`TrainerAnswerPanel.tsx`、`TrainerMobileOverlays.tsx`，从 `ExamRunPage.tsx` 拆出 `ExamTimers.tsx`、`ExamChrome.tsx`，降低单文件复杂度并完整保留桌面端与移动端交互、计时隔离与快捷键体验。
+- **官网 SEO/GEO 与 Nginx 规范对齐（`website/`）**：补充 `robots` meta、OG/Twitter 图片 `alt`/`type`、FAQPage JSON-LD 与 `llms.txt`，同步对齐 `nginx.conf.example` 静态资源与防软 404 规则。
+
 ## 1.0.64 - 2026-12-23
 
 ### 全仓隐形 Bug 修复、多端安全加固、性能优化与工程基建收口
