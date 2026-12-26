@@ -1656,3 +1656,70 @@ mark.tz-hl-red {
     grid-template-columns: 1fr;
   }
 }
+
+.related-knowledge-bar {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--tz-border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.related-knowledge-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tz-ink-3);
+  flex-shrink: 0;
+}
+
+.related-knowledge-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.related-knowledge-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--tz-border);
+  background: var(--tz-surface-2);
+  color: var(--tz-ink-2);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.related-knowledge-chip:hover {
+  border-color: var(--tz-vermillion-border);
+  background: var(--tz-vermillion-bg);
+  color: var(--tz-vermillion);
+}
+
+.related-knowledge-kind {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tz-ink-3);
+}
+
+.related-knowledge-chip:hover .related-knowledge-kind {
+  color: var(--tz-vermillion);
+}
+
+.ai-explain-mode-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}

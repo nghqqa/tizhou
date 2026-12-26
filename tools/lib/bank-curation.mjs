@@ -459,8 +459,10 @@ export function classifyXingceSubcategory(item) {
   const optsJson = JSON.stringify(item.options ?? [])
   const tags = Array.isArray(item.tags) ? item.tags.join('|') : ''
 
-  // 政治理论独立保留
+  // 政治理论独立保留；2025+ 国省考新大纲下原「常识判断-政治常识」统一升级为独立「政治理论」模块
+  const year = Number(item.year ?? 0)
   if (cur === '政治理论') return '政治理论'
+  if (year >= 2025 && cur === '常识判断-政治常识') return '政治理论'
 
   // 资料分析（去除增长分析(1)/表格分析(1)/综合分析等碎片差异，避免拆碎 5 题套）
   if (cur === '资料分析' || cur.startsWith('资料分析-')) return '资料分析'
@@ -614,7 +616,7 @@ export function classifyXingceSubcategory(item) {
         comb
       )
     ) {
-      return '常识判断-政治常识'
+      return year >= 2025 ? '政治理论' : '常识判断-政治常识'
     }
     if (
       /经济/.test(tags) ||

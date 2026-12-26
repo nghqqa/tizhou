@@ -335,4 +335,34 @@ describe('tools/lib/bank-curation 零成本扩容精修逻辑', () => {
     expect(second.stats.categoryUpdated).toBe(0)
     expect(second.stats.difficultyUpdated).toBe(0)
   })
+
+  it('classifyXingceSubcategory 按国考新大纲将 2025+ 政治常识升级为独立政治理论，保留 2024 及以前旧分类', () => {
+    expect(
+      classifyXingceSubcategory({
+        subject: 'xingce',
+        year: 2026,
+        category: '常识判断-政治常识',
+        stem: '习近平总书记强调，必须坚持自信自立。',
+        explanation: '本题考查政治常识。'
+      })
+    ).toBe('政治理论')
+    expect(
+      classifyXingceSubcategory({
+        subject: 'xingce',
+        year: 2025,
+        category: '常识判断',
+        stem: '关于马克思主义政治经济学，下列说法正确的是：',
+        explanation: '本题考查政治常识。'
+      })
+    ).toBe('政治理论')
+    expect(
+      classifyXingceSubcategory({
+        subject: 'xingce',
+        year: 2024,
+        category: '常识判断-政治常识',
+        stem: '习近平总书记强调推进中国式现代化。',
+        explanation: '本题考查政治常识。'
+      })
+    ).toBe('常识判断-政治常识')
+  })
 })

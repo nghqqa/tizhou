@@ -1,12 +1,39 @@
 import { Button, Field, Select, Spinner, Textarea } from '@fluentui/react-components'
 import { NotePencilIcon, RobotIcon, StopIcon } from '@phosphor-icons/react'
 import type { AttemptResult, PracticeSession, Question } from '@shared/contracts'
+import type { WrongQuestionExplainStyle } from '@shared/prompts'
 import { WRONG_CAUSE_OPTIONS } from '@shared/study-constants'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { QuestionNavigatorGrid } from '../../components/QuestionNavigatorGrid'
 import { Section } from '../../components/ui'
 import type { SessionResult } from './constants'
 import { SimilarQuestionsCard } from './SimilarQuestionsCard'
+
+const EXPLAIN_STYLE_OPTIONS: Array<{
+  key: WrongQuestionExplainStyle
+  label: string
+  hint: string
+  actionLabel: string
+}> = [
+  {
+    key: 'step-by-step',
+    label: '分步精讲',
+    hint: '按考点定位、逻辑链、错项排雷、下次第一步动作四步拆解',
+    actionLabel: '分步精讲本题'
+  },
+  {
+    key: 'socratic',
+    label: '苏格拉底引导',
+    hint: '不直接剧透全过程，用 1–2 个关键问题引导自己看破陷阱',
+    actionLabel: '苏格拉底引导思考'
+  },
+  {
+    key: 'concise',
+    label: '极速要点',
+    hint: '3 条以内短句直给核心依据与避坑口诀',
+    actionLabel: '极速要点总结'
+  }
+]
 
 interface TrainerSidebarProps {
   questions: Question[]
@@ -28,11 +55,13 @@ interface TrainerSidebarProps {
   similar: Question[]
   onAppendSimilar: (items: Question[]) => void
   aiCanAsk: boolean
+  aiExplainStyle: WrongQuestionExplainStyle
+  onAiExplainStyleChange: (style: WrongQuestionExplainStyle) => void
   aiExplanation: string
   aiBusy: boolean
-  onAskAi: () => void
+  onAskAi: (style?: WrongQuestionExplainStyle) => void
   onCancelAi: () => void
-  onNavigateToAi: (questionId: string) => void
+  onNavigateToAi: (questionId: string, style?: WrongQuestionExplainStyle) => void
   onJumpTo: (questionIndex: number) => void
   /** 移动端传 true：答题卡挪进贴底操作栏的「题卡」抽屉，侧栏不再重复渲染 */
   hideNavigator?: boolean
@@ -57,6 +86,8 @@ export function TrainerSidebar({
   similar,
   onAppendSimilar,
   aiCanAsk,
+  aiExplainStyle,
+  onAiExplainStyleChange,
   aiExplanation,
   aiBusy,
   onAskAi,
@@ -69,6 +100,8 @@ export function TrainerSidebar({
   const isWrongSubmitted = Boolean(
     (result && !result.correct) || (currentRecord && !currentRecord.result.correct)
   )
+  const activeStyleOption =
+    EXPLAIN_STYLE_OPTIONS.find((item) => item.key === aiExplainStyle) ?? EXPLAIN_STYLE_OPTIONS[0]!
 
   return (
     <div className="side-stack">
@@ -135,6 +168,22 @@ export function TrainerSidebar({
       )}
       {result && aiCanAsk && (
         <Section title="AI 深讲" description="白名单上下文：当前题、材料、你的答案与官方解析。">
+          <div className="ai-explain-mode-row" role="tablist" aria-label="AI 讲解模式">
+            {EXPLAIN_STYLE_OPTIONS.map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                role="tab"
+                aria-selected={aiExplainStyle === option.key}
+                className={`doc-filter-chip${aiExplainStyle === option.key ? ' is-active' : ''}`}
+                title={option.hint}
+                disabled={aiBusy}
+                onClick={() => onAiExplainStyleChange(option.key)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
           {aiBusy ? (
             <div className="ai-stream-panel">
               {aiExplanation ? (
@@ -163,14 +212,14 @@ export function TrainerSidebar({
             <>
               <MarkdownContent content={aiExplanation} />
               <div className="button-row" style={{ marginTop: 10 }}>
-                <Button size="small" appearance="subtle" onClick={onAskAi}>
-                  重新深讲
+                <Button size="small" appearance="subtle" onClick={() => onAskAi(aiExplainStyle)}>
+                  按「{activeStyleOption.label}」重新深讲
                 </Button>
                 <Button
                   size="small"
                   appearance="subtle"
                   icon={<RobotIcon />}
-                  onClick={() => onNavigateToAi(current.id)}
+                  onClick={() => onNavigateToAi(current.id, aiExplainStyle)}
                 >
                   带本题去 AI 助教继续追问
                 </Button>
@@ -178,11 +227,13 @@ export function TrainerSidebar({
             </>
           ) : (
             <div className="button-row">
-              <Button onClick={onAskAi}>解释本题易错点</Button>
+              <Button onClick={() => onAskAi(aiExplainStyle)}>
+                {activeStyleOption.actionLabel}
+              </Button>
               <Button
                 appearance="subtle"
                 icon={<RobotIcon />}
-                onClick={() => onNavigateToAi(current.id)}
+                onClick={() => onNavigateToAi(current.id, aiExplainStyle)}
               >
                 去助教追问
               </Button>

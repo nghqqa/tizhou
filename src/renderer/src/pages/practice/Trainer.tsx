@@ -17,7 +17,11 @@ import type {
   QuestionFacets,
   Subject
 } from '@shared/contracts'
-import { composeWrongQuestionPrompt, taskDataEnvelope } from '@shared/prompts'
+import {
+  composeWrongQuestionPrompt,
+  taskDataEnvelope,
+  type WrongQuestionExplainStyle
+} from '@shared/prompts'
 import { isAnswerCorrect } from '@shared/study-constants'
 import { invoke } from '../../api'
 import { HighlightableMaterial, type HighlightColor } from '../../components/HighlightableMaterial'
@@ -134,6 +138,7 @@ export function Trainer({
   const [summaryComplete, setSummaryComplete] = useState(false)
   const [similar, setSimilar] = useState<Question[]>([])
   const [aiExplanation, setAiExplanation] = useState('')
+  const [aiExplainStyle, setAiExplainStyle] = useState<WrongQuestionExplainStyle>('step-by-step')
   const [aiBusy, setAiBusy] = useState(false)
   const [summaryOnlyWrong, setSummaryOnlyWrong] = useState(false)
   const reading = useReadingTypography()
@@ -952,8 +957,9 @@ export function Trainer({
     }
   }
 
-  async function askAiAboutCurrent(): Promise<void> {
+  async function askAiAboutCurrent(overrideStyle?: WrongQuestionExplainStyle): Promise<void> {
     if (!current || !result || aiBusy) return
+    const style = overrideStyle ?? aiExplainStyle
     const targetQuestionId = current.id
     aiStreamCancelRef.current?.()
     setAiBusy(true)
@@ -968,7 +974,8 @@ export function Trainer({
               role: 'system',
               content: composeWrongQuestionPrompt({
                 subject: current.subject,
-                category: current.category
+                category: current.category,
+                style
               })
             },
             {
@@ -1537,15 +1544,22 @@ export function Trainer({
         similar={similar}
         onAppendSimilar={(items) => void appendSimilarQuestions(items)}
         aiCanAsk={ai.hasApiKey || ai.provider === 'ollama' || ai.provider === 'lmstudio'}
+        aiExplainStyle={aiExplainStyle}
+        onAiExplainStyleChange={(nextStyle) => {
+          cancelRapidAdvance()
+          setAiExplainStyle(nextStyle)
+        }}
         aiExplanation={aiExplanation}
         aiBusy={aiBusy}
-        onAskAi={() => {
+        onAskAi={(style) => {
           cancelRapidAdvance()
-          void askAiAboutCurrent()
+          void askAiAboutCurrent(style)
         }}
         onCancelAi={() => aiStreamCancelRef.current?.()}
-        onNavigateToAi={(questionId) =>
-          navigate(`/ai?questionId=${encodeURIComponent(questionId)}`)
+        onNavigateToAi={(questionId, style) =>
+          navigate(
+            `/ai?questionId=${encodeURIComponent(questionId)}${style === 'socratic' ? '&mode=socratic' : ''}`
+          )
         }
         onJumpTo={(questionIndex) => void jumpTo(questionIndex)}
         hideNavigator={mobile}

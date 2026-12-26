@@ -86,6 +86,7 @@ export function AiPage(): React.JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams()
   const mobile = useMobileShell()
   const requestedQuestionId = searchParams.get('questionId') ?? ''
+  const requestedMode = searchParams.get('mode') ?? ''
   const ai = useAppStore((state) => state.data!.ai)
   const showToast = useAppStore((state) => state.showToast)
   const refreshDashboard = useAppStore((state) => state.refreshDashboard)
@@ -221,7 +222,11 @@ export function AiPage(): React.JSX.Element {
         setMessages([])
         setContextQuestion(q)
         setShowContextDetail(true)
-        setInput('请帮我拆解这道题的解题思路和最容易掉进去的干扰项陷阱。')
+        setInput(
+          requestedMode === 'socratic'
+            ? '请用苏格拉底引导方式帮我一步步重做这道题：先不要直接给出完整解析，用 1–2 个关键问题引导我自己找出切入点和错项陷阱。'
+            : '请帮我拆解这道题的解题思路和最容易掉进去的干扰项陷阱。'
+        )
         setSearchParams({}, { replace: true })
       })
       .catch(() => {
@@ -230,7 +235,7 @@ export function AiPage(): React.JSX.Element {
     return () => {
       cancelled = true
     }
-  }, [requestedQuestionId, setSearchParams])
+  }, [requestedQuestionId, requestedMode, setSearchParams])
 
   useEffect(() => {
     if (!stickToBottomRef.current) return

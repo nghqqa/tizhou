@@ -84,8 +84,9 @@ export function computeReviewSchedule(params: {
   }
 }
 
-/** 行测考场五大模块标准作答顺序 */
+/** 行测考场六大模块标准作答顺序（对齐 2025+ 国省考新大纲：政治理论独立第一模块） */
 export const XINGCE_MODULE_ORDER = [
+  '政治理论',
   '常识判断',
   '言语理解与表达',
   '数量关系',
@@ -105,20 +106,20 @@ export const XINGCE_ORDER_PRESETS: readonly XingceOrderPreset[] = [
   {
     id: 'default',
     label: '卷面默认',
-    description: '按标准行测卷面模块顺序作答',
-    order: ['常识判断', '言语理解与表达', '数量关系', '判断推理', '资料分析']
+    description: '按新大纲标准行测卷面六大模块顺序作答',
+    order: ['政治理论', '常识判断', '言语理解与表达', '数量关系', '判断推理', '资料分析']
   },
   {
     id: 'high-roi',
     label: '稳分优先',
-    description: '先做高分值密度的资料/判断/言语，数量留最后选做',
-    order: ['常识判断', '资料分析', '判断推理', '言语理解与表达', '数量关系']
+    description: '先快答政治理论与常识，再做高分值密度的资料/判断/言语，数量留最后选做',
+    order: ['政治理论', '常识判断', '资料分析', '判断推理', '言语理解与表达', '数量关系']
   },
   {
     id: 'verbal-first',
     label: '文字热身',
-    description: '先用言语/判断进入状态，再攻资料分析，数量放最后',
-    order: ['言语理解与表达', '判断推理', '资料分析', '常识判断', '数量关系']
+    description: '先用言语/判断进入状态，再攻资料分析，政治/常识与数量放后',
+    order: ['言语理解与表达', '判断推理', '资料分析', '政治理论', '常识判断', '数量关系']
   }
 ]
 
@@ -142,10 +143,12 @@ export function normalizeXingceModule(category: string): string {
   ) {
     return '言语理解与表达'
   }
+  if (name === '政治理论' || name.startsWith('政治理论') || /^(?:马克思主义|习近平)/.test(name)) {
+    return '政治理论'
+  }
   if (
-    name === '政治理论' ||
     name === '常识判断' ||
-    /^(?:常识|政治常识|法律常识|经济常识|科技常识|人文常识|地理常识|历史常识|管理常识|公文常识|时事政治|马克思主义|习近平)/.test(
+    /^(?:常识|政治常识|法律常识|经济常识|科技常识|人文常识|地理常识|历史常识|管理常识|公文常识|时事政治)/.test(
       name
     )
   ) {
@@ -190,9 +193,6 @@ export function expandCategoryAliases(category: string): string[] {
   const raw = String(category ?? '').trim()
   if (raw === '言语理解与表达' || raw === '言语理解') {
     return ['言语理解与表达', '言语理解']
-  }
-  if (raw === '常识判断' || raw === '政治理论') {
-    return ['常识判断', '政治理论']
   }
   return raw ? [raw] : []
 }
@@ -367,6 +367,16 @@ export interface ExamPreset {
 /** 高频限时专项冲刺与国省考仿真配比预设 */
 export const EXAM_PRESETS: readonly ExamPreset[] = [
   {
+    id: 'zhengzhi-sprint',
+    name: '政治理论限时冲刺',
+    badge: '20 题 · 12 分钟',
+    description: '对标国考新大纲第一模块，均题 35 秒内快准作答',
+    subject: 'xingce',
+    durationMinutes: 12,
+    questionCount: 20,
+    categoryQuotas: [{ category: '政治理论', count: 20 }]
+  },
+  {
     id: 'ziliao-sprint',
     name: '资料分析限时冲刺',
     badge: '20 题 · 25 分钟',
@@ -410,15 +420,16 @@ export const EXAM_PRESETS: readonly ExamPreset[] = [
     id: 'guokao-130',
     name: '国考地市仿真配比',
     badge: '130 题 · 120 分钟',
-    description: '常识 20 · 言语 40 · 数量 10 · 判断 40 · 资料 20（4 套连续）',
+    description: '政治理论 20 · 常识 15 · 言语 30 · 数量 10 · 判断 35 · 资料 20（4 套连续）',
     subject: 'xingce',
     durationMinutes: 120,
     questionCount: 130,
     categoryQuotas: [
-      { category: '常识判断', count: 20 },
-      { category: '言语理解与表达', count: 40 },
+      { category: '政治理论', count: 20 },
+      { category: '常识判断', count: 15 },
+      { category: '言语理解与表达', count: 30 },
       { category: '数量关系', count: 10 },
-      { category: '判断推理', count: 40 },
+      { category: '判断推理', count: 35 },
       { category: '资料分析', count: 20 }
     ]
   },
@@ -426,15 +437,16 @@ export const EXAM_PRESETS: readonly ExamPreset[] = [
     id: 'shengkao-120',
     name: '省考联考仿真配比',
     badge: '120 题 · 120 分钟',
-    description: '常识 20 · 言语 35 · 数量 10 · 判断 35 · 资料 20（4 套连续）',
+    description: '政治理论 15 · 常识 15 · 言语 30 · 数量 10 · 判断 30 · 资料 20（4 套连续）',
     subject: 'xingce',
     durationMinutes: 120,
     questionCount: 120,
     categoryQuotas: [
-      { category: '常识判断', count: 20 },
-      { category: '言语理解与表达', count: 35 },
+      { category: '政治理论', count: 15 },
+      { category: '常识判断', count: 15 },
+      { category: '言语理解与表达', count: 30 },
       { category: '数量关系', count: 10 },
-      { category: '判断推理', count: 35 },
+      { category: '判断推理', count: 30 },
       { category: '资料分析', count: 20 }
     ]
   }

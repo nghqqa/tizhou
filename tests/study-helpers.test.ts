@@ -285,10 +285,11 @@ describe('study-helpers（专项练习 / 模考筛选联动）', () => {
     expect(reconcileCategory('', names)).toBe('')
     // 过期筛选返回空列表时，二级分类同样失去父模块支撑
     expect(reconcileCategory('判断推理-图形推理', [])).toBe('')
-    // 既有行为：精确命中保留，别名切换为列表里的写法
+    // 既有行为：精确命中保留，别名切换为列表里的写法；政治理论独立为一级模块，不再退回常识判断
     expect(reconcileCategory('判断推理', names)).toBe('判断推理')
     expect(reconcileCategory('言语理解', names)).toBe('言语理解与表达')
-    expect(reconcileCategory('政治理论', ['常识判断'])).toBe('常识判断')
+    expect(reconcileCategory('政治理论', ['政治理论', '常识判断'])).toBe('政治理论')
+    expect(reconcileCategory('政治理论', ['常识判断'])).toBe('')
   })
 
   it('withCurrentCategoryOption：当前模块不在列表里时补临时项，保证受控 select 有对应 option', () => {

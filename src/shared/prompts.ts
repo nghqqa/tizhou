@@ -348,9 +348,35 @@ explanation 必须依次包含：考点识别、关键条件、完整求解或�
 6. **按需查阅方法库**：当用户询问具体模块的解题套路、速算技巧、考场答题顺序、数量关系取舍或申论写作框架时，先调用 \`lookup_method_guide\` 获取对应模块结构化方法，再结合本机真实错题/模考数据给出个性化建议。`
 } as const
 
-export function composeWrongQuestionPrompt(input: { subject?: string; category?: string }): string {
+export type WrongQuestionExplainStyle = 'step-by-step' | 'socratic' | 'concise'
+
+const WRONG_QUESTION_STYLE_ADDONS: Record<WrongQuestionExplainStyle, string> = {
+  'step-by-step': `## 本次讲解模式：分步精讲（结构化四步）
+严格按以下四个小节由浅入深输出，每节控制在 2–4 句，避免冗长灌输：
+1. **一句话考点定位**：直接点出本题所考的核心题型、公式或判断规律。
+2. **正确项逻辑链**：按“找条件 → 推导/排错 → 锁定答案”分步展开，每步可复核。
+3. **我的错项排雷**：明确指出考生所选答案与正确路径第一次分叉的具体原因。
+4. **下次第一步动作**：给出一句下次遇到同类题时立刻执行的审题或速算动作。`,
+  socratic: `## 本次讲解模式：苏格拉底引导（启发式追问）
+你的目标是帮助考生自己看破陷阱，而不是直接把完整推演喂给考生：
+1. **不要直接铺陈完整解题过程**：允许确认方向是否偏离，但保留最终推导的最后一步留给考生自己完成。
+2. **定位关键分叉点**：用 1 句话点出题干或材料中考生最可能忽略的关键条件（如转折词、限定主体、时间口径、图形特征）。
+3. **抛出 1–2 个递进引导问题**：问题必须具体、可立刻作答，引导考生顺着问题自己排除错项、锁定正确项。
+4. **附 1 条极简提示（Hint）**：放在末尾，控制在 1 句话内，方便考生卡壳时借助提示继续追问。`,
+  concise: `## 本次讲解模式：极速要点
+用不超过 3 条短句输出（总字数控制在 180 字内）：① 核心考点与答案依据；② 错项最致命的偏差；③ 一句话避坑口诀。`
+}
+
+export function composeWrongQuestionPrompt(input: {
+  subject?: string
+  category?: string
+  style?: WrongQuestionExplainStyle
+}): string {
+  const parts: string[] = [FEATURE_PROMPTS.wrongQuestion]
+  if (input.style) parts.push(WRONG_QUESTION_STYLE_ADDONS[input.style])
   const addon = buildModuleExplainAddon(input)
-  return addon ? `${FEATURE_PROMPTS.wrongQuestion}\n\n${addon}` : FEATURE_PROMPTS.wrongQuestion
+  if (addon) parts.push(addon)
+  return parts.join('\n\n')
 }
 
 export function composeChatPrompt(input: {

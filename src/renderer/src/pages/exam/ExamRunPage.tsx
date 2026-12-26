@@ -60,7 +60,15 @@ const MODULE_ORDER_CODEC = {
   parse: (raw: string): string[] => {
     try {
       const parsed = JSON.parse(raw)
-      return Array.isArray(parsed) ? parsed.map(String) : [...XINGCE_MODULE_ORDER]
+      if (!Array.isArray(parsed)) return [...XINGCE_MODULE_ORDER]
+      const list = parsed.map(String)
+      // 兼容旧版五大模块存档：自动将独立出来的「政治理论」补齐到「常识判断」之前
+      if (!list.includes('政治理论') && list.includes('常识判断')) {
+        const next = [...list]
+        next.splice(next.indexOf('常识判断'), 0, '政治理论')
+        return next
+      }
+      return list
     } catch {
       return [...XINGCE_MODULE_ORDER]
     }

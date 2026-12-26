@@ -1,6 +1,7 @@
 import { Button } from '@fluentui/react-components'
 import type { AttemptResult, Question } from '@shared/contracts'
 import { MarkdownContent } from '../../components/MarkdownContent'
+import { RelatedKnowledgeLinks } from '../../components/RelatedKnowledgeLinks'
 import { formatMaterialSource } from '../../services/study-helpers'
 
 export const REVIEW_RATING_OPTIONS = [
@@ -78,6 +79,7 @@ export function TrainerAnswerPanel(props: {
           </Button>
         </div>
       )}
+      <RelatedKnowledgeLinks question={current} />
       {mobile && (
         <p className="muted q-source">
           来源：{formatMaterialSource(current.source)}

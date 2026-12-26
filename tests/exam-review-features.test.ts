@@ -475,7 +475,8 @@ describe('模考作答顺序预设与模块归一化纯函数', () => {
     // 既有映射抽查：归一结果不得变化
     expect(normalizeXingceModule('言语理解')).toBe('言语理解与表达')
     expect(normalizeXingceModule('逻辑填空')).toBe('言语理解与表达')
-    expect(normalizeXingceModule('政治理论')).toBe('常识判断')
+    expect(normalizeXingceModule('政治理论')).toBe('政治理论')
+    expect(normalizeXingceModule('行测-政治理论')).toBe('政治理论')
     expect(normalizeXingceModule('法律常识')).toBe('常识判断')
     expect(normalizeXingceModule('数量关系-数学运算')).toBe('数量关系')
     expect(normalizeXingceModule('数字推理')).toBe('数量关系')
@@ -547,6 +548,7 @@ describe('模考作答顺序预设与模块归一化纯函数', () => {
       '综合分析'
     ]
     expect(mergePresetModuleOrder(DEFAULT_PRESET.order, currentWithExtra)).toEqual([
+      '政治理论',
       '常识判断',
       '言语理解与表达',
       '数量关系',
@@ -570,6 +572,7 @@ describe('模考作答顺序预设与模块归一化纯函数', () => {
       '言语理解与表达',
       '判断推理',
       '资料分析',
+      '政治理论',
       '常识判断',
       '数量关系',
       '综合分析',

@@ -17,6 +17,7 @@ import { WRONG_CAUSE_OPTIONS } from '@shared/study-constants'
 import { formatDate, invoke } from '../../api'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { OptionContent } from '../../components/OptionContent'
+import { RelatedKnowledgeLinks } from '../../components/RelatedKnowledgeLinks'
 import { PrintPreviewOverlay } from '../../components/PrintPreviewOverlay'
 import { QuestionEditDialog } from '../../components/QuestionEditDialog'
 import { EmptyState, ErrorState, LoadingState, Section } from '../../components/ui'
@@ -519,6 +520,7 @@ export function QuestionLibraryView({
                             {q.answer.length ? q.answer.join('、') : '见下方参考解析'}
                           </p>
                           <MarkdownContent content={q.explanation} sourceFilePath={q.filePath} />
+                          <RelatedKnowledgeLinks question={q} />
                           <div className="library-note-box">
                             <Field label="本题笔记">
                               <Textarea

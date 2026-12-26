@@ -9,6 +9,7 @@ import {
   CheckIcon,
   CopyIcon,
   MagnifyingGlassIcon,
+  PlayIcon,
   XIcon
 } from '@phosphor-icons/react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -19,6 +20,7 @@ import { KnowledgeFlashcardDialog } from '../components/KnowledgeFlashcardDialog
 import { MarkdownContent } from '../components/MarkdownContent'
 import { ReadingTypographyBar, useReadingTypography } from '../components/ReadingTypographyControl'
 import { EmptyState, ErrorState, LoadingState, PageHeader, Section } from '../components/ui'
+import { buildPracticeLinkForDocument } from '../services/knowledge-links'
 import { useImeSearchInput } from '../services/search-input'
 import {
   classifyDocumentFilters,
@@ -375,6 +377,15 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
                     <div className="doc-pager-actions">
                       <Button
                         size="small"
+                        appearance="secondary"
+                        icon={<PlayIcon />}
+                        title="按当前文档对应考点直接进入 5 题专项检验"
+                        onClick={() => navigate(buildPracticeLinkForDocument(selected, 5))}
+                      >
+                        练 5 题检验
+                      </Button>
+                      <Button
+                        size="small"
                         appearance="subtle"
                         icon={copiedId === selected.id ? <CheckIcon /> : <CopyIcon />}
                         onClick={() => void copyContent()}
@@ -476,12 +487,20 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
 }
 
 export function PatternsPage(): React.JSX.Element {
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const requestedDocId = searchParams.get('docId') ?? ''
   const [documents, setDocuments] = useState<KnowledgeDocument[]>()
-  const [selectedId, setSelectedId] = useState('')
+  const [selectedId, setSelectedId] = useState(requestedDocId)
   const [flashcardOpen, setFlashcardOpen] = useState(false)
   const [error, setError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
   const canBuildKnowledge = getCapabilities().knowledgeBuilder
+
+  useEffect(() => {
+    if (requestedDocId) setSelectedId(requestedDocId)
+  }, [requestedDocId])
+
   useEffect(() => {
     let cancelled = false
     setError('')
@@ -492,7 +511,9 @@ export function PatternsPage(): React.JSX.Element {
       .then((items) => {
         if (cancelled) return
         setDocuments(items)
-        setSelectedId(items[0]?.id ?? '')
+        setSelectedId((prev) =>
+          prev && items.some((item) => item.id === prev) ? prev : (items[0]?.id ?? '')
+        )
       })
       .catch((cause) => {
         if (!cancelled) setError(cause instanceof Error ? cause.message : '加载规律文档失败')
@@ -547,15 +568,25 @@ export function PatternsPage(): React.JSX.Element {
                 title={document.title}
                 description={document.summary}
                 actions={
-                  <button
-                    type="button"
-                    className="pill"
-                    onClick={() =>
-                      setSelectedId((prev) => (prev === document.id ? '' : document.id))
-                    }
-                  >
-                    {expanded ? '收起' : '展开'}
-                  </button>
+                  <div className="button-row">
+                    <Button
+                      size="small"
+                      appearance="subtle"
+                      icon={<PlayIcon />}
+                      onClick={() => navigate(buildPracticeLinkForDocument(document, 5))}
+                    >
+                      练 5 题
+                    </Button>
+                    <button
+                      type="button"
+                      className="pill"
+                      onClick={() =>
+                        setSelectedId((prev) => (prev === document.id ? '' : document.id))
+                      }
+                    >
+                      {expanded ? '收起' : '展开'}
+                    </button>
+                  </div>
                 }
               >
                 {expanded ? (

@@ -9,11 +9,11 @@ describe('score-estimator（行测目标分拆解与分模块加权估分）', (
     }
   })
 
-  it('兼容题库模块别名并对无样本模块按 50% 基准兜底', () => {
+  it('兼容题库模块别名、独立核算政治理论并对无样本模块按 50% 基准兜底', () => {
     const res = estimateXingceScore(
       [
         { category: '言语理解', attempts: 40, correct: 32, accuracy: 80 }, // 归并言语理解与表达 0.8
-        { category: '政治理论', attempts: 20, correct: 12, accuracy: 60 }, // 归并常识判断 0.6
+        { category: '政治理论', attempts: 20, correct: 12, accuracy: 60 }, // 独立政治理论模块 0.6
         { category: '资料分析', attempts: 20, correct: 16, accuracy: 80 }
       ],
       'guokao-dishi',
@@ -21,16 +21,20 @@ describe('score-estimator（行测目标分拆解与分模块加权估分）', (
     )
 
     const yanyu = res.modules.find((m) => m.moduleName === '言语理解与表达')
+    const zhengzhi = res.modules.find((m) => m.moduleName === '政治理论')
     const changshi = res.modules.find((m) => m.moduleName === '常识判断')
     const shuliang = res.modules.find((m) => m.moduleName === '数量关系')
 
     expect(yanyu?.hasData).toBe(true)
     expect(yanyu?.currentAccuracy).toBe(80)
-    expect(yanyu?.estimatedScore).toBe(25.6)
+    expect(yanyu?.estimatedScore).toBe(19.2)
 
-    expect(changshi?.hasData).toBe(true)
-    expect(changshi?.currentAccuracy).toBe(60)
-    expect(changshi?.estimatedScore).toBe(6)
+    expect(zhengzhi?.hasData).toBe(true)
+    expect(zhengzhi?.currentAccuracy).toBe(60)
+    expect(zhengzhi?.estimatedScore).toBe(8.4)
+
+    expect(changshi?.hasData).toBe(false)
+    expect(changshi?.currentAccuracy).toBe(50)
 
     expect(shuliang?.hasData).toBe(false)
     expect(shuliang?.currentAccuracy).toBe(50)
@@ -63,10 +67,11 @@ describe('score-estimator（行测目标分拆解与分模块加权估分）', (
   it('目标 95 分时将封顶溢出的分差水填至其余模块，且兼容行测细分子类归并', () => {
     const res = estimateXingceScore(
       [
-        { category: '政治常识', attempts: 20, correct: 14, accuracy: 70 },
-        { category: '逻辑填空', attempts: 40, correct: 36, accuracy: 90 },
+        { category: '政治理论', attempts: 20, correct: 16, accuracy: 80 },
+        { category: '法律常识', attempts: 15, correct: 10, accuracy: 67 },
+        { category: '逻辑填空', attempts: 30, correct: 27, accuracy: 90 },
         { category: '数学运算', attempts: 10, correct: 7, accuracy: 70 },
-        { category: '图形推理', attempts: 40, correct: 36, accuracy: 90 },
+        { category: '图形推理', attempts: 35, correct: 32, accuracy: 91 },
         { category: '表格资料', attempts: 20, correct: 18, accuracy: 90 }
       ],
       'guokao-dishi',

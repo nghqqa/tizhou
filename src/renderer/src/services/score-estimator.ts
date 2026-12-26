@@ -30,15 +30,22 @@ export const SCORE_TEMPLATES: Record<ScoreTemplateId, ScoreTemplate> = {
     totalScore: 100,
     modules: [
       {
-        moduleName: '常识判断',
+        moduleName: '政治理论',
         questionCount: 20,
+        pointsPerQuestion: 0.7,
+        baselineTargetAccuracy: 0.7,
+        breakthroughWeight: 0.95
+      },
+      {
+        moduleName: '常识判断',
+        questionCount: 15,
         pointsPerQuestion: 0.5,
         baselineTargetAccuracy: 0.55,
-        breakthroughWeight: 0.65
+        breakthroughWeight: 0.6
       },
       {
         moduleName: '言语理解与表达',
-        questionCount: 40,
+        questionCount: 30,
         pointsPerQuestion: 0.8,
         baselineTargetAccuracy: 0.8,
         breakthroughWeight: 1.15
@@ -52,15 +59,15 @@ export const SCORE_TEMPLATES: Record<ScoreTemplateId, ScoreTemplate> = {
       },
       {
         moduleName: '判断推理',
-        questionCount: 40,
-        pointsPerQuestion: 0.75,
+        questionCount: 35,
+        pointsPerQuestion: 0.7,
         baselineTargetAccuracy: 0.8,
         breakthroughWeight: 1.2
       },
       {
         moduleName: '资料分析',
         questionCount: 20,
-        pointsPerQuestion: 1.0,
+        pointsPerQuestion: 1.1,
         baselineTargetAccuracy: 0.85,
         breakthroughWeight: 1.35
       }
@@ -73,15 +80,22 @@ export const SCORE_TEMPLATES: Record<ScoreTemplateId, ScoreTemplate> = {
     totalScore: 100,
     modules: [
       {
-        moduleName: '常识判断',
+        moduleName: '政治理论',
         questionCount: 20,
+        pointsPerQuestion: 0.7,
+        baselineTargetAccuracy: 0.7,
+        breakthroughWeight: 0.95
+      },
+      {
+        moduleName: '常识判断',
+        questionCount: 15,
         pointsPerQuestion: 0.5,
         baselineTargetAccuracy: 0.55,
-        breakthroughWeight: 0.65
+        breakthroughWeight: 0.6
       },
       {
         moduleName: '言语理解与表达',
-        questionCount: 40,
+        questionCount: 30,
         pointsPerQuestion: 0.8,
         baselineTargetAccuracy: 0.8,
         breakthroughWeight: 1.15
@@ -95,7 +109,7 @@ export const SCORE_TEMPLATES: Record<ScoreTemplateId, ScoreTemplate> = {
       },
       {
         moduleName: '判断推理',
-        questionCount: 40,
+        questionCount: 35,
         pointsPerQuestion: 0.7,
         baselineTargetAccuracy: 0.8,
         breakthroughWeight: 1.2
@@ -116,15 +130,22 @@ export const SCORE_TEMPLATES: Record<ScoreTemplateId, ScoreTemplate> = {
     totalScore: 100,
     modules: [
       {
+        moduleName: '政治理论',
+        questionCount: 15,
+        pointsPerQuestion: 0.7,
+        baselineTargetAccuracy: 0.7,
+        breakthroughWeight: 0.95
+      },
+      {
         moduleName: '常识判断',
-        questionCount: 20,
-        pointsPerQuestion: 0.6,
+        questionCount: 15,
+        pointsPerQuestion: 0.5,
         baselineTargetAccuracy: 0.55,
-        breakthroughWeight: 0.65
+        breakthroughWeight: 0.6
       },
       {
         moduleName: '言语理解与表达',
-        questionCount: 35,
+        questionCount: 30,
         pointsPerQuestion: 0.8,
         baselineTargetAccuracy: 0.8,
         breakthroughWeight: 1.15
@@ -138,7 +159,7 @@ export const SCORE_TEMPLATES: Record<ScoreTemplateId, ScoreTemplate> = {
       },
       {
         moduleName: '判断推理',
-        questionCount: 35,
+        questionCount: 30,
         pointsPerQuestion: 0.8,
         baselineTargetAccuracy: 0.8,
         breakthroughWeight: 1.2
@@ -146,7 +167,7 @@ export const SCORE_TEMPLATES: Record<ScoreTemplateId, ScoreTemplate> = {
       {
         moduleName: '资料分析',
         questionCount: 20,
-        pointsPerQuestion: 1.1,
+        pointsPerQuestion: 1.2,
         baselineTargetAccuracy: 0.85,
         breakthroughWeight: 1.35
       }
