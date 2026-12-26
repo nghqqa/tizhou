@@ -1,18 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, ProgressBar, Switch } from '@fluentui/react-components'
-import {
-  ArrowLeftIcon,
-  ArrowsInSimpleIcon,
-  ArrowsOutSimpleIcon,
-  BellRingingIcon,
-  BookBookmarkIcon,
-  ClockIcon,
-  ColumnsIcon,
-  FlagIcon,
-  PaintBrushIcon,
-  SquaresFourIcon
-} from '@phosphor-icons/react'
+import { Button, ProgressBar } from '@fluentui/react-components'
+import { ArrowLeftIcon, ColumnsIcon, FlagIcon } from '@phosphor-icons/react'
 import type { ExamSession, Question } from '@shared/contracts'
 import { formatShenlunMaterialParagraphs, splitShenlunMaterialBlocks } from '@shared/shenlun'
 import {
@@ -27,12 +16,7 @@ import {
   suggestedModuleSeconds
 } from '@shared/study-constants'
 import { formatDate, invoke } from '../../api'
-import { BottomSheet } from '../../components/BottomSheet'
-import {
-  HighlightableMaterial,
-  HighlightColorPicker,
-  type HighlightColor
-} from '../../components/HighlightableMaterial'
+import { HighlightableMaterial, type HighlightColor } from '../../components/HighlightableMaterial'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { MobileMaterialSheet } from '../../components/MobileMaterialSheet'
 import {
@@ -40,7 +24,6 @@ import {
   buildOrderedModuleIndices
 } from '../../components/QuestionNavigatorGrid'
 import { QuestionOptionList } from '../../components/QuestionOptionList'
-import { QuestionTopBar } from '../../components/QuestionTopBar'
 import {
   ReadingTypographyBar,
   useReadingTypography
@@ -69,7 +52,9 @@ import { hasOpenModal } from '../../services/shortcuts'
 import { extractWordLimit } from '../../services/study-helpers'
 import { useAppStore } from '../../store'
 import { ShenlunSnippetDrawer } from '../shenlun/ShenlunSnippetDrawer'
-import { EXAM_UNCERTAIN_PREFIX, pruneStaleExamUncertainKeys, remainingSeconds } from './shared'
+import { ExamDesktopStickyBar, ExamMobileOverlays, ExamMobileTopBar } from './ExamChrome'
+import { ExamLastFiveMinutesAlert } from './ExamTimers'
+import { EXAM_UNCERTAIN_PREFIX, pruneStaleExamUncertainKeys } from './shared'
 
 const MODULE_ORDER_CODEC = {
   parse: (raw: string): string[] => {
@@ -757,7 +742,6 @@ export function ExamRunPage(): React.JSX.Element {
     timingAnchorRef.current?.questionId === current.id
       ? Math.max(0, Math.round((Date.now() - timingAnchorRef.current.enteredAt) / 1000))
       : 0
-  const activeModuleSpentSeconds = activeModuleSavedSeconds + activeQuestionLiveDelta
   const activeModuleSuggestedSeconds = suggestedModuleSeconds(
     activeModuleName,
     activeModuleGroup?.indices.length ?? 1
@@ -789,230 +773,66 @@ export function ExamRunPage(): React.JSX.Element {
         />
       </div>
       {mobile ? (
-        <QuestionTopBar
+        <ExamMobileTopBar
           title={title}
-          backLabel="退出模考"
+          exam={exam}
+          current={current}
+          index={index}
+          total={questions.length}
+          answered={answered}
+          showAnswerPosition={showAnswerPosition}
+          answerPositionLabel={answerPositionLabel}
+          showScratchpad={showScratchpad}
+          zenMode={zenMode}
+          cardAlertEnabled={cardAlertEnabled}
+          snippetOpen={snippetOpen}
+          shenlunUseSheet={shenlunUseSheet}
+          brushOn={brushOn}
+          highlightColor={highlightColor}
+          activeModuleName={activeModuleName}
+          activeModuleSavedSeconds={activeModuleSavedSeconds}
+          activeModuleSuggestedSeconds={activeModuleSuggestedSeconds}
+          timingAnchorRef={timingAnchorRef}
+          reading={reading}
           onBack={() => navigate('/exam')}
-          position={
-            showAnswerPosition
-              ? `${answerPositionLabel} · ${index + 1} / ${questions.length}`
-              : `${index + 1} / ${questions.length}`
-          }
-          progress={answered / exam.questionIds.length}
-          testId="exam-topbar"
-          timer={
-            <ExamCountdownBadge
-              exam={exam}
-              compact
-              onExpire={() => {
-                if (!finishingRef.current) void finish()
-              }}
-            />
-          }
-          scratchpadOpen={showScratchpad}
-          onScratchpad={() => setShowScratchpad((value) => !value)}
-          moreTestId="exam-more"
-          moreSheetTitle="考试选项"
-        >
-          {(close) => (
-            <div className="q-more">
-              <Button
-                appearance="primary"
-                className="q-more-submit"
-                data-testid="exam-submit-more"
-                onClick={() => {
-                  close()
-                  setConfirmOpen(true)
-                }}
-              >
-                交卷
-              </Button>
-              <ul className="q-more-list">
-                <li className="q-more-row">
-                  <span className="q-more-text">
-                    <strong>专注模式</strong>
-                    <small>收起导航，只留题目</small>
-                  </span>
-                  <Switch
-                    aria-label="专注模式"
-                    checked={zenMode}
-                    onChange={(_, data) => {
-                      if (data.checked !== zenMode) toggleZenMode()
-                    }}
-                  />
-                </li>
-                {exam.subject === 'xingce' && exam.durationMinutes >= 15 && (
-                  <li className="q-more-row">
-                    <span className="q-more-text">
-                      <strong>涂卡提醒</strong>
-                      <small>剩余 5 分钟时提醒核对空白题</small>
-                    </span>
-                    <Switch
-                      aria-label="涂卡提醒"
-                      checked={cardAlertEnabled}
-                      onChange={(_, data) => setCardAlertEnabled(data.checked)}
-                    />
-                  </li>
-                )}
-                {exam.subject === 'shenlun' && (
-                  <li className="q-more-row">
-                    <span className="q-more-text">
-                      <strong>规范词与金句</strong>
-                      <small>随手摘用到作答里</small>
-                    </span>
-                    <Switch
-                      aria-label="规范词与金句"
-                      checked={snippetOpen}
-                      onChange={(_, data) => {
-                        setSnippetOpen(data.checked)
-                        // 打开后收起面板，让金句抽屉露出来
-                        if (data.checked) close()
-                      }}
-                    />
-                  </li>
-                )}
-                {current.type === 'essay' && (
-                  <li className="q-more-row">
-                    <span className="q-more-text">
-                      <strong>方格纸作答</strong>
-                      <small>关闭后改用自由文本框</small>
-                    </span>
-                    <Switch
-                      aria-label="方格纸作答"
-                      checked={shenlunUseSheet}
-                      onChange={(_, data) => setShenlunUseSheet(data.checked)}
-                    />
-                  </li>
-                )}
-                {exam.subject === 'xingce' && (
-                  <li className="q-more-row">
-                    <span className="q-more-text">
-                      <strong>划词高亮</strong>
-                      <small>开启后划选题干文字，松手即按当前颜色勾画</small>
-                    </span>
-                    <Switch
-                      aria-label="划词高亮"
-                      checked={brushOn}
-                      onChange={(_, data) => setBrushOn(data.checked)}
-                    />
-                  </li>
-                )}
-              </ul>
-              {exam.subject === 'xingce' && (
-                <div className="q-more-row">
-                  <span className="q-more-text">
-                    <strong>荧光笔颜色</strong>
-                  </span>
-                  <HighlightColorPicker
-                    preset="xingce"
-                    value={highlightColor}
-                    onChange={setHighlightColor}
-                  />
-                </div>
-              )}
-              {exam.subject === 'xingce' && (
-                <ExamModulePaceNote
-                  moduleName={activeModuleName}
-                  savedSeconds={activeModuleSavedSeconds}
-                  suggestedSeconds={activeModuleSuggestedSeconds}
-                  anchorRef={timingAnchorRef}
-                  questionId={current.id}
-                />
-              )}
-              <section className="q-more-section">
-                <h3 className="q-more-heading">阅读排版</h3>
-                <ReadingTypographyBar
-                  typography={reading.typography}
-                  onUpdate={reading.update}
-                  onStepScale={reading.stepScale}
-                  onResetScale={reading.resetScale}
-                />
-              </section>
-            </div>
-          )}
-        </QuestionTopBar>
+          onExpire={() => {
+            if (!finishingRef.current) void finish()
+          }}
+          onToggleScratchpad={() => setShowScratchpad((value) => !value)}
+          onOpenConfirm={() => setConfirmOpen(true)}
+          onToggleZenMode={toggleZenMode}
+          onCardAlertChange={setCardAlertEnabled}
+          onSnippetOpenChange={setSnippetOpen}
+          onShenlunUseSheetChange={setShenlunUseSheet}
+          onBrushOnChange={setBrushOn}
+          onHighlightColorChange={setHighlightColor}
+        />
       ) : (
-        <div className="exam-sticky-bar">
-          <div className="exam-sticky-left">
-            <ExamCountdownBadge
-              exam={exam}
-              compact={false}
-              onExpire={() => {
-                if (!finishingRef.current) void finish()
-              }}
-            />
-            {exam.subject === 'xingce' && (
-              <ExamModulePacePill
-                moduleName={activeModuleName}
-                savedSeconds={activeModuleSavedSeconds}
-                suggestedSeconds={activeModuleSuggestedSeconds}
-                anchorRef={timingAnchorRef}
-                questionId={current.id}
-              />
-            )}
-            <span
-              className="muted"
-              title={
-                showAnswerPosition
-                  ? '顺位为个人作答顺序中的位置，卷面第 N 题为试卷原始题号'
-                  : undefined
-              }
-            >
-              {showAnswerPosition
-                ? `${answerPositionLabel} · 已答 ${answered} 题`
-                : `第 ${index + 1} / ${questions.length} 题 · 已答 ${answered} 题`}
-            </span>
-          </div>
-          <div className="exam-sticky-right">
-            {exam.subject === 'shenlun' && (
-              <Button
-                size="small"
-                appearance={snippetOpen ? 'secondary' : 'outline'}
-                icon={<BookBookmarkIcon />}
-                onClick={() => setSnippetOpen((v) => !v)}
-              >
-                规范词/金句
-              </Button>
-            )}
-            <Button
-              size="small"
-              appearance={zenMode ? 'secondary' : 'outline'}
-              icon={zenMode ? <ArrowsInSimpleIcon /> : <ArrowsOutSimpleIcon />}
-              title="切换沉浸专注视野（折叠侧栏与页头 · Alt+Z）"
-              onClick={toggleZenMode}
-            >
-              {zenMode ? '退出专注' : '专注'}
-            </Button>
-            {exam.subject === 'xingce' && exam.durationMinutes >= 15 && (
-              <Button
-                size="small"
-                appearance={cardAlertEnabled ? 'secondary' : 'outline'}
-                icon={<BellRingingIcon />}
-                aria-pressed={cardAlertEnabled}
-                title="剩余 ≤5 分钟时提醒停止死磕难题并核对空白题"
-                onClick={() => setCardAlertEnabled((value) => !value)}
-              >
-                涂卡提醒
-              </Button>
-            )}
-            <Button
-              size="small"
-              appearance={showScratchpad ? 'secondary' : 'outline'}
-              icon={<PaintBrushIcon />}
-              title="打开/收起考场草稿纸 (S / Alt+D)"
-              onClick={() => setShowScratchpad((value) => !value)}
-            >
-              草稿纸
-            </Button>
-            <Button
-              appearance="primary"
-              data-testid="exam-submit"
-              onClick={() => setConfirmOpen(true)}
-            >
-              交卷
-            </Button>
-          </div>
-        </div>
+        <ExamDesktopStickyBar
+          exam={exam}
+          current={current}
+          index={index}
+          total={questions.length}
+          answered={answered}
+          showAnswerPosition={showAnswerPosition}
+          answerPositionLabel={answerPositionLabel}
+          activeModuleName={activeModuleName}
+          activeModuleSavedSeconds={activeModuleSavedSeconds}
+          activeModuleSuggestedSeconds={activeModuleSuggestedSeconds}
+          timingAnchorRef={timingAnchorRef}
+          snippetOpen={snippetOpen}
+          zenMode={zenMode}
+          cardAlertEnabled={cardAlertEnabled}
+          showScratchpad={showScratchpad}
+          onExpire={() => {
+            if (!finishingRef.current) void finish()
+          }}
+          onToggleSnippet={() => setSnippetOpen((v) => !v)}
+          onToggleZenMode={toggleZenMode}
+          onToggleCardAlert={() => setCardAlertEnabled((value) => !value)}
+          onToggleScratchpad={() => setShowScratchpad((value) => !value)}
+          onOpenConfirm={() => setConfirmOpen(true)}
+        />
       )}
       {exam.subject === 'xingce' &&
         exam.durationMinutes >= 15 &&
@@ -1332,80 +1152,26 @@ export function ExamRunPage(): React.JSX.Element {
           </Section>
         )}
       </div>
-      {/* 贴底操作栏：翻题与题卡入口常驻，.page 因此在 mobile 下变成纵向 flex 布局 */}
       {mobile && (
-        <div className="actionbar" data-testid="exam-actionbar">
-          <div className="actionbar-inner">
-            <Button
-              appearance="subtle"
-              icon={<ArrowLeftIcon />}
-              aria-label="上一题"
-              data-testid="exam-prev"
-              disabled={prevQuestionIdx < 0}
-              onClick={() => prevQuestionIdx >= 0 && setIndex(prevQuestionIdx)}
-            />
-            <Button
-              appearance="secondary"
-              icon={<SquaresFourIcon />}
-              data-testid="exam-sheet-open"
-              onClick={() => setSheetOpen(true)}
-            >
-              题卡
-            </Button>
-            <Button
-              className="actionbar-grow"
-              appearance="primary"
-              data-testid="exam-next"
-              disabled={nextQuestionIdx < 0}
-              onClick={() => nextQuestionIdx >= 0 && setIndex(nextQuestionIdx)}
-            >
-              下一题
-            </Button>
-          </div>
-        </div>
-      )}
-      {/* mobile 的答题卡抽屉：与桌面侧栏同一份网格，选完即关 */}
-      {mobile && (
-        <BottomSheet
-          open={sheetOpen}
-          onClose={() => setSheetOpen(false)}
-          title="答题卡"
-          description={`${answered}/${exam.questionIds.length} 已作答${uncertainIds.length ? ` · ${uncertainIds.length} 题待查` : ''}`}
-          testId="exam-sheet"
-          footer={
-            <Button
-              appearance="primary"
-              className="actionbar-grow"
-              data-testid="exam-submit"
-              onClick={() => {
-                setSheetOpen(false)
-                setConfirmOpen(true)
-              }}
-            >
-              交卷
-            </Button>
-          }
-        >
-          <QuestionNavigatorGrid
-            questions={questions}
-            currentIndex={index}
-            mode={hasMultipleModules ? 'grouped' : 'flat'}
-            moduleOrder={moduleOrder}
-            onModuleOrderChange={handleModuleOrderChange}
-            onResetModuleOrder={() => handleModuleOrderChange([...XINGCE_MODULE_ORDER])}
-            getStatus={(q) => ({
-              answered: (exam.answers[q.id]?.answer ?? []).some((v) => v.trim().length > 0),
-              uncertain: uncertainIds.includes(q.id),
-              durationSeconds:
-                (questionDurationsRef.current[q.id] ?? 0) +
-                (timingAnchorRef.current?.questionId === q.id ? activeQuestionLiveDelta : 0)
-            })}
-            onSelect={(targetIdx) => {
-              setSheetOpen(false)
-              setIndex(targetIdx)
-            }}
-          />
-        </BottomSheet>
+        <ExamMobileOverlays
+          exam={exam}
+          questions={questions}
+          index={index}
+          answered={answered}
+          uncertainIds={uncertainIds}
+          prevQuestionIdx={prevQuestionIdx}
+          nextQuestionIdx={nextQuestionIdx}
+          hasMultipleModules={hasMultipleModules}
+          moduleOrder={moduleOrder}
+          sheetOpen={sheetOpen}
+          questionDurationsRef={questionDurationsRef}
+          timingAnchorRef={timingAnchorRef}
+          activeQuestionLiveDelta={activeQuestionLiveDelta}
+          onSheetOpenChange={setSheetOpen}
+          onSelectIndex={setIndex}
+          onModuleOrderChange={handleModuleOrderChange}
+          onOpenConfirm={() => setConfirmOpen(true)}
+        />
       )}
       <ConfirmDialog
         open={confirmOpen}
@@ -1440,165 +1206,6 @@ export function ExamRunPage(): React.JSX.Element {
           }}
         />
       )}
-    </div>
-  )
-}
-
-function ExamCountdownBadge(props: {
-  exam: ExamSession
-  compact: boolean
-  onExpire: () => void
-}): React.JSX.Element {
-  const { exam, compact, onExpire } = props
-  const onExpireRef = useRef(onExpire)
-  onExpireRef.current = onExpire
-  const [seconds, setSeconds] = useState(() => remainingSeconds(exam))
-  useEffect(() => {
-    const sync = (): void => {
-      const rem = remainingSeconds(exam)
-      setSeconds(rem)
-      if (rem === 0) onExpireRef.current()
-    }
-    sync()
-    const timer = window.setInterval(sync, 1000)
-    return () => window.clearInterval(timer)
-  }, [exam.id, exam.startedAt, exam.durationMinutes])
-  const timeText = `${String(Math.floor(seconds / 3600)).padStart(2, '0')}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
-  if (compact) {
-    return (
-      <span
-        className={`q-topbar-timer is-static${seconds < 300 ? ' is-danger' : ''}`}
-        role="timer"
-        aria-label={`剩余时间 ${timeText}`}
-      >
-        <ClockIcon size={13} aria-hidden />
-        {timeText}
-      </span>
-    )
-  }
-  return (
-    <span className={`pill ${seconds < 300 ? 'negative' : ''}`}>
-      <ClockIcon /> {timeText}
-    </span>
-  )
-}
-
-function useLiveModuleSpentSeconds(
-  savedSeconds: number,
-  anchorRef: React.MutableRefObject<{ questionId: string; enteredAt: number } | null>,
-  questionId: string
-): number {
-  const compute = (): number => {
-    const delta =
-      anchorRef.current?.questionId === questionId
-        ? Math.max(0, Math.round((Date.now() - anchorRef.current.enteredAt) / 1000))
-        : 0
-    return savedSeconds + delta
-  }
-  const [spent, setSpent] = useState(compute)
-  useEffect(() => {
-    setSpent(compute())
-    const timer = window.setInterval(() => setSpent(compute()), 5000)
-    return () => window.clearInterval(timer)
-  }, [savedSeconds, questionId])
-  return spent
-}
-
-function ExamModulePacePill(props: {
-  moduleName: string
-  savedSeconds: number
-  suggestedSeconds: number
-  anchorRef: React.MutableRefObject<{ questionId: string; enteredAt: number } | null>
-  questionId: string
-}): React.JSX.Element {
-  const spent = useLiveModuleSpentSeconds(props.savedSeconds, props.anchorRef, props.questionId)
-  const overtime = spent > props.suggestedSeconds
-  return (
-    <span
-      className={`pill ${overtime ? 'warning' : ''}`}
-      title={`「${props.moduleName}」建议配速约 ${Math.round(props.suggestedSeconds / 60)} 分钟`}
-    >
-      {props.moduleName} {Math.floor(spent / 60)}/{Math.round(props.suggestedSeconds / 60)}分
-    </span>
-  )
-}
-
-function ExamModulePaceNote(props: {
-  moduleName: string
-  savedSeconds: number
-  suggestedSeconds: number
-  anchorRef: React.MutableRefObject<{ questionId: string; enteredAt: number } | null>
-  questionId: string
-}): React.JSX.Element {
-  const spent = useLiveModuleSpentSeconds(props.savedSeconds, props.anchorRef, props.questionId)
-  const overtime = spent > props.suggestedSeconds
-  return (
-    <p className="q-more-note">
-      当前模块「{props.moduleName}」已用 {Math.floor(spent / 60)} /{' '}
-      {Math.round(props.suggestedSeconds / 60)} 分钟
-      {overtime ? '，已超出建议配速' : ''}
-    </p>
-  )
-}
-
-function ExamLastFiveMinutesAlert(props: {
-  exam: ExamSession
-  unansweredCount: number
-  uncertainCount: number
-  firstUnansweredIdx: number
-  firstUncertainIdx: number
-  onJump: (targetIdx: number) => void
-  onDismiss: () => void
-}): React.JSX.Element | null {
-  const { exam } = props
-  const [remMinutes, setRemMinutes] = useState(() => {
-    const rem = remainingSeconds(exam)
-    return rem > 0 && rem <= 300 ? Math.ceil(rem / 60) : 0
-  })
-  useEffect(() => {
-    const sync = (): void => {
-      const rem = remainingSeconds(exam)
-      setRemMinutes(rem > 0 && rem <= 300 ? Math.ceil(rem / 60) : 0)
-    }
-    sync()
-    const timer = window.setInterval(sync, 5000)
-    return () => window.clearInterval(timer)
-  }, [exam.id, exam.startedAt, exam.durationMinutes])
-  if (remMinutes <= 0) return null
-  return (
-    <div className="exam-card-alert" role="status" aria-live="polite">
-      <div className="exam-card-alert-copy">
-        <BellRingingIcon size={16} />
-        <span>
-          <strong>考前最后 5 分钟虚拟涂卡检查：</strong>
-          还剩 {remMinutes} 分钟，当前仍有 <strong>{props.unansweredCount}</strong> 道未答题
-          {props.uncertainCount > 0 ? `、${props.uncertainCount} 道待查题` : ''}
-          ，建议立即收手填补空白选项。
-        </span>
-      </div>
-      <div className="exam-card-alert-actions">
-        {props.firstUnansweredIdx >= 0 && (
-          <Button
-            size="small"
-            appearance="primary"
-            onClick={() => props.onJump(props.firstUnansweredIdx)}
-          >
-            跳到首个未答
-          </Button>
-        )}
-        {props.firstUncertainIdx >= 0 && (
-          <Button
-            size="small"
-            appearance="secondary"
-            onClick={() => props.onJump(props.firstUncertainIdx)}
-          >
-            检查待查题
-          </Button>
-        )}
-        <Button size="small" appearance="subtle" onClick={props.onDismiss}>
-          知道了
-        </Button>
-      </div>
     </div>
   )
 }

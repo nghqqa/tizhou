@@ -1,21 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, ProgressBar, Switch, Textarea } from '@fluentui/react-components'
+import { Button, Textarea } from '@fluentui/react-components'
 import {
   ArrowLeftIcon,
-  ArrowsInSimpleIcon,
-  ArrowsOutSimpleIcon,
   BookmarkSimpleIcon,
-  CalculatorIcon,
   CheckIcon,
-  ClockIcon,
-  ColumnsIcon,
   FlagIcon,
-  LightningIcon,
-  PaintBrushIcon,
-  PencilSimpleIcon,
   SkipForwardIcon,
-  SquaresFourIcon,
   WarningCircleIcon
 } from '@phosphor-icons/react'
 import type {
@@ -29,23 +20,13 @@ import type {
 import { composeWrongQuestionPrompt, taskDataEnvelope } from '@shared/prompts'
 import { isAnswerCorrect } from '@shared/study-constants'
 import { invoke } from '../../api'
-import { BottomSheet } from '../../components/BottomSheet'
-import {
-  HighlightableMaterial,
-  HighlightColorPicker,
-  type HighlightColor
-} from '../../components/HighlightableMaterial'
+import { HighlightableMaterial, type HighlightColor } from '../../components/HighlightableMaterial'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { MobileMaterialSheet } from '../../components/MobileMaterialSheet'
 import { QuestionEditDialog } from '../../components/QuestionEditDialog'
 import { QuestionFeedbackDialog } from '../../components/QuestionFeedbackDialog'
-import { QuestionNavigatorGrid } from '../../components/QuestionNavigatorGrid'
 import { QuestionOptionList } from '../../components/QuestionOptionList'
-import { QuestionTopBar } from '../../components/QuestionTopBar'
-import {
-  ReadingTypographyBar,
-  useReadingTypography
-} from '../../components/ReadingTypographyControl'
+import { useReadingTypography } from '../../components/ReadingTypographyControl'
 import { ScratchpadDrawer } from '../../components/ScratchpadDrawer'
 import { EmptyState, ErrorState, LoadingState, Section } from '../../components/ui'
 import {
@@ -60,7 +41,6 @@ import { hasPreviousScreen } from '../../services/navigation'
 import { hasOpenModal } from '../../services/shortcuts'
 import { getCapabilities, getTransport } from '../../transport'
 import {
-  formatMaterialSource,
   isDataAnalysisCategory,
   readStoredRegion,
   reconcileCategory,
@@ -76,6 +56,9 @@ import type { Category, SessionResult, TrainerInitial } from './constants'
 import { FormulaCheatCard } from './FormulaCheatCard'
 import { PracticeFilterPanel } from './PracticeFilterPanel'
 import { SessionSummaryView } from './SessionSummaryView'
+import { TrainerAnswerPanel } from './TrainerAnswerPanel'
+import { TrainerDesktopHeader, TrainerMobileTopBar } from './TrainerHeader'
+import { TrainerMobileOverlays } from './TrainerMobileOverlays'
 import { TrainerSidebar } from './TrainerSidebar'
 
 function normalizeMaterialText(material?: string): string {
@@ -1253,111 +1236,38 @@ export function Trainer({
       {/* 手机做题态：页头、进度行、元数据标签与工具条换成一行吸顶栏，其余开关收进「Aa」面板。
           它放在题壳的最外层而不是卡片里：滚动到下方的笔记、错因时也一直吸在顶部 */}
       {mobile && (
-        <QuestionTopBar
-          title={review ? '错题复习' : '专项练习'}
-          backLabel={review ? '退出复习' : '退出训练'}
-          onBack={exitTraining}
-          position={`${index + 1} / ${questions.length}`}
-          progress={(index + 1) / questions.length}
-          timer={
-            <PracticeElapsedTimer
-              startedAtRef={startedAt}
-              resetKey={`${current.id}:${timerResetKey}`}
-              active={!locked}
-              showTimer={showTimer}
-              locked={locked}
-              compact
-              onToggle={toggleTimerVisibility}
-            />
-          }
-          scratchpadOpen={showScratchpad}
-          onScratchpad={() => {
+        <TrainerMobileTopBar
+          review={review}
+          index={index}
+          total={questions.length}
+          currentId={current.id}
+          timerResetKey={timerResetKey}
+          startedAtRef={startedAt}
+          locked={locked}
+          showTimer={showTimer}
+          showScratchpad={showScratchpad}
+          rapidMode={rapidMode}
+          formulaCardAvailable={formulaCardAvailable}
+          showFormulaCard={showFormulaCard}
+          zenMode={zenMode}
+          brushOn={brushOn}
+          highlightColor={highlightColor}
+          reading={reading}
+          onExit={exitTraining}
+          onToggleTimer={toggleTimerVisibility}
+          onToggleScratchpad={() => {
             cancelRapidAdvance()
             setShowScratchpad((value) => !value)
           }}
-          moreTestId="trainer-more"
-        >
-          {(closeMore) => (
-            <div className="q-more">
-              <section className="q-more-section">
-                <h3 className="q-more-heading">阅读排版</h3>
-                <ReadingTypographyBar
-                  typography={reading.typography}
-                  onUpdate={reading.update}
-                  onStepScale={reading.stepScale}
-                  onResetScale={reading.resetScale}
-                />
-              </section>
-              <ul className="q-more-list">
-                <li className="q-more-row">
-                  <span className="q-more-text">
-                    <strong>极速模式</strong>
-                    <small>单选、判断点选即提交，答对自动下一题</small>
-                  </span>
-                  <Switch
-                    aria-label="极速模式"
-                    checked={rapidMode}
-                    onChange={(_, data) => {
-                      cancelRapidAdvance()
-                      setRapidMode(data.checked)
-                    }}
-                  />
-                </li>
-                {formulaCardAvailable && (
-                  <li className="q-more-row">
-                    <span className="q-more-text">
-                      <strong>速查卡</strong>
-                      <small>行测各模块的公式与规律</small>
-                    </span>
-                    <Switch
-                      aria-label="速查卡"
-                      checked={showFormulaCard}
-                      onChange={(_, data) => {
-                        setShowFormulaCard(data.checked)
-                        // 打开后收起面板，让速查卡出现在题目上方
-                        if (data.checked) closeMore()
-                      }}
-                    />
-                  </li>
-                )}
-                <li className="q-more-row">
-                  <span className="q-more-text">
-                    <strong>专注模式</strong>
-                    <small>收起导航，只留题目</small>
-                  </span>
-                  <Switch
-                    aria-label="专注模式"
-                    checked={zenMode}
-                    onChange={(_, data) => {
-                      if (data.checked !== zenMode) toggleZenMode()
-                    }}
-                  />
-                </li>
-                <li className="q-more-row">
-                  <span className="q-more-text">
-                    <strong>划词高亮</strong>
-                    <small>开启后划选题干文字，松手即按当前颜色勾画</small>
-                  </span>
-                  <Switch
-                    aria-label="划词高亮"
-                    checked={brushOn}
-                    onChange={(_, data) => setBrushOn(data.checked)}
-                  />
-                </li>
-              </ul>
-              <div className="q-more-row">
-                <span className="q-more-text">
-                  <strong>荧光笔颜色</strong>
-                </span>
-                <HighlightColorPicker
-                  preset="xingce"
-                  value={highlightColor}
-                  onChange={setHighlightColor}
-                />
-              </div>
-            </div>
-          )}
-        </QuestionTopBar>
+          onRapidModeChange={(checked) => {
+            cancelRapidAdvance()
+            setRapidMode(checked)
+          }}
+          onShowFormulaCardChange={setShowFormulaCard}
+          onToggleZenMode={toggleZenMode}
+          onBrushOnChange={setBrushOn}
+          onHighlightColorChange={setHighlightColor}
+        />
       )}
       <Section className="question-card">
         {error && <ErrorState message={error} />}
@@ -1378,149 +1288,46 @@ export function Trainer({
           </div>
         )}
         {!mobile && (
-          <>
-            <div className="progress-text">
-              <span>
-                第 {index + 1} 题 / 共 {questions.length} 题
-                {rapidAdvancePending && (
-                  <span className="pill is-rapid-next">答对 · 即将下一题</span>
-                )}
-              </span>
-              <span className="progress-right">
-                <span>
-                  {current.category} · 难度 {current.difficulty}
-                </span>
-                <PracticeElapsedTimer
-                  startedAtRef={startedAt}
-                  resetKey={`${current.id}:${timerResetKey}`}
-                  active={!locked}
-                  showTimer={showTimer}
-                  locked={locked}
-                  compact={false}
-                  onToggle={toggleTimerVisibility}
-                />
-                <button
-                  type="button"
-                  className="practice-timer"
-                  title={review ? '返回错题列表' : '退出当前训练回到选题面板（进度已自动保存）'}
-                  onClick={exitTraining}
-                >
-                  {review ? '退出复习' : '退出训练'}
-                </button>
-              </span>
-            </div>
-            <ProgressBar value={(index + 1) / questions.length} />
-            <div className="question-top-bar">
-              <div className="question-meta">
-                <span className="pill">{typeLabel}</span>
-                <span className="pill" title={current.source}>
-                  教材来源：{formatMaterialSource(current.source)}
-                </span>
-                {current.year && <span className="pill">{current.year}</span>}
-                {current.region && <span className="pill">{current.region}</span>}
-                {current.paper && <span className="pill">{current.paper}</span>}
-                {uncertain && <span className="pill warning">待复查</span>}
-              </div>
-              <div className="question-top-tools">
-                {!mobile && current.material && (
-                  <Button
-                    size="small"
-                    appearance={materialSplit ? 'secondary' : 'subtle'}
-                    icon={<ColumnsIcon />}
-                    title="切换材料左右分栏 / 上下排布"
-                    onClick={() => setMaterialSplit((value) => !value)}
-                  >
-                    {materialSplit ? '分栏对照' : '上下排布'}
-                  </Button>
-                )}
-                <Button
-                  size="small"
-                  appearance={rapidMode ? 'primary' : 'subtle'}
-                  icon={<LightningIcon weight={rapidMode ? 'fill' : 'regular'} />}
-                  title="极速连刷：单选/判断点击选项即刻提交，答对后自动跳下一题，答错停留在解析"
-                  onClick={() => {
-                    cancelRapidAdvance()
-                    setRapidMode((value) => !value)
-                  }}
-                >
-                  {rapidMode ? '极速中' : '极速'}
-                </Button>
-                {formulaCardAvailable && (
-                  <Button
-                    size="small"
-                    appearance={showFormulaCard ? 'secondary' : 'subtle'}
-                    icon={<CalculatorIcon />}
-                    title="展开/收起行测全模块公式与规律速查卡"
-                    onClick={() => setShowFormulaCard((value) => !value)}
-                  >
-                    速查卡
-                  </Button>
-                )}
-                <Button
-                  size="small"
-                  appearance={showScratchpad ? 'secondary' : 'subtle'}
-                  icon={<PaintBrushIcon />}
-                  title="打开/收起随手草稿纸 (S / Alt+D)"
-                  onClick={() => setShowScratchpad((value) => !value)}
-                >
-                  草稿纸
-                </Button>
-                <span className="toolbar-sep" aria-hidden="true" />
-                {/* 就地勘误要写回本地 Markdown：桌面端展示勘误，网页端/App 端提供轻量「反馈本题」 */}
-                {getCapabilities().localVault ? (
-                  <Button
-                    size="small"
-                    appearance="subtle"
-                    icon={<PencilSimpleIcon />}
-                    disabled={!canEditQuestion}
-                    title={
-                      canEditQuestion
-                        ? '就地修改题干/选项/答案/解析并写回源 Markdown'
-                        : vault?.readOnly && !vault?.isBuiltin
-                          ? '线上公共真题库为只读，连接本地 Markdown 知识库后可就地勘误'
-                          : '内置示例题库为只读，连接本地 Markdown 知识库后可就地勘误'
-                    }
-                    onClick={() => {
-                      cancelRapidAdvance()
-                      setEditOpen(true)
-                    }}
-                  >
-                    勘误
-                  </Button>
-                ) : (
-                  Boolean(getTransport().feedback) && (
-                    <Button
-                      size="small"
-                      appearance="subtle"
-                      icon={<WarningCircleIcon />}
-                      title="反馈本题答案、题干或图片问题"
-                      onClick={() => {
-                        cancelRapidAdvance()
-                        setFeedbackOpen(true)
-                      }}
-                    >
-                      反馈
-                    </Button>
-                  )
-                )}
-                <Button
-                  size="small"
-                  appearance={zenMode ? 'secondary' : 'subtle'}
-                  icon={zenMode ? <ArrowsInSimpleIcon /> : <ArrowsOutSimpleIcon />}
-                  title="切换沉浸专注视野（折叠/展开左侧导航 · Alt+Z）"
-                  onClick={toggleZenMode}
-                >
-                  {zenMode ? '退出专注' : '专注'}
-                </Button>
-                <ReadingTypographyBar
-                  typography={reading.typography}
-                  onUpdate={reading.update}
-                  onStepScale={reading.stepScale}
-                  onResetScale={reading.resetScale}
-                />
-              </div>
-            </div>
-          </>
+          <TrainerDesktopHeader
+            review={review}
+            index={index}
+            total={questions.length}
+            current={current}
+            typeLabel={typeLabel}
+            uncertain={uncertain}
+            rapidAdvancePending={rapidAdvancePending}
+            locked={locked}
+            startedAtRef={startedAt}
+            timerResetKey={timerResetKey}
+            showTimer={showTimer}
+            materialSplit={materialSplit}
+            rapidMode={rapidMode}
+            formulaCardAvailable={formulaCardAvailable}
+            showFormulaCard={showFormulaCard}
+            showScratchpad={showScratchpad}
+            canEditQuestion={canEditQuestion}
+            vault={vault}
+            zenMode={zenMode}
+            reading={reading}
+            onToggleTimer={toggleTimerVisibility}
+            onExit={exitTraining}
+            onToggleMaterialSplit={() => setMaterialSplit((value) => !value)}
+            onToggleRapidMode={() => {
+              cancelRapidAdvance()
+              setRapidMode((value) => !value)
+            }}
+            onToggleFormulaCard={() => setShowFormulaCard((value) => !value)}
+            onToggleScratchpad={() => setShowScratchpad((value) => !value)}
+            onOpenEdit={() => {
+              cancelRapidAdvance()
+              setEditOpen(true)
+            }}
+            onOpenFeedback={() => {
+              cancelRapidAdvance()
+              setFeedbackOpen(true)
+            }}
+            onToggleZenMode={toggleZenMode}
+          />
         )}
         {formulaCardAvailable && showFormulaCard && (
           <FormulaCheatCard category={current.category} />
@@ -1618,65 +1425,17 @@ export function Trainer({
               />
             )}
             {result && (
-              <div className="answer-panel">
-                <h3 className={result.correct ? 'positive' : 'negative'}>
-                  {result.correct ? '回答正确' : '回答错误'}
-                </h3>
-                <p>参考答案：{result.expected.join('、')}</p>
-                <MarkdownContent content={result.explanation} sourceFilePath={current.filePath} />
-                {result.nextReviewAt && (
-                  <p className="muted">
-                    已按艾宾浩斯阶梯安排复习：
-                    {result.intervalDays ? `${result.intervalDays} 天后再次巩固` : '已入待复习队列'}
-                    。
-                  </p>
-                )}
-                {result.mastered && <p className="positive">稳定答对，已标记为掌握。</p>}
-                {review && result.correct && !mobile && (
-                  <div className="review-rate-bar">
-                    <span className="muted">对照解析评估记忆掌握度（快捷键 1–4）：</span>
-                    <div className="button-row">
-                      {(
-                        [
-                          { key: 'forgot', label: '1 重来 · 1天' },
-                          { key: 'hard', label: '2 困难 · 短期' },
-                          { key: 'normal', label: '3 掌握 · 推进' },
-                          { key: 'easy', label: '4 秒杀 · 跃阶' }
-                        ] as const
-                      ).map((btn) => (
-                        <Button
-                          key={btn.key}
-                          size="small"
-                          appearance={reviewFeedback === btn.key ? 'primary' : 'secondary'}
-                          onClick={() => void rateReview(btn.key)}
-                        >
-                          {btn.label}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {!review && uncertain && result.correct && (
-                  <div className="button-row" style={{ marginTop: 8 }}>
-                    <Button
-                      size="small"
-                      appearance="secondary"
-                      disabled={enqueuedIds.includes(current.id)}
-                      onClick={() => void enqueueSingleUncertain(current.id)}
-                    >
-                      {enqueuedIds.includes(current.id)
-                        ? '已加入明日复习队列'
-                        : '标有不确定且已答对 · 加入明日间隔复习'}
-                    </Button>
-                  </div>
-                )}
-                {mobile && (
-                  <p className="muted q-source">
-                    来源：{formatMaterialSource(current.source)}
-                    {current.paper ? ` · ${current.paper}` : ''}
-                  </p>
-                )}
-              </div>
+              <TrainerAnswerPanel
+                current={current}
+                result={result}
+                review={review}
+                mobile={mobile}
+                uncertain={uncertain}
+                reviewFeedback={reviewFeedback}
+                enqueued={enqueuedIds.includes(current.id)}
+                onRateReview={(feedback) => void rateReview(feedback)}
+                onEnqueueUncertain={(questionId) => void enqueueSingleUncertain(questionId)}
+              />
             )}
           </div>
         </div>
@@ -1791,101 +1550,26 @@ export function Trainer({
         onJumpTo={(questionIndex) => void jumpTo(questionIndex)}
         hideNavigator={mobile}
       />
-      {/* 移动端贴底操作栏：上一题 / 题卡抽屉 / 主操作（提交或下一题），错题复习答对时上方多一行 SM-2 评分 */}
       {mobile && (
-        <div className="actionbar" data-testid="trainer-actionbar">
-          <div className="actionbar-inner">
-            {review && result?.correct && (
-              <div className="actionbar-rates">
-                {(
-                  [
-                    { key: 'forgot', label: '1 重来 · 1天', testId: 'trainer-rate-forgot' },
-                    { key: 'hard', label: '2 困难 · 短期', testId: 'trainer-rate-hard' },
-                    { key: 'normal', label: '3 掌握 · 推进', testId: 'trainer-rate-normal' },
-                    { key: 'easy', label: '4 秒杀 · 跃阶', testId: 'trainer-rate-easy' }
-                  ] as const
-                ).map((btn) => (
-                  <Button
-                    key={btn.key}
-                    data-testid={btn.testId}
-                    appearance={reviewFeedback === btn.key ? 'primary' : 'secondary'}
-                    onClick={() => void rateReview(btn.key)}
-                  >
-                    {btn.label}
-                  </Button>
-                ))}
-              </div>
-            )}
-            <Button
-              data-testid="trainer-prev"
-              appearance="subtle"
-              icon={<ArrowLeftIcon />}
-              disabled={index === 0 || loading}
-              onClick={() => void jumpTo(index - 1)}
-            >
-              上一题
-            </Button>
-            <Button
-              data-testid="trainer-sheet"
-              appearance="secondary"
-              icon={<SquaresFourIcon />}
-              onClick={() => setSheetOpen(true)}
-            >
-              题卡
-            </Button>
-            {locked ? (
-              <Button
-                data-testid="trainer-primary"
-                className="actionbar-grow"
-                appearance="primary"
-                icon={<SkipForwardIcon />}
-                onClick={() => void next()}
-              >
-                {index + 1 >= questions.length ? '完成本组' : '下一题'}
-              </Button>
-            ) : (
-              <Button
-                data-testid="trainer-primary"
-                className="actionbar-grow"
-                appearance="primary"
-                icon={<CheckIcon />}
-                onClick={() => void submit()}
-                disabled={loading}
-              >
-                提交答案
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
-      {mobile && (
-        <BottomSheet
-          open={sheetOpen}
-          onClose={() => setSheetOpen(false)}
-          title="题卡"
-          description={`已答 ${sessionResults.length} / ${questions.length} 题${session?.uncertainIds.length ? ` · ${session.uncertainIds.length} 题待查` : ''}`}
-          testId="question-sheet"
-        >
-          <QuestionNavigatorGrid
-            questions={questions}
-            currentIndex={index}
-            mode="flat"
-            feedbackMode={feedbackMode}
-            disabled={loading}
-            getStatus={(question) => {
-              const rec = answeredMap.get(question.id)
-              return {
-                answered: Boolean(rec),
-                correct: rec?.result.correct,
-                uncertain: session?.uncertainIds.includes(question.id) ?? false
-              }
-            }}
-            onSelect={(questionIndex) => {
-              setSheetOpen(false)
-              void jumpTo(questionIndex)
-            }}
-          />
-        </BottomSheet>
+        <TrainerMobileOverlays
+          questions={questions}
+          index={index}
+          session={session}
+          sessionResults={sessionResults}
+          answeredMap={answeredMap}
+          feedbackMode={feedbackMode}
+          loading={loading}
+          locked={locked}
+          review={review}
+          result={result}
+          reviewFeedback={reviewFeedback}
+          sheetOpen={sheetOpen}
+          onSheetOpenChange={setSheetOpen}
+          onRateReview={(feedback) => void rateReview(feedback)}
+          onJumpTo={(questionIndex) => void jumpTo(questionIndex)}
+          onSubmit={() => void submit()}
+          onNext={() => void next()}
+        />
       )}
       <ScratchpadDrawer
         open={showScratchpad}
@@ -1951,51 +1635,5 @@ export function Trainer({
         }}
       />
     </div>
-  )
-}
-
-function PracticeElapsedTimer(props: {
-  startedAtRef: React.MutableRefObject<number>
-  resetKey: string
-  active: boolean
-  showTimer: boolean
-  locked: boolean
-  compact: boolean
-  onToggle: () => void
-}): React.JSX.Element {
-  const { startedAtRef, resetKey, active, showTimer, locked, compact, onToggle } = props
-  const [elapsedSeconds, setElapsedSeconds] = useState(0)
-  useEffect(() => {
-    setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)))
-    if (!active) return
-    const timer = window.setInterval(() => {
-      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)))
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [resetKey, active, startedAtRef])
-  const timerText = `${String(Math.floor(elapsedSeconds / 60)).padStart(2, '0')}:${String(elapsedSeconds % 60).padStart(2, '0')}`
-  if (compact) {
-    return (
-      <button
-        type="button"
-        className={`q-topbar-timer tz-compact${showTimer && elapsedSeconds >= 60 && !locked ? ' is-overtime' : ''}${showTimer ? '' : ' is-paused'}`}
-        aria-label={showTimer ? '隐藏单题计时' : '显示单题计时'}
-        onClick={onToggle}
-      >
-        <ClockIcon size={13} aria-hidden />
-        {showTimer && <span>{timerText}</span>}
-      </button>
-    )
-  }
-  return (
-    <button
-      type="button"
-      className={`practice-timer${showTimer && elapsedSeconds >= 60 && !locked ? ' is-overtime' : ''}`}
-      title={showTimer ? '点击隐藏单题计时' : '点击显示单题计时'}
-      onClick={onToggle}
-    >
-      <ClockIcon size={12} />
-      {showTimer ? timerText : '计时已隐藏'}
-    </button>
   )
 }
