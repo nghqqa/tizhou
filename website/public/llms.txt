@@ -6,8 +6,8 @@
 
 - 官网：https://tizhou.nghqqa.cn/
 - 在线刷题（Web / PWA）：https://tizhou.nghqqa.cn/app/
-- 当前桌面版版本：v1.0.64（Windows 10/11 64 位，约 97 MB）
-- 桌面版下载（CNB 国内直链）：https://cnb.cool/nghqqa/tizhou/-/releases/download/v1.0.64/tizhou-setup-1.0.64.exe
+- 当前桌面版版本：v1.0.65（Windows 10/11 64 位，约 97 MB）
+- 桌面版下载（CNB 国内直链）：https://cnb.cool/nghqqa/tizhou/-/releases/download/v1.0.65/tizhou-setup-1.0.65.exe
 - 桌面版下载（GitHub Releases）：https://github.com/nghqqa/tizhou/releases/latest
 - Android 预览版：v1.0.63-preview（https://tizhou.nghqqa.cn/downloads/tizhou-v1.0.63-android-preview.apk）
 - 源码仓库：https://github.com/nghqqa/tizhou
