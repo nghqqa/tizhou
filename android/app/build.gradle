@@ -24,8 +24,8 @@ android {
         applicationId "com.tizhou.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdk = rootProject.ext.targetSdkVersion
-        versionCode 10066
-        versionName "1.0.66-preview"
+        versionCode 10067
+        versionName "1.0.67-preview"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

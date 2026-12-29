@@ -1,5 +1,14 @@
 # 更新日志
 
+## 1.0.67 - 2026-12-29
+
+### 备考全链路缺陷修复、模考弃考与离线断点续刷升级
+
+- **知识联动与申论专页闭环修复（`knowledge-links.ts`、`study.ts`、`study-repo.ts`、`ShenlunSolutionPage.tsx`）**：修复题目解析与题库直达方法文档的死链（正确跳转 `/thinking/xingce` 与 `/thinking/shenlun`）；修复行测知识卡「练 5 题检验」在二级子类目题库下的抽题兜底；申论知识卡与学习计划统一导向 `/shenlun-solution?type=...` 并自动预选题型，专项练习中申论主观题提交自动落草稿箱，不再按客观题判 0 分污染错题本。
+- **错因统计闭环与错题复习联动修复（`question-query-repo.ts`、`Trainer.tsx`、`ReviewPage.tsx`、`QuestionLibraryView.tsx`、`ReportsPage.tsx`）**：答错后补标错因同步回写最近一次错误作答记录，彻底打通学习报告与能力诊断统计；学习报告错因列表改为占错题总次数百分比，支持键盘无障碍操作与点击直达对应错因错题本；错题复习模式禁用极速自动跳题以保留 1–4 记忆评级窗口，并实时刷新到期数；错题本「针对当前筛选练错题」完整透传分类、错因、顽固错题与关键词条件。
+- **模考弃考机制与考场稳定性加固（`ExamHomePage.tsx`、`ExamRunPage.tsx`、`ExamChrome.tsx`、`ExamTimers.tsx`、`rpc-policy.ts`）**：新增 `exam.abandon`（桌面端与移动端考场内及模考首页均提供二次确认弃考入口，不写入错题本与正确率统计），修正历史模考表 `abandoned` 状态展示；修复倒计时归零保存失败时每秒重复触发交卷的竞态；预设模考显式提示当前地区/年份范围且国考仿真默认忽略旧省级地区筛选；自定义模考题量上限放宽至 135 题。
+- **公考高频备考体验升级（`OfflinePractice.tsx`、`EfficiencyQuadrantChart.tsx`、`FormulaCheatCard.tsx`、`study-methods.ts`、`DashboardPage.tsx`）**：离线题包新增按包持久化断点续刷与「从头重刷」（切号自动隔离清理）；效率四象限改按行测六大模块考场建议均题配速独立判定；补齐「政治理论」「常识判断」速查卡；优化 `findSimilarQuestions` 避免大库 2000 条截断；修复首页提醒日期键跨零点时区偏差。
+
 ## 1.0.66 - 2026-12-26
 
 ### 行测新大纲「政治理论」独立六大模块、错题 ↔ 知识双向闭环与 AI 苏格拉底讲解
