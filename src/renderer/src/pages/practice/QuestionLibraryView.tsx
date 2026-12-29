@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Button, Checkbox, Field, Input, Select, Textarea } from '@fluentui/react-components'
 import {
   BookmarkSimpleIcon,
@@ -38,6 +38,8 @@ export function QuestionLibraryView({
   tab: 'wrong' | 'favorite' | 'notes'
 }): React.JSX.Element {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const urlWrongCause = tab === 'wrong' ? (searchParams.get('wrongCause')?.trim() ?? '') : ''
   // 移动壳：导出收进「更多导出格式」，错题本给一个整行的 A4 打印入口；打印弹窗被拦时改开页内预览
   const mobile = useMobileShell()
   const showToast = useAppStore((state) => state.showToast)
@@ -47,7 +49,7 @@ export function QuestionLibraryView({
   const [items, setItems] = useState<QuestionLibraryItem[]>()
   const [categories, setCategories] = useState<Category[]>([])
   const [category, setCategory] = useState('')
-  const [wrongCause, setWrongCause] = useState('')
+  const [wrongCause, setWrongCause] = useState(urlWrongCause)
   const [stubbornOnly, setStubbornOnly] = useState(false)
   const search = useImeSearchInput({ delayMs: 200 })
   const activeQuery = search.debouncedValue.trim()
@@ -77,6 +79,12 @@ export function QuestionLibraryView({
       cancelled = true
     }
   }, [])
+
+  useEffect(() => {
+    if (tab === 'wrong') {
+      setWrongCause(urlWrongCause)
+    }
+  }, [tab, urlWrongCause])
 
   useEffect(() => {
     setPage(1)
@@ -288,6 +296,9 @@ export function QuestionLibraryView({
           const params = new URLSearchParams()
           params.set(tab === 'wrong' ? 'onlyWrong' : 'onlyFavorite', '1')
           if (category) params.set('category', category)
+          if (tab === 'wrong' && wrongCause) params.set('wrongCause', wrongCause)
+          if (tab === 'wrong' && stubbornOnly) params.set('minWrongCount', '2')
+          if (activeQuery) params.set('query', activeQuery)
           navigate(`/practice?${params.toString()}`)
         }}
       >
@@ -372,7 +383,17 @@ export function QuestionLibraryView({
         {tab === 'wrong' && (
           <>
             <Field label="错因筛选">
-              <Select value={wrongCause} onChange={(_, data) => setWrongCause(data.value)}>
+              <Select
+                value={wrongCause}
+                onChange={(_, data) => {
+                  const nextCause = data.value
+                  setWrongCause(nextCause)
+                  const nextParams = new URLSearchParams(searchParams)
+                  if (nextCause) nextParams.set('wrongCause', nextCause)
+                  else nextParams.delete('wrongCause')
+                  setSearchParams(nextParams, { replace: true })
+                }}
+              >
                 <option value="">全部错因</option>
                 {WRONG_CAUSE_OPTIONS.map((cause) => (
                   <option key={cause} value={cause}>

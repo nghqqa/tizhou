@@ -29,6 +29,8 @@ export interface QuestionListFilter {
   onlyWrong?: boolean
   onlyFavorite?: boolean
   onlyUnattempted?: boolean
+  wrongCause?: string
+  minWrongCount?: number
   limit?: number
 }
 
@@ -285,10 +287,27 @@ export function buildQuestionFilter(filter: QuestionListFilter): {
     values.push(filter.paper.trim())
   }
   appendKeywordFilter(where, values, filter.query, QUESTION_SEARCH_COLUMNS)
-  if (filter.onlyWrong)
-    where.push(
-      'EXISTS (SELECT 1 FROM wrong_questions w WHERE w.question_id = q.id AND w.mastered = 0)'
-    )
+  if (
+    filter.onlyWrong ||
+    filter.wrongCause?.trim() ||
+    (filter.minWrongCount && filter.minWrongCount > 0)
+  ) {
+    const wrongClauses = ['w.question_id = q.id', 'w.mastered = 0']
+    const cause = filter.wrongCause?.trim()
+    if (cause) {
+      if (cause === '未标注') {
+        wrongClauses.push("(w.last_wrong_cause IS NULL OR trim(w.last_wrong_cause) = '')")
+      } else {
+        wrongClauses.push('w.last_wrong_cause = ?')
+        values.push(cause)
+      }
+    }
+    if (filter.minWrongCount && filter.minWrongCount > 0) {
+      wrongClauses.push('w.wrong_count >= ?')
+      values.push(Math.round(filter.minWrongCount))
+    }
+    where.push(`EXISTS (SELECT 1 FROM wrong_questions w WHERE ${wrongClauses.join(' AND ')})`)
+  }
   if (filter.onlyFavorite)
     where.push('EXISTS (SELECT 1 FROM favorites f WHERE f.question_id = q.id)')
   if (filter.onlyUnattempted)

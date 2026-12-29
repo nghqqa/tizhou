@@ -12,16 +12,29 @@ export function ExamCountdownBadge(props: {
   const { exam, compact, onExpire } = props
   const onExpireRef = useRef(onExpire)
   onExpireRef.current = onExpire
+  const expiredExamIdRef = useRef<string | null>(null)
   const [seconds, setSeconds] = useState(() => remainingSeconds(exam))
   useEffect(() => {
+    let timer: number | undefined
     const sync = (): void => {
       const rem = remainingSeconds(exam)
       setSeconds(rem)
-      if (rem === 0) onExpireRef.current()
+      if (rem === 0 && expiredExamIdRef.current !== exam.id) {
+        expiredExamIdRef.current = exam.id
+        if (timer !== undefined) {
+          window.clearInterval(timer)
+          timer = undefined
+        }
+        onExpireRef.current()
+      }
     }
     sync()
-    const timer = window.setInterval(sync, 1000)
-    return () => window.clearInterval(timer)
+    if (expiredExamIdRef.current !== exam.id) {
+      timer = window.setInterval(sync, 1000)
+    }
+    return () => {
+      if (timer !== undefined) window.clearInterval(timer)
+    }
   }, [exam.id, exam.startedAt, exam.durationMinutes])
   const timeText = `${String(Math.floor(seconds / 3600)).padStart(2, '0')}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
   if (compact) {

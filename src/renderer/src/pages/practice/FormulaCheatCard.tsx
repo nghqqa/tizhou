@@ -7,7 +7,9 @@ export type CheatCardTabKey = CheatCardModule['key']
 
 export function resolveCheatCardTab(category?: string): CheatCardTabKey {
   const mod = normalizeXingceModule(category ?? '')
-  if (mod === '数量关系' || mod === '判断推理') return mod
+  if (mod === '数量关系' || mod === '判断推理' || mod === '政治理论' || mod === '常识判断') {
+    return mod
+  }
   if (mod === '言语理解与表达') return '言语理解'
   return '资料分析'
 }

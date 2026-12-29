@@ -290,23 +290,65 @@ export function ReportsPage(): React.JSX.Element {
                     </tbody>
                   </table>
                 </Section>
-                <Section title="错误原因">
-                  <ul className="data-list">
-                    {report.wrongCauses.map((item) => (
-                      <li className="data-row" key={item.cause}>
-                        <div>
-                          <strong>{item.cause}</strong>
-                          <span>
-                            {report.totalAttempts
-                              ? Math.round((item.count / report.totalAttempts) * 100)
-                              : 0}
-                            % 的全部作答
-                          </span>
-                        </div>
-                        <strong>{item.count}</strong>
-                      </li>
-                    ))}
-                  </ul>
+                <Section
+                  title="错误原因"
+                  description="按错题总次数占比排序，点击任意错因直达错题本对应筛选。"
+                >
+                  {(() => {
+                    const wrongTotal = report.wrongCauses.reduce((sum, item) => sum + item.count, 0)
+                    return wrongTotal > 0 ? (
+                      <ul className="data-list">
+                        {report.wrongCauses.map((item, idx) => {
+                          const ratio = Math.round((item.count / wrongTotal) * 100)
+                          return (
+                            <li
+                              key={item.cause}
+                              style={{
+                                borderBottom:
+                                  idx === report.wrongCauses.length - 1
+                                    ? 0
+                                    : '1px solid var(--tz-border)'
+                              }}
+                            >
+                              <button
+                                type="button"
+                                className="data-row"
+                                style={{
+                                  width: '100%',
+                                  background: 'transparent',
+                                  border: 0,
+                                  textAlign: 'left',
+                                  cursor: 'pointer',
+                                  font: 'inherit'
+                                }}
+                                aria-label={`查看「${item.cause}」相关错题，共 ${item.count} 次，占错题 ${ratio}%`}
+                                title={`点击查看「${item.cause}」相关错题`}
+                                onClick={() =>
+                                  navigate(
+                                    `/review?tab=wrong&wrongCause=${encodeURIComponent(item.cause)}`
+                                  )
+                                }
+                              >
+                                <div>
+                                  <strong>{item.cause}</strong>
+                                  <span>占错题 {ratio}%</span>
+                                </div>
+                                <div
+                                  className="button-row"
+                                  style={{ alignItems: 'center', gap: 6 }}
+                                >
+                                  <strong>{item.count} 次</strong>
+                                  <ArrowRightIcon size={14} className="muted" aria-hidden />
+                                </div>
+                              </button>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    ) : (
+                      <p className="muted">当前时间范围内暂无错题记录。</p>
+                    )
+                  })()}
                 </Section>
               </div>
             </>

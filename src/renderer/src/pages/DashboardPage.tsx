@@ -68,6 +68,12 @@ function currentPlanDay(startDate: string, durationDays: number): number {
   return Math.max(1, Math.min(durationDays, offset))
 }
 
+function formatLocalDateKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate()
+  ).padStart(2, '0')}`
+}
+
 function buildCalendar(
   dashboard: DashboardData
 ): Array<{ date: string; attempts: number; accuracy: number; isToday: boolean }> {
@@ -79,9 +85,7 @@ function buildCalendar(
     date.setDate(today.getDate() - offset)
     // 本地日期键与后端 date(created_at,'localtime') 聚合同口径：toISOString 会取 UTC 日期，
     // 北京时间 00:00~08:00 间打开首页时"今天"会被标到昨天
-    const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
-      date.getDate()
-    ).padStart(2, '0')}`
+    const dateStr = formatLocalDateKey(date)
     const activity = activityMap.get(dateStr)
     cells.push({
       date: dateStr,
@@ -339,7 +343,7 @@ export function DashboardPage(): React.JSX.Element {
   const authIdentity = useAuthStore((state) => state.identity)
   const hasRecoveryCode = useAuthStore((state) => state.hasRecoveryCode)
   const cumulativeAttempts = dashboard.subjectMastery.reduce((sum, item) => sum + item.attempts, 0)
-  const todayKey = new Date().toISOString().slice(0, 10)
+  const todayKey = formatLocalDateKey(new Date())
   const [guestTipDismissed, setGuestTipDismissed] = useState(() => {
     try {
       return window.localStorage.getItem('tizhou.guestReminderDismissedDate') === todayKey

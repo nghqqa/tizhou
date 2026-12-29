@@ -13,7 +13,12 @@ import {
   normalizeRegionName
 } from '../../../shared/region'
 import { inspectShenlunMaterialQuality } from '../../../shared/shenlun'
-import { expandCategoryFilter, isWholeXingceModule } from '../../../shared/study-constants'
+import {
+  XINGCE_MODULE_ORDER,
+  expandCategoryFilter,
+  isWholeXingceModule,
+  normalizeXingceModule
+} from '../../../shared/study-constants'
 import { sha256Hex } from '../../utils/common'
 import {
   isOrphanReasoningGroupParts,
@@ -36,7 +41,8 @@ import {
   mapDocument,
   mapQuestion,
   numberValue,
-  parseJson
+  parseJson,
+  runInTransaction
 } from './mappers'
 import {
   catalogFacetsCache,
@@ -490,13 +496,30 @@ export function setWrongQuestionCause(
   wrongCause: string
 ): void {
   const trimmed = wrongCause.trim().slice(0, 40)
-  const exists = db.prepare('SELECT 1 FROM wrong_questions WHERE question_id = ?').get(questionId)
-  if (exists) {
-    db.prepare('UPDATE wrong_questions SET last_wrong_cause = ? WHERE question_id = ?').run(
-      trimmed || null,
-      questionId
-    )
-  }
+  const normalized = trimmed || null
+  runInTransaction(db, () => {
+    const exists = db.prepare('SELECT 1 FROM wrong_questions WHERE question_id = ?').get(questionId)
+    if (exists) {
+      db.prepare('UPDATE wrong_questions SET last_wrong_cause = ? WHERE question_id = ?').run(
+        normalized,
+        questionId
+      )
+    }
+    const latestWrong = db
+      .prepare(
+        `SELECT rowid FROM attempts
+         WHERE question_id = ? AND correct = 0
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 1`
+      )
+      .get(questionId) as { rowid?: number | bigint } | undefined
+    if (latestWrong?.rowid !== undefined) {
+      db.prepare('UPDATE attempts SET wrong_cause = ? WHERE rowid = ?').run(
+        normalized,
+        latestWrong.rowid
+      )
+    }
+  })
 }
 
 export function listDocuments(
@@ -599,24 +622,86 @@ export function getQuestionFacets(
 export function findSimilarQuestions(db: DatabaseSync, questionId: string, limit = 5): Question[] {
   const source = getQuestion(db, questionId)
   if (!source) return []
-  const rows = db
-    .prepare(
-      `SELECT q.id, q.category, q.tags_json, q.difficulty
-       FROM questions q JOIN vault_registry v ON v.id = q.vault_id
-       WHERE v.active = 1 AND q.subject = ? AND q.id != ?
-       ORDER BY q.year DESC, q.category, q.id LIMIT 2000`
-    )
-    .all(source.subject, source.id) as Row[]
-  const sourceTags = new Set(source.tags)
   const cap = Math.max(1, Math.min(20, Number.isFinite(limit) ? Math.round(limit) : 5))
-  const topIds = rows
+  const targetPoolSize = Math.max(cap * 4, 20)
+  const candidateMap = new Map<string, Row>()
+  const collectRows = (rows: Row[]): void => {
+    for (const row of rows) {
+      const id = String(row.id)
+      if (!candidateMap.has(id)) candidateMap.set(id, row)
+    }
+  }
+
+  // 1) 优先限定同精确 category 检索，避免大题库仅按最新 2000 条截断导致老真题或小类找不到相似题
+  collectRows(
+    db
+      .prepare(
+        `SELECT q.id, q.category, q.tags_json, q.difficulty
+         FROM questions q JOIN vault_registry v ON v.id = q.vault_id
+         WHERE v.active = 1 AND q.subject = ? AND q.category = ? AND q.id != ?
+         ORDER BY q.year DESC, q.id LIMIT 1000`
+      )
+      .all(source.subject, source.category, source.id) as Row[]
+  )
+
+  // 2) 同精确类目候选不足时，扩展到同大模块（如 判断推理 下其他子类目）
+  const sourceModule =
+    source.subject === 'xingce' ? normalizeXingceModule(source.category) : source.category
+  if (
+    candidateMap.size < targetPoolSize &&
+    source.subject === 'xingce' &&
+    (XINGCE_MODULE_ORDER as readonly string[]).includes(sourceModule)
+  ) {
+    const sameModuleCats = listCategories(db, { subject: 'xingce' })
+      .map((item) => item.name)
+      .filter((name) => name !== source.category && normalizeXingceModule(name) === sourceModule)
+    if (sameModuleCats.length > 0) {
+      const placeholders = sameModuleCats.map(() => '?').join(', ')
+      collectRows(
+        db
+          .prepare(
+            `SELECT q.id, q.category, q.tags_json, q.difficulty
+             FROM questions q JOIN vault_registry v ON v.id = q.vault_id
+             WHERE v.active = 1 AND q.subject = ? AND q.category IN (${placeholders}) AND q.id != ?
+             ORDER BY q.year DESC, q.category, q.id LIMIT 1000`
+          )
+          .all(source.subject, ...sameModuleCats, source.id) as Row[]
+      )
+    }
+  }
+
+  // 3) 仍不足时回退到同科目最新候选兜底
+  if (candidateMap.size < cap) {
+    collectRows(
+      db
+        .prepare(
+          `SELECT q.id, q.category, q.tags_json, q.difficulty
+           FROM questions q JOIN vault_registry v ON v.id = q.vault_id
+           WHERE v.active = 1 AND q.subject = ? AND q.id != ?
+           ORDER BY q.year DESC, q.category, q.id LIMIT 2000`
+        )
+        .all(source.subject, source.id) as Row[]
+    )
+  }
+
+  const sourceTags = new Set(source.tags)
+  const topIds = [...candidateMap.values()]
     .map((row) => {
+      const cat = String(row.category)
       const tags = parseJson<string[]>(row.tags_json, [])
       const difficulty = Math.max(1, Math.min(5, numberValue(row.difficulty)))
+      const sameCategoryScore = cat === source.category ? 10 : 0
+      const sameModuleScore =
+        !sameCategoryScore &&
+        source.subject === 'xingce' &&
+        normalizeXingceModule(cat) === sourceModule
+          ? 4
+          : 0
       return {
         id: String(row.id),
         score:
-          (String(row.category) === source.category ? 10 : 0) +
+          sameCategoryScore +
+          sameModuleScore +
           tags.filter((tag) => sourceTags.has(tag)).length * 3 -
           Math.abs(difficulty - source.difficulty)
       }

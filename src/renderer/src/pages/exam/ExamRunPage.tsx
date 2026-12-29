@@ -86,6 +86,7 @@ function isSameExamMaterialGroup(a: Question, b: Question): boolean {
 export function ExamRunPage(): React.JSX.Element {
   const navigate = useNavigate()
   const refresh = useAppStore((state) => state.refreshDashboard)
+  const showToast = useAppStore((state) => state.showToast)
   const zenMode = useAppStore((state) => state.zenMode)
   const toggleZenMode = useAppStore((state) => state.toggleZenMode)
   const mobile = useMobileShell()
@@ -95,6 +96,8 @@ export function ExamRunPage(): React.JSX.Element {
   const [index, setIndex] = useState(0)
   const [error, setError] = useState('')
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [abandonOpen, setAbandonOpen] = useState(false)
+  const [abandoning, setAbandoning] = useState(false)
   const [finishing, setFinishing] = useState(false)
   const [showScratchpad, setShowScratchpad] = useState(false)
   const [materialOpen, setMaterialOpen] = useState(false)
@@ -768,6 +771,26 @@ export function ExamRunPage(): React.JSX.Element {
     if (added) scheduleEssaySave(next)
   }
 
+  async function abandonExamSession(): Promise<void> {
+    if (!exam || abandoning || finishingRef.current) return
+    clearTimeout(essayTimerRef.current)
+    essayTimerRef.current = undefined
+    setAbandoning(true)
+    setError('')
+    try {
+      await invoke<ExamSession>({ method: 'exam.abandon', params: { examId: exam.id } })
+      pruneStaleExamUncertainKeys(undefined)
+      void refresh()
+      setAbandonOpen(false)
+      showToast('已放弃本次模考')
+      navigate('/exam', { replace: true })
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '放弃模考失败')
+    } finally {
+      setAbandoning(false)
+    }
+  }
+
   return (
     <div className="page">
       <div className="exam-zen-hide">
@@ -777,6 +800,18 @@ export function ExamRunPage(): React.JSX.Element {
           title={title}
           description={
             mobile ? undefined : `开始于 ${formatDate(exam.startedAt)}，答案会自动保存。`
+          }
+          actions={
+            !mobile && (
+              <Button
+                size="small"
+                appearance="subtle"
+                disabled={finishing || abandoning}
+                onClick={() => setAbandonOpen(true)}
+              >
+                放弃本次模考
+              </Button>
+            )
           }
         />
       </div>
@@ -808,6 +843,7 @@ export function ExamRunPage(): React.JSX.Element {
           }}
           onToggleScratchpad={() => setShowScratchpad((value) => !value)}
           onOpenConfirm={() => setConfirmOpen(true)}
+          onOpenAbandon={() => setAbandonOpen(true)}
           onToggleZenMode={toggleZenMode}
           onCardAlertChange={setCardAlertEnabled}
           onSnippetOpenChange={setSnippetOpen}
@@ -1196,6 +1232,21 @@ export function ExamRunPage(): React.JSX.Element {
         busy={finishing}
         onConfirm={finish}
         onCancel={() => setConfirmOpen(false)}
+      />
+      <ConfirmDialog
+        open={abandonOpen}
+        title="确认放弃本次模考"
+        description={
+          <>
+            确认放弃「{title}」？放弃后本次模考将标记为已放弃，
+            <strong>不会计入错题本、作答记录或正确率统计</strong>，之后可随时开始新模考。
+          </>
+        }
+        cancelLabel="继续作答"
+        confirmLabel="确认放弃"
+        busy={abandoning}
+        onConfirm={abandonExamSession}
+        onCancel={() => setAbandonOpen(false)}
       />
       <ScratchpadDrawer
         open={showScratchpad}

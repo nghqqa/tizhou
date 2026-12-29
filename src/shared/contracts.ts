@@ -1,5 +1,5 @@
 import { isShenlunCategoryName } from './study-constants'
-import type { ShenlunMaterialQualityLevel } from './shenlun'
+import { classifyShenlunType, type ShenlunMaterialQualityLevel } from './shenlun'
 
 export type Subject = 'xingce' | 'shenlun'
 export type QuestionType = 'single' | 'multiple' | 'judge' | 'essay'
@@ -358,6 +358,8 @@ export interface QuestionFilter {
   onlyWrong?: boolean
   onlyFavorite?: boolean
   onlyUnattempted?: boolean
+  wrongCause?: string
+  minWrongCount?: number
   limit?: number
 }
 
@@ -536,6 +538,20 @@ export function isEmptyDocumentBucket(path: string, documentBuckets?: DocumentBu
   return documentBuckets[path as keyof NonNullable<DocumentBuckets>] === 0
 }
 
+/** 将申论分类映射为 /shenlun-solution（带题型预选参数） */
+export function buildShenlunSolutionRoute(category?: string): string {
+  const trimmed = (category ?? '').trim()
+  if (
+    trimmed &&
+    /大作文|作文|申发论述|文章写作|贯彻执行|应用文|公文|综合分析|综合题|归纳概括|提出对策|单一题|概括|对策/.test(
+      trimmed
+    )
+  ) {
+    return `/shenlun-solution?type=${encodeURIComponent(classifyShenlunType(trimmed))}`
+  }
+  return '/shenlun-solution'
+}
+
 function resolvePlanItemRouteBase(item: LearningPlanItem): string {
   if (item.route) return item.route
   const catQuery =
@@ -546,7 +562,9 @@ function resolvePlanItemRouteBase(item: LearningPlanItem): string {
     case 'read_knowledge':
       return isShenlunCategoryName(item.category ?? '') ? '/thinking/shenlun' : '/thinking/xingce'
     case 'official_practice':
-      return `/practice?mode=adaptive&count=${item.target || 10}${catQuery}`
+      return isShenlunCategoryName(item.category ?? '')
+        ? buildShenlunSolutionRoute(item.category)
+        : `/practice?mode=adaptive&count=${item.target || 10}${catQuery}`
     case 'official_review':
       return '/review'
     case 'ai_variant':
@@ -560,12 +578,14 @@ function resolvePlanItemRouteBase(item: LearningPlanItem): string {
 export function planItemRoute(item: LearningPlanItem, documentBuckets?: DocumentBuckets): string {
   const baseRoute = resolvePlanItemRouteBase(item)
   if (item.type === 'read_knowledge' && isEmptyDocumentBucket(baseRoute, documentBuckets)) {
-    const subjectParam = isShenlunCategoryName(item.category ?? '') ? '&subject=shenlun' : ''
+    if (isShenlunCategoryName(item.category ?? '')) {
+      return buildShenlunSolutionRoute(item.category)
+    }
     const catQuery =
       item.category && item.category !== '综合能力'
         ? `&category=${encodeURIComponent(item.category)}`
         : ''
-    return `/practice?mode=adaptive&count=10${subjectParam}${catQuery}`
+    return `/practice?mode=adaptive&count=10${catQuery}`
   }
   return baseRoute
 }
@@ -1293,6 +1313,7 @@ export interface WorkbenchMethodMap {
   'exam.active': { params?: undefined; result: ExamSession | undefined }
   'exam.save': { params: { examId: string; answer: ExamAnswer }; result: ExamSession }
   'exam.finish': { params: { examId: string; uncertainIds?: string[] }; result: ExamSession }
+  'exam.abandon': { params: { examId: string }; result: ExamSession }
   'exam.history': { params?: undefined; result: ExamSession[] }
   'exam.get': { params: { examId: string }; result: ExamSession | null }
   'exam.papers': { params?: undefined; result: PaperSummary[] }

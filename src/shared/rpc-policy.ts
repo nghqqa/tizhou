@@ -72,6 +72,7 @@ export const RPC_ACCESS_POLICY: Readonly<Record<WorkbenchMethod, RpcAccessLevel>
   'exam.active': 'web-readonly',
   'exam.save': 'web',
   'exam.finish': 'web',
+  'exam.abandon': 'web',
   'exam.history': 'web-readonly',
   'exam.get': 'web-readonly',
   'exam.papers': 'web-readonly',

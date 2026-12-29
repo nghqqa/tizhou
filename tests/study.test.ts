@@ -578,6 +578,69 @@ describe('StudyService.selectPractice（抽题池与筛选）', () => {
     expect(pickedDataAnalysis).toEqual([])
   })
 
+  it('行测知识卡短子类名自动匹配前缀子类目、标签与母模块兜底，避免抽空', () => {
+    const vaultId = database.getActiveVault()!.id
+    const db = (
+      database as unknown as {
+        db: { prepare: (sql: string) => { run: (...v: unknown[]) => unknown } }
+      }
+    ).db
+    const insertRow = db.prepare(
+      `INSERT INTO questions(
+        id, vault_id, subject, category, type, stem, options_json, answer_json, explanation,
+        difficulty, source, region, tags_json, content_hash, indexed_at
+      ) VALUES (?, ?, 'xingce', ?, 'single', ?, ?, '["A"]', '解析',
+        3, '真题测试', '省考', ?, ?, '2025-01-01')`
+    )
+    const opts = JSON.stringify([
+      { key: 'A', text: '甲' },
+      { key: 'B', text: '乙' }
+    ])
+    // 1) 库内以前缀子类名存储「判断推理-图形推理」
+    insertRow.run('sub-tu-1', vaultId, '判断推理-图形推理', '前缀图推1', opts, '[]', 'h-sub-1')
+    insertRow.run('sub-tu-2', vaultId, '判断推理-图形推理', '前缀图推2', opts, '[]', 'h-sub-2')
+    const pickedGraph = study.selectPractice({
+      mode: 'sequence',
+      count: 5,
+      filter: { subject: 'xingce', category: '图形推理', region: '省考' }
+    })
+    expect(pickedGraph.map((item) => item.id)).toEqual(['sub-tu-1', 'sub-tu-2'])
+
+    // 2) 库内仅存母模块「言语理解与表达」，通过标签「逻辑填空」命中
+    insertRow.run(
+      'sub-yy-1',
+      vaultId,
+      '言语理解与表达',
+      '标签填空1',
+      opts,
+      JSON.stringify(['逻辑填空']),
+      'h-sub-3'
+    )
+    insertRow.run(
+      'sub-yy-2',
+      vaultId,
+      '言语理解与表达',
+      '其他言语1',
+      opts,
+      JSON.stringify(['片段阅读']),
+      'h-sub-4'
+    )
+    const pickedFill = study.selectPractice({
+      mode: 'sequence',
+      count: 5,
+      filter: { subject: 'xingce', category: '逻辑填空', region: '省考' }
+    })
+    expect(pickedFill.map((item) => item.id)).toEqual(['sub-yy-1'])
+
+    // 3) 库内同模块下既无子类名也无对应标签，回退到该母模块兜底而不报错抽空
+    const pickedFallback = study.selectPractice({
+      mode: 'sequence',
+      count: 5,
+      filter: { subject: 'xingce', category: '类比推理', region: '省考' }
+    })
+    expect(pickedFallback.map((item) => item.id)).toEqual(['sub-tu-1', 'sub-tu-2'])
+  })
+
   it('selectExamByQuotas 的模块配比同时命中库内二级前缀子类目与独立子类目，子类目配比不扩散', () => {
     const singles = [
       ['quota-tu-1', '判断推理-图形推理'],
@@ -1070,7 +1133,7 @@ describe('StudyService.getDiagnosis（强弱项门槛与严格互斥）', () => 
       plan.items.filter((item) => item.type === 'official_practice').map((item) => item.route)
     ).toEqual([
       `/practice?mode=adaptive&count=10&category=${encodeURIComponent('主旨概括')}`,
-      `/practice?mode=adaptive&subject=shenlun&count=10&category=${encodeURIComponent('公文写作')}`
+      `/shenlun-solution?type=${encodeURIComponent('公文题')}`
     ])
     // route 字段优先；缺省时按分类推导阅读路由
     expect(planItemRoute({ ...plan.items[0]!, route: undefined })).toBe('/thinking/xingce')
@@ -1088,6 +1151,20 @@ describe('StudyService.getDiagnosis（强弱项门槛与严格互斥）', () => 
     expect(planItemActionLabel(plan.items[0]!, shenlunOnlyBuckets)).toBe('去训练')
     expect(planItemRoute(plan.items[3]!, shenlunOnlyBuckets)).toBe('/thinking/shenlun')
     expect(planItemActionLabel(plan.items[3]!, shenlunOnlyBuckets)).toBe('去阅读')
+  })
+
+  it('补标错因后 getDiagnosis 能统计到该错因并生成针对性复盘建议', () => {
+    const q = database.listQuestions({ subject: 'xingce' })[0]!
+    database.submitAttempt({
+      questionId: q.id,
+      answer: ['Z'],
+      durationSeconds: 30,
+      mode: 'practice'
+    })
+    expect(study.getDiagnosis().recommendations.join('')).not.toContain('最常见错因')
+
+    database.setWrongQuestionCause(q.id, '计算失误')
+    expect(study.getDiagnosis().recommendations.join('')).toContain('最常见错因是「计算失误」')
   })
 })
 

@@ -85,6 +85,7 @@ const WRITE_METHODS = [
   'exam.create',
   'exam.save',
   'exam.finish',
+  'exam.abandon',
   'exam.createPaper',
   'exam.createShenlunPaper',
   'draft.save',

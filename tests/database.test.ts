@@ -1703,4 +1703,139 @@ describe('地区回填去污染、事务回滚与联考地区串台', () => {
       'year'
     ])
   })
+
+  it('setWrongQuestionCause 同步回写最近错题 attempts.wrong_cause，并支持 wrongCause / minWrongCount 筛选', () => {
+    const [q1, q2] = database.listQuestions({ subject: 'xingce' })
+    expect(q1 && q2).toBeTruthy()
+    // 首次答错不带错因
+    database.submitAttempt({
+      questionId: q1!.id,
+      answer: ['Z'],
+      durationSeconds: 20,
+      mode: 'practice'
+    })
+    expect(database.getReport('all').wrongCauses).toEqual([{ cause: '未标注', count: 1 }])
+
+    // 补标错因后，学习报告立刻统计到该错因
+    database.setWrongQuestionCause(q1!.id, '审题失误')
+    expect(database.getReport('all').wrongCauses).toEqual([{ cause: '审题失误', count: 1 }])
+
+    // q2 连续答错两次成为顽固错题
+    database.submitAttempt({
+      questionId: q2!.id,
+      answer: ['Z'],
+      durationSeconds: 12,
+      mode: 'practice',
+      wrongCause: '计算失误'
+    })
+    database.submitAttempt({
+      questionId: q2!.id,
+      answer: ['Z'],
+      durationSeconds: 15,
+      mode: 'practice'
+    })
+
+    const byCause = database.listQuestions({ onlyWrong: true, wrongCause: '审题失误' })
+    expect(byCause.map((item) => item.id)).toEqual([q1!.id])
+
+    const stubborn = database.listQuestions({ onlyWrong: true, minWrongCount: 2 })
+    expect(stubborn.map((item) => item.id)).toEqual([q2!.id])
+  })
+
+  it('abandonExam 仅放弃进行中模考且绝不写入 attempts 或 wrong_questions', () => {
+    const questions = database.listQuestions({ subject: 'xingce' }).slice(0, 2)
+    expect(questions.length).toBeGreaterThanOrEqual(2)
+    const exam = database.createExam(
+      { title: '弃考测试卷', subject: 'xingce', durationMinutes: 30, questionCount: 2 },
+      questions
+    )
+    database.saveExamAnswer(exam.id, {
+      questionId: questions[0]!.id,
+      answer: ['Z'],
+      durationSeconds: 18
+    })
+
+    const abandoned = database.abandonExam(exam.id)
+    expect(abandoned.status).toBe('abandoned')
+    expect(database.getActiveExam()).toBeUndefined()
+    // 幂等
+    expect(database.abandonExam(exam.id).status).toBe('abandoned')
+    // 不污染作答与错题本
+    expect(database.getReport('all').totalAttempts).toBe(0)
+    expect(database.listQuestionLibrary({ tab: 'wrong' })).toHaveLength(0)
+    // 已放弃不可再交卷
+    expect(() => database.finishExam(exam.id)).toThrow(/已放弃/)
+
+    // 已交卷模考不可再放弃
+    const exam2 = database.createExam(
+      { title: '已交卷测试', subject: 'xingce', durationMinutes: 30, questionCount: 2 },
+      questions
+    )
+    database.finishExam(exam2.id)
+    expect(() => database.abandonExam(exam2.id)).toThrow(/仅进行中的模考可以放弃/)
+  })
+
+  it('recordAttempt 对申论主观题落入草稿箱并记录耗时，绝不按客观题判错污染错题本', () => {
+    const essay = database.listQuestions({ subject: 'shenlun' })[0]
+    expect(essay).toBeTruthy()
+    const result = database.submitAttempt({
+      questionId: essay!.id,
+      answer: ['一、问题表现；二、对策建议。'],
+      durationSeconds: 120,
+      mode: 'practice'
+    })
+    expect(result.correct).toBe(true)
+    expect(result.nextReviewAt).toBeUndefined()
+    expect(database.getDraft(`draft-${essay!.id}`)?.content).toBe('一、问题表现；二、对策建议。')
+    expect(database.listQuestionLibrary({ tab: 'wrong' })).toHaveLength(0)
+    expect(database.getDueReviews()).toHaveLength(0)
+    const report = database.getReport('all')
+    expect(report.studyMinutes).toBe(2)
+    expect(report.wrongCauses).toEqual([])
+  })
+
+  it('findSimilarQuestions 优先检索同精确类目，超过 2000 条新题时老真题小类仍能找到相似题', () => {
+    const vaultId = database.getActiveVault()!.id
+    const rawDb = (
+      database as unknown as {
+        db: { prepare: (sql: string) => { run: (...v: unknown[]) => unknown } }
+      }
+    ).db
+    const insert = rawDb.prepare(
+      `INSERT INTO questions(
+        id, vault_id, subject, category, type, stem, options_json, answer_json, explanation,
+        difficulty, source, year, tags_json, content_hash, indexed_at
+      ) VALUES (?, ?, 'xingce', ?, 'single', ?, '[{"key":"A","text":"甲"}]', '["A"]', '解析',
+        3, '大库测试', ?, ?, ?, '2026-01-01')`
+    )
+    database.transaction(() => {
+      // 2050 道 2026 年其他模块新题（若全库按 year DESC LIMIT 2000 会彻底截断老真题）
+      for (let i = 1; i <= 2050; i += 1) {
+        insert.run(
+          `bulk-new-${i}`,
+          vaultId,
+          '言语理解与表达',
+          `新题 ${i}`,
+          2026,
+          '["逻辑填空"]',
+          `h-bulk-${i}`
+        )
+      }
+      // 3 道 2016 年小类老真题
+      for (let i = 1; i <= 3; i += 1) {
+        insert.run(
+          `old-rare-${i}`,
+          vaultId,
+          '判断推理-图形推理',
+          `2016图推 ${i}`,
+          2016,
+          '["一笔画"]',
+          `h-rare-${i}`
+        )
+      }
+    })
+
+    const similar = database.findSimilarQuestions('old-rare-1', 5)
+    expect(similar.slice(0, 2).map((q) => q.id)).toEqual(['old-rare-2', 'old-rare-3'])
+  })
 })

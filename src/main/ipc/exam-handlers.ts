@@ -6,6 +6,7 @@ type ExamHandlerKeys =
   | 'exam.active'
   | 'exam.save'
   | 'exam.finish'
+  | 'exam.abandon'
   | 'exam.history'
   | 'exam.get'
   | 'exam.papers'
@@ -47,6 +48,7 @@ export function createExamHandlers(ctx: BusinessContext): Pick<IpcHandlerMap, Ex
       return database.saveExamAnswer(params.examId, params.answer)
     },
     'exam.finish': (params) => database.finishExam(params.examId, params.uncertainIds),
+    'exam.abandon': (params) => database.abandonExam(params.examId),
     'exam.history': () => database.listExams(),
     'exam.get': (params) => database.getExamById(params.examId) ?? null,
     'exam.papers': () => database.listPapers(),

@@ -79,11 +79,13 @@ function isSameMaterialGroup(a: Question, b: Question): boolean {
 export function Trainer({
   review = false,
   initial,
-  onExit
+  onExit,
+  onReviewMutated
 }: {
   review?: boolean
   initial?: TrainerInitial
   onExit?: () => void
+  onReviewMutated?: () => void
 }): React.JSX.Element {
   const navigate = useNavigate()
   // 移动壳（网页/App 端窄屏）：长材料改抽屉、答题卡改贴底抽屉、操作收进贴底操作栏
@@ -112,9 +114,13 @@ export function Trainer({
   )
   const [paper, setPaper] = useState('')
   const [difficulty, setDifficulty] = useState('')
-  const [keyword, setKeyword] = useState('')
-  const [debouncedKeyword, setDebouncedKeyword] = useState('')
-  const [onlyWrong, setOnlyWrong] = useState(Boolean(initial?.onlyWrong))
+  const [keyword, setKeyword] = useState(initial?.query ?? '')
+  const [debouncedKeyword, setDebouncedKeyword] = useState(initial?.query?.trim() ?? '')
+  const [onlyWrong, setOnlyWrong] = useState(
+    Boolean(initial?.onlyWrong || initial?.wrongCause || initial?.minWrongCount)
+  )
+  const [wrongCauseFilter, setWrongCauseFilter] = useState(initial?.wrongCause ?? '')
+  const [minWrongCount, setMinWrongCount] = useState<number | undefined>(initial?.minWrongCount)
   const [onlyFavorite, setOnlyFavorite] = useState(Boolean(initial?.onlyFavorite))
   const [onlyUnattempted, setOnlyUnattempted] = useState(Boolean(initial?.onlyUnattempted))
   const [favorite, setFavorite] = useState(false)
@@ -227,6 +233,8 @@ export function Trainer({
                 difficulty: difficulty ? (Number(difficulty) as 1 | 2 | 3 | 4 | 5) : undefined,
                 query: debouncedKeyword || undefined,
                 onlyWrong: onlyWrong || undefined,
+                wrongCause: onlyWrong && wrongCauseFilter ? wrongCauseFilter : undefined,
+                minWrongCount: onlyWrong && minWrongCount ? minWrongCount : undefined,
                 onlyFavorite: onlyFavorite || undefined,
                 onlyUnattempted: onlyUnattempted || undefined
               }
@@ -268,6 +276,8 @@ export function Trainer({
     difficulty,
     debouncedKeyword,
     onlyWrong,
+    wrongCauseFilter,
+    minWrongCount,
     onlyFavorite,
     onlyUnattempted,
     // 题库重索引 / 切换后候选列表会变，回到配置面板时也重新拉取
@@ -567,6 +577,8 @@ export function Trainer({
           difficulty: difficulty ? (Number(difficulty) as 1 | 2 | 3 | 4 | 5) : undefined,
           query: keyword.trim() || undefined,
           onlyWrong: onlyWrong || undefined,
+          wrongCause: onlyWrong && wrongCauseFilter ? wrongCauseFilter : undefined,
+          minWrongCount: onlyWrong && minWrongCount ? minWrongCount : undefined,
           onlyFavorite: onlyFavorite || undefined,
           onlyUnattempted: onlyUnattempted || undefined
         }
@@ -683,6 +695,7 @@ export function Trainer({
         }
       })
       void refreshDashboard()
+      if (review) onReviewMutated?.()
       if (activeSessionIdRef.current !== submittedSessionId) return
       const updatedResults = [
         ...sessionResults.filter((item) => item.questionId !== submittedQuestionId),
@@ -712,7 +725,7 @@ export function Trainer({
         }
       } else if (currentQuestionIdRef.current === submittedQuestionId) {
         setResult(response)
-        if (rapidMode && response.correct && index + 1 < questions.length) {
+        if (rapidMode && !review && response.correct && index + 1 < questions.length) {
           setRapidAdvancePending(true)
           const currentIdxSnapshot = index
           rapidAdvanceTimerRef.current = window.setTimeout(() => {
@@ -815,6 +828,7 @@ export function Trainer({
   async function next(): Promise<void> {
     if (index + 1 >= questions.length) {
       if (session) await invoke({ method: 'practice.session.complete', params: { id: session.id } })
+      if (review) onReviewMutated?.()
       setQuestions([])
       setSession(undefined)
       setSessionResults([])
@@ -905,6 +919,7 @@ export function Trainer({
         )
       )
       void refreshDashboard()
+      onReviewMutated?.()
       const labelMap = {
         forgot: '已标记重来，1 天后再次巩固',
         hard: `已标记困难，${rated.intervalDays ?? 1} 天后复习`,
@@ -1168,6 +1183,20 @@ export function Trainer({
           clearFilterError()
           setOnlyWrong(checked)
           if (checked) setOnlyUnattempted(false)
+          else {
+            setWrongCauseFilter('')
+            setMinWrongCount(undefined)
+          }
+        }}
+        wrongCauseFilter={onlyWrong ? wrongCauseFilter : ''}
+        onClearWrongCauseFilter={() => {
+          clearFilterError()
+          setWrongCauseFilter('')
+        }}
+        minWrongCount={onlyWrong ? minWrongCount : undefined}
+        onClearMinWrongCount={() => {
+          clearFilterError()
+          setMinWrongCount(undefined)
         }}
         onlyFavorite={onlyFavorite}
         onOnlyFavoriteChange={(checked) => {
@@ -1410,15 +1439,42 @@ export function Trainer({
                 sourceFilePath={current.filePath}
               />
             )}
-            {current.type === 'essay' ? (
-              <Textarea
-                resize="vertical"
-                rows={8}
-                value={essayAnswer}
-                onChange={(_, data) => setEssayAnswer(data.value)}
-                placeholder="写下你的作答要点"
-                disabled={locked}
-              />
+            {current.type === 'essay' || current.subject === 'shenlun' ? (
+              <>
+                <div
+                  className="answer-panel"
+                  style={{
+                    marginBottom: 12,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    flexWrap: 'wrap'
+                  }}
+                >
+                  <span className="muted">
+                    申论主观题推荐使用专页作答（含方格纸、材料分块高亮与 AI
+                    批改）；在此提交将保存至草稿箱，不会按客观题判错。
+                  </span>
+                  <Button
+                    size="small"
+                    appearance="primary"
+                    onClick={() =>
+                      navigate(`/shenlun-solution?promptId=${encodeURIComponent(current.id)}`)
+                    }
+                  >
+                    前往申论专页作答
+                  </Button>
+                </div>
+                <Textarea
+                  resize="vertical"
+                  rows={8}
+                  value={essayAnswer}
+                  onChange={(_, data) => setEssayAnswer(data.value)}
+                  placeholder="写下你的作答要点（提交后自动存入申论草稿箱）"
+                  disabled={locked}
+                />
+              </>
             ) : (
               <QuestionOptionList
                 options={current.options}
@@ -1442,6 +1498,9 @@ export function Trainer({
                 enqueued={enqueuedIds.includes(current.id)}
                 onRateReview={(feedback) => void rateReview(feedback)}
                 onEnqueueUncertain={(questionId) => void enqueueSingleUncertain(questionId)}
+                onOpenShenlun={(questionId) =>
+                  navigate(`/shenlun-solution?promptId=${encodeURIComponent(questionId)}`)
+                }
               />
             )}
           </div>

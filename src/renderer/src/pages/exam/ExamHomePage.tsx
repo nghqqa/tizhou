@@ -3,10 +3,18 @@ import { useNavigate } from 'react-router-dom'
 import { Button, Field, Input, Select, Tab, TabList } from '@fluentui/react-components'
 import { CheckCircleIcon, ExamIcon, LightningIcon, NotePencilIcon } from '@phosphor-icons/react'
 import type { ExamSession, QuestionFacets, ShenlunPaperSummary } from '@shared/contracts'
+import { normalizeRegionName } from '@shared/region'
 import { EXAM_PRESETS, type ExamPreset } from '@shared/study-constants'
 import { formatFullDate, invoke } from '../../api'
 import { RegionCascadePicker } from '../../components/RegionCascadePicker'
-import { EmptyState, ErrorState, LoadingState, PageHeader, Section } from '../../components/ui'
+import {
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  PageHeader,
+  Section
+} from '../../components/ui'
 import {
   readStoredRegion,
   reconcilePaper,
@@ -21,6 +29,8 @@ import { pruneStaleExamUncertainKeys } from './shared'
 export function ExamHomePage(): React.JSX.Element {
   const navigate = useNavigate()
   const data = useAppStore((state) => state.data)!
+  const refreshDashboard = useAppStore((state) => state.refreshDashboard)
+  const showToast = useAppStore((state) => state.showToast)
   const [viewTab, setViewTab] = useState<'create' | 'matrix'>('create')
   const [title, setTitle] = useState('行测自定义模考')
   const subject = 'xingce' as const
@@ -35,6 +45,8 @@ export function ExamHomePage(): React.JSX.Element {
   const [history, setHistory] = useState<ExamSession[]>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [abandonConfirmOpen, setAbandonConfirmOpen] = useState(false)
+  const [abandoning, setAbandoning] = useState(false)
   const [papers, setPapers] = useState<Array<{ paper: string; count: number; year?: number }>>([])
   const [paperChoice, setPaperChoice] = useState('')
   const [shenlunPapers, setShenlunPapers] = useState<ShenlunPaperSummary[]>([])
@@ -145,6 +157,11 @@ export function ExamHomePage(): React.JSX.Element {
   async function createPresetExam(preset: ExamPreset): Promise<void> {
     setBusy(true)
     setError('')
+    const isGuokaoPreset = preset.id.startsWith('guokao')
+    const effectiveRegion =
+      isGuokaoPreset && region && normalizeRegionName(region) !== '国考'
+        ? undefined
+        : region || undefined
     try {
       await invoke<ExamSession>({
         method: 'exam.create',
@@ -156,7 +173,7 @@ export function ExamHomePage(): React.JSX.Element {
           categoryQuotas: preset.categoryQuotas,
           filter: {
             year: year ? Number(year) : undefined,
-            region: region || undefined
+            region: effectiveRegion
           }
         }
       })
@@ -169,6 +186,28 @@ export function ExamHomePage(): React.JSX.Element {
   }
 
   const active = history?.find((exam) => exam.status === 'active')
+
+  async function abandonActiveExam(): Promise<void> {
+    if (!active || abandoning) return
+    setAbandoning(true)
+    setError('')
+    try {
+      await invoke<ExamSession>({ method: 'exam.abandon', params: { examId: active.id } })
+      pruneStaleExamUncertainKeys(undefined)
+      const items = await invoke<ExamSession[]>({ method: 'exam.history' }).catch(() => [])
+      setHistory(items)
+      void refreshDashboard()
+      setAbandonConfirmOpen(false)
+      showToast('已放弃本次模考')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '放弃模考失败')
+    } finally {
+      setAbandoning(false)
+    }
+  }
+
+  const hasProvincialRegion = Boolean(region && normalizeRegionName(region) !== '国考')
+
   return (
     <div className="page page-wide">
       <PageHeader
@@ -177,9 +216,18 @@ export function ExamHomePage(): React.JSX.Element {
         description="答案逐题落盘，关闭应用后仍可继续；支持行测模块配速、冲刺仿真配比、申论整卷连作与套卷进度追踪。"
         actions={
           active && (
-            <Button appearance="primary" onClick={() => navigate('/exam/run')}>
-              继续未完成模考
-            </Button>
+            <div className="button-row">
+              <Button appearance="primary" onClick={() => navigate('/exam/run')}>
+                继续未完成模考
+              </Button>
+              <Button
+                appearance="secondary"
+                disabled={busy || abandoning}
+                onClick={() => setAbandonConfirmOpen(true)}
+              >
+                放弃本次模考
+              </Button>
+            </div>
           )
         }
       />
@@ -209,10 +257,10 @@ export function ExamHomePage(): React.JSX.Element {
                   <Input
                     type="number"
                     min={1}
-                    max={100}
+                    max={135}
                     value={String(questionCount)}
                     onChange={(_, dataValue) =>
-                      setQuestionCount(Math.max(1, Math.min(100, Number(dataValue.value) || 1)))
+                      setQuestionCount(Math.max(1, Math.min(135, Number(dataValue.value) || 1)))
                     }
                   />
                 </Field>
@@ -319,6 +367,40 @@ export function ExamHomePage(): React.JSX.Element {
             title="高频专项冲刺 & 国省考仿真配比"
             description="结合当前年份/考区筛选一键开考；「资料分析」严格锁定 4 套 5 题连续出题，考场按个人模块顺序计时。"
           >
+            <div
+              className="button-row"
+              style={{ marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}
+            >
+              {year || region ? (
+                <>
+                  <span className="pill warning">
+                    当前筛选范围：
+                    {[region ? `地区「${region}」` : '', year ? `${year} 年` : '']
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                  {hasProvincialRegion && (
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      「国考」仿真预设默认忽略省级地区筛选，避免误抽空卷
+                    </span>
+                  )}
+                  <Button
+                    size="small"
+                    appearance="subtle"
+                    onClick={() => {
+                      setYear('')
+                      setRegion('')
+                      setPaper('')
+                      writeStoredRegion('tizhou:exam-region', '')
+                    }}
+                  >
+                    清除范围按全库组卷
+                  </Button>
+                </>
+              ) : (
+                <span className="pill">当前筛选范围：全库不限地区与年份</span>
+              )}
+            </div>
             <div className="exam-preset-grid">
               {EXAM_PRESETS.map((preset) => (
                 <div className="exam-preset-card" key={preset.id}>
@@ -446,28 +528,36 @@ export function ExamHomePage(): React.JSX.Element {
                       <td>
                         {exam.status === 'active'
                           ? `已答 ${Object.values(exam.answers).filter((a) => a.answer.some((v) => v.trim())).length}/${exam.questionIds.length}`
-                          : '已交卷'}
+                          : exam.status === 'abandoned'
+                            ? '已放弃'
+                            : '已交卷'}
                       </td>
                       <td>
-                        {exam.score === undefined
-                          ? exam.subject === 'shenlun' && exam.status === 'finished'
-                            ? '待自查/批改'
-                            : '暂未评分'
-                          : `${exam.score} 分`}
+                        {exam.status === 'abandoned'
+                          ? '—'
+                          : exam.score === undefined
+                            ? exam.subject === 'shenlun' && exam.status === 'finished'
+                              ? '待自查/批改'
+                              : '暂未评分'
+                            : `${exam.score} 分`}
                       </td>
                       <td>{formatFullDate(exam.updatedAt)}</td>
                       <td>
-                        <Button
-                          size="small"
-                          appearance="secondary"
-                          onClick={() =>
-                            navigate(
-                              exam.status === 'finished' ? `/exam/result/${exam.id}` : '/exam/run'
-                            )
-                          }
-                        >
-                          {exam.status === 'finished' ? '查看复盘' : '继续作答'}
-                        </Button>
+                        {exam.status === 'abandoned' ? (
+                          <span className="muted">已放弃</span>
+                        ) : (
+                          <Button
+                            size="small"
+                            appearance="secondary"
+                            onClick={() =>
+                              navigate(
+                                exam.status === 'finished' ? `/exam/result/${exam.id}` : '/exam/run'
+                              )
+                            }
+                          >
+                            {exam.status === 'finished' ? '查看复盘' : '继续作答'}
+                          </Button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -482,6 +572,21 @@ export function ExamHomePage(): React.JSX.Element {
           </Section>
         </>
       )}
+      <ConfirmDialog
+        open={abandonConfirmOpen}
+        title="确认放弃本次模考"
+        description={
+          <>
+            确认放弃「{active?.title ?? '当前模考'}」？放弃后本次作答将标记为已放弃，
+            <strong>不会写入错题本、作答记录或影响正确率统计</strong>，之后可立即开始新模考。
+          </>
+        }
+        cancelLabel="继续保留"
+        confirmLabel="确认放弃"
+        busy={abandoning}
+        onConfirm={abandonActiveExam}
+        onCancel={() => setAbandonConfirmOpen(false)}
+      />
     </div>
   )
 }

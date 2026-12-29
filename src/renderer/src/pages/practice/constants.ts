@@ -21,6 +21,9 @@ export interface TrainerInitial {
   onlyWrong?: boolean
   onlyFavorite?: boolean
   onlyUnattempted?: boolean
+  wrongCause?: string
+  minWrongCount?: number
+  query?: string
   questionId?: string
   resumeActive?: boolean
 }

@@ -47,6 +47,7 @@ export function ExamMobileTopBar(props: {
   onExpire: () => void
   onToggleScratchpad: () => void
   onOpenConfirm: () => void
+  onOpenAbandon: () => void
   onToggleZenMode: () => void
   onCardAlertChange: (checked: boolean) => void
   onSnippetOpenChange: (checked: boolean) => void
@@ -79,6 +80,7 @@ export function ExamMobileTopBar(props: {
     onExpire,
     onToggleScratchpad,
     onOpenConfirm,
+    onOpenAbandon,
     onToggleZenMode,
     onCardAlertChange,
     onSnippetOpenChange,
@@ -219,6 +221,17 @@ export function ExamMobileTopBar(props: {
               onResetScale={reading.resetScale}
             />
           </section>
+          <Button
+            appearance="subtle"
+            className="q-more-submit"
+            data-testid="exam-abandon-more"
+            onClick={() => {
+              close()
+              onOpenAbandon()
+            }}
+          >
+            放弃本次模考
+          </Button>
         </div>
       )}
     </QuestionTopBar>

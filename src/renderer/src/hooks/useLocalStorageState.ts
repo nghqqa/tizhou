@@ -79,6 +79,7 @@ export function clearAccountScopedLocalStorage(): void {
   removeLocalStorageByPrefix('tizhou:xingce-highlights:')
   removeLocalStorageByPrefix('tizhou:shenlun-highlights:')
   removeLocalStorageByPrefix('tizhou:exam-uncertain:')
+  removeLocalStorageByPrefix('tizhou:offline-progress:')
   removeLocalStorage('tizhou.guestReminderDismissedDate')
   removeLocalStorage('tizhou.publicBankBannerDismissedDate')
   removeLocalStorage('tizhou.scoreEstimator.v1')

@@ -10,6 +10,11 @@ import { LoadingState } from '../../components/ui'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { QuestionOptionList } from '../../components/QuestionOptionList'
 import { QuestionTopBar } from '../../components/QuestionTopBar'
+import {
+  readLocalStorageJson,
+  removeLocalStorage,
+  writeLocalStorageJson
+} from '../../hooks/useLocalStorageState'
 import { useMobileShell } from '../../hooks/useShellMode'
 import {
   getSharedNetworkBridge,
@@ -24,6 +29,45 @@ import { getOfflineStore } from '../../services/offline-store-client'
 interface Outcome {
   questionId: string
   correct: boolean
+}
+
+interface OfflineProgressSnapshot {
+  index: number
+  outcomes: Outcome[]
+  updatedAt: number
+}
+
+const OFFLINE_PROGRESS_PREFIX = 'tizhou:offline-progress:'
+
+function offlineProgressKey(packId: string): string {
+  return `${OFFLINE_PROGRESS_PREFIX}${packId}`
+}
+
+function readOfflineProgress(
+  packId: string,
+  questionCount: number
+): OfflineProgressSnapshot | null {
+  if (questionCount <= 0) return null
+  const saved = readLocalStorageJson<Partial<OfflineProgressSnapshot> | null>(
+    offlineProgressKey(packId),
+    null
+  )
+  if (!saved || typeof saved !== 'object') return null
+  const rawIndex =
+    typeof saved.index === 'number' && Number.isFinite(saved.index) ? Math.floor(saved.index) : 0
+  const rawOutcomes = Array.isArray(saved.outcomes)
+    ? saved.outcomes.filter(
+        (item): item is Outcome =>
+          Boolean(item) && typeof item.questionId === 'string' && typeof item.correct === 'boolean'
+      )
+    : []
+  if (rawIndex < 0 || rawIndex >= questionCount) return null
+  if (rawIndex === 0 && rawOutcomes.length === 0) return null
+  return {
+    index: rawIndex,
+    outcomes: rawOutcomes,
+    updatedAt: typeof saved.updatedAt === 'number' ? saved.updatedAt : Date.now()
+  }
 }
 
 function makeMutationId(): string {
@@ -43,10 +87,16 @@ export function OfflinePractice(props: {
     () => pack.questions.filter((question) => question.options.length > 0),
     [pack]
   )
-  const [index, setIndex] = useState(0)
+  const storageKey = offlineProgressKey(pack.packId)
+  const initialProgress = useMemo(
+    () => readOfflineProgress(pack.packId, questions.length),
+    [pack.packId, questions.length]
+  )
+  const [index, setIndex] = useState(() => initialProgress?.index ?? 0)
   const [selected, setSelected] = useState<string[]>([])
   const [revealed, setRevealed] = useState(false)
-  const [outcomes, setOutcomes] = useState<Outcome[]>([])
+  const [outcomes, setOutcomes] = useState<Outcome[]>(() => initialProgress?.outcomes ?? [])
+  const [resumedNotice, setResumedNotice] = useState(() => Boolean(initialProgress))
   const [finished, setFinished] = useState(false)
   const [recording, setRecording] = useState(false)
   // 题包里的图要先从 IndexedDB 读回内存，题目里的图片地址才解析得到本地缓存；读回前不渲染题目
@@ -54,6 +104,29 @@ export function OfflinePractice(props: {
   const mobile = useMobileShell()
   const online = useOnlineStatus()
   const shownAt = useRef(Date.now())
+
+  useEffect(() => {
+    const saved = readOfflineProgress(pack.packId, questions.length)
+    setIndex(saved?.index ?? 0)
+    setOutcomes(saved?.outcomes ?? [])
+    setResumedNotice(Boolean(saved))
+    setSelected([])
+    setRevealed(false)
+    setFinished(false)
+    shownAt.current = Date.now()
+  }, [pack.packId, questions.length])
+
+  const restartPack = useCallback((): void => {
+    removeLocalStorage(storageKey)
+    setIndex(0)
+    setOutcomes([])
+    setSelected([])
+    setRevealed(false)
+    setFinished(false)
+    setResumedNotice(false)
+    shownAt.current = Date.now()
+    showToast('已重置本包练习进度，从第 1 题重新开始')
+  }, [storageKey, showToast])
 
   useEffect(() => {
     return registerBackCloseHandler(() => {
@@ -82,6 +155,8 @@ export function OfflinePractice(props: {
   const showQuestion = useCallback(
     (nextIndex: number): void => {
       if (nextIndex >= questions.length) {
+        removeLocalStorage(storageKey)
+        setResumedNotice(false)
         setFinished(true)
         return
       }
@@ -89,8 +164,13 @@ export function OfflinePractice(props: {
       setIndex(nextIndex)
       setSelected([])
       setRevealed(false)
+      writeLocalStorageJson(storageKey, {
+        index: nextIndex,
+        outcomes,
+        updatedAt: Date.now()
+      })
     },
-    [questions.length]
+    [outcomes, questions.length, storageKey]
   )
 
   async function submit(): Promise<void> {
@@ -99,9 +179,19 @@ export function OfflinePractice(props: {
     void triggerHaptic('submit', hapticsEnabled)
     const correct = isAnswerCorrect(question.answer, selected, { requireNonEmpty: true })
     const durationSeconds = Math.max(1, Math.round((Date.now() - shownAt.current) / 1000))
+    const nextOutcomes = [...outcomes, { questionId: question.id, correct }]
     setRecording(true)
     setRevealed(true)
-    setOutcomes((current) => [...current, { questionId: question.id, correct }])
+    setOutcomes(nextOutcomes)
+    if (index + 1 >= questions.length) {
+      removeLocalStorage(storageKey)
+    } else {
+      writeLocalStorageJson(storageKey, {
+        index: index + 1,
+        outcomes: nextOutcomes,
+        updatedAt: Date.now()
+      })
+    }
     try {
       const attempt = {
         questionId: question.id,
@@ -194,6 +284,43 @@ export function OfflinePractice(props: {
           <span>
             第 {index + 1} / {questions.length} 题
           </span>
+          {(index > 0 || outcomes.length > 0) && (
+            <Button type="button" appearance="subtle" size="small" onClick={restartPack}>
+              从头重刷
+            </Button>
+          )}
+        </div>
+      )}
+      {resumedNotice && (
+        <div
+          className="answer-panel"
+          role="status"
+          style={{
+            marginBottom: 12,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap'
+          }}
+        >
+          <span>
+            已恢复上次离线进度（已答 {outcomes.length} 题，继续第 {index + 1} / {questions.length}{' '}
+            题）。
+          </span>
+          <div className="button-row">
+            <Button type="button" size="small" appearance="secondary" onClick={restartPack}>
+              从头重刷
+            </Button>
+            <Button
+              type="button"
+              size="small"
+              appearance="subtle"
+              onClick={() => setResumedNotice(false)}
+            >
+              知道了
+            </Button>
+          </div>
         </div>
       )}
       {question && (

@@ -11,6 +11,7 @@ import type {
   QuestionSummary
 } from '@shared/contracts'
 import {
+  SHENLUN_QUESTION_TYPES,
   classifyShenlunType,
   formatShenlunMaterialParagraphs,
   inspectShenlunMaterialQuality,
@@ -63,6 +64,12 @@ import { ShenlunSnippetDrawer } from './ShenlunSnippetDrawer'
 export function ShenlunSolutionPage(): React.JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedPromptId = searchParams.get('promptId') ?? ''
+  const requestedTypeRaw = searchParams.get('type') ?? ''
+  const requestedType: '' | ShenlunQuestionType = (
+    SHENLUN_QUESTION_TYPES as readonly string[]
+  ).includes(requestedTypeRaw)
+    ? (requestedTypeRaw as ShenlunQuestionType)
+    : ''
   const defaultRegion = useAppStore((state) => state.data?.settings.defaultRegion ?? '')
   const zenMode = useAppStore((state) => state.zenMode)
   const toggleZenMode = useAppStore((state) => state.toggleZenMode)
@@ -78,7 +85,7 @@ export function ShenlunSolutionPage(): React.JSX.Element {
   )
   const [regions, setRegions] = useState<string[]>([])
   const [regionCounts, setRegionCounts] = useState<Array<{ region: string; count: number }>>([])
-  const [shenlunType, setShenlunType] = useState<'' | ShenlunQuestionType>('')
+  const [shenlunType, setShenlunType] = useState<'' | ShenlunQuestionType>(requestedType)
   const search = useImeSearchInput({ delayMs: 250 })
   const activeQuery = search.debouncedValue.trim()
   const [loadingPrompts, setLoadingPrompts] = useState(true)
@@ -143,6 +150,7 @@ export function ShenlunSolutionPage(): React.JSX.Element {
   const questionCacheRef = useRef(new Map<string, Question>())
   const evalStreamCancelRef = useRef<(() => void) | null>(null)
   const consumedPromptIdRef = useRef('')
+  const consumedTypeRef = useRef<'' | ShenlunQuestionType>(requestedType)
   const promptsReqSeqRef = useRef(0)
   const detailReqSeqRef = useRef(0)
 
@@ -283,6 +291,17 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     if (added) updateDraftContent(next)
     if (view !== 'write') setView('write')
   }
+
+  // 响应 URL 参数中的题型预选（如从申论知识卡/学习计划带 ?type=综合题 直达）
+  useEffect(() => {
+    if (!requestedType) {
+      consumedTypeRef.current = ''
+      return
+    }
+    if (evaluating || consumedTypeRef.current === requestedType) return
+    consumedTypeRef.current = requestedType
+    setShenlunType(requestedType)
+  }, [requestedType, evaluating])
 
   // 响应 URL 参数跳转（例如从学习报告「申论作答记录」点进复盘），评估进行中忽略外部切题，且同一参数仅消费一次
   useEffect(() => {

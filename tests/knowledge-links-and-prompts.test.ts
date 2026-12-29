@@ -23,13 +23,13 @@ function makeDoc(overrides: Partial<KnowledgeDocument>): KnowledgeDocument {
 describe('错题与知识文档双向跳转联动', () => {
   it('routeForDocument 按科目和类型生成准确路由与 docId 参数', () => {
     expect(routeForDocument({ id: 'd 1', subject: 'xingce', kind: 'method' })).toBe(
-      '/knowledge/xingce-method?docId=d%201'
+      '/thinking/xingce?docId=d%201'
     )
     expect(routeForDocument({ id: 'd2', subject: 'xingce', kind: 'knowledge' })).toBe(
       '/knowledge/xingce?docId=d2'
     )
     expect(routeForDocument({ id: 'd3', subject: 'shenlun', kind: 'method' })).toBe(
-      '/knowledge/shenlun-method?docId=d3'
+      '/thinking/shenlun?docId=d3'
     )
     expect(routeForDocument({ id: 'd4', subject: 'shenlun', kind: 'knowledge' })).toBe(
       '/knowledge/shenlun?docId=d4'
@@ -108,9 +108,20 @@ describe('错题与知识文档双向跳转联动', () => {
       }),
       5
     )
+    expect(shenlunUrl.startsWith('/shenlun-solution?')).toBe(true)
     const shenlunParams = new URLSearchParams(shenlunUrl.split('?')[1])
-    expect(shenlunParams.get('subject')).toBe('shenlun')
-    expect(shenlunParams.get('category')).toBe('综合分析')
+    expect(shenlunParams.get('type')).toBe('综合题')
+
+    const genericShenlunUrl = buildPracticeLinkForDocument(
+      makeDoc({
+        subject: 'shenlun',
+        title: '申论通用审题框架',
+        summary: '通用方法',
+        tags: ['申论']
+      }),
+      5
+    )
+    expect(genericShenlunUrl).toBe('/shenlun-solution')
   })
 })
 

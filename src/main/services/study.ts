@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import type {
-  AiAskResult,
-  AiMessage,
-  ConstructedEvaluation,
-  DiagnosisResult,
-  LearningPlan,
-  LearningPlanItem,
-  PracticeSelection,
-  Question,
-  QuestionFilter
+import {
+  buildShenlunSolutionRoute,
+  type AiAskResult,
+  type AiMessage,
+  type ConstructedEvaluation,
+  type DiagnosisResult,
+  type LearningPlan,
+  type LearningPlanItem,
+  type PracticeSelection,
+  type Question,
+  type QuestionFilter
 } from '../../shared/contracts'
 import { FEATURE_PROMPTS, taskDataEnvelope } from '../../shared/prompts'
 import {
@@ -364,7 +365,7 @@ export class StudyService {
     if (selection.questionIds?.length) {
       return this.database.getQuestionsByIds(selection.questionIds)
     }
-    const count = clamp(Math.round(selection.count), 1, 100)
+    const count = clamp(Math.round(selection.count), 1, 150)
     if (selection.mode === 'review')
       return this.database.getDueReviews(count).map((item) => item.question)
     // 「只练未做题」不在 SQL 层逐题过滤：先取完整池再分组按单元判断，否则做过部分小题的一拖五/资料分析套题会被拆成残组
@@ -390,7 +391,8 @@ export class StudyService {
     const includeTags = selection.mode === 'adaptive'
     let pool = this.database.listQuestionPoolMeta({ ...poolFilter }, { includeTags })
     if (pool.length === 0 && selection.filter?.category && !selection.filter.categories?.length) {
-      const aliases = expandCategoryAliases(selection.filter.category)
+      const rawCategory = selection.filter.category.trim()
+      const aliases = expandCategoryAliases(rawCategory)
       if (aliases.length > 1) {
         pool = this.database.listQuestionPoolMeta(
           {
@@ -401,41 +403,99 @@ export class StudyService {
           { includeTags }
         )
       }
+      const parentModule = normalizeXingceModule(rawCategory)
+      const hasKnownXingceModule = (XINGCE_MODULE_ORDER as readonly string[]).includes(parentModule)
+      const isDataAnalysis = isDataAnalysisCategory(rawCategory)
+      let existingXingceCategories: string[] | undefined
+      const getExistingXingceCategories = (): string[] => {
+        if (!existingXingceCategories) {
+          existingXingceCategories = this.database
+            .listCategories({ subject: 'xingce' })
+            .map((item) => item.name)
+        }
+        return existingXingceCategories
+      }
+
       if (
         pool.length === 0 &&
-        selection.filter.category.includes('-') &&
-        !isDataAnalysisCategory(selection.filter.category)
+        hasKnownXingceModule &&
+        !isWholeXingceModule(rawCategory) &&
+        !isDataAnalysis
       ) {
-        const rawCategory = selection.filter.category.trim()
-        const dashIdx = rawCategory.indexOf('-')
-        const parent = rawCategory.slice(0, dashIdx).trim()
-        const sub = rawCategory.slice(dashIdx + 1).trim()
-        if (parent && sub) {
-          const parentAliases = expandCategoryAliases(parent)
-          const candidates = this.database.listQuestionPoolMeta(
+        const sameModuleCats = getExistingXingceCategories().filter(
+          (cat) => normalizeXingceModule(cat) === parentModule
+        )
+        const suffixMatches = sameModuleCats.filter((cat) => cat.endsWith(`-${rawCategory}`))
+        const matchedCats =
+          suffixMatches.length > 0
+            ? suffixMatches
+            : sameModuleCats.filter((cat) => cat.includes(rawCategory))
+        if (matchedCats.length > 0) {
+          pool = this.database.listQuestionPoolMeta(
             {
               ...poolFilter,
               category: undefined,
-              categories: parentAliases
+              categories: matchedCats
+            },
+            { includeTags }
+          )
+        }
+      }
+
+      if (pool.length === 0 && !isDataAnalysis) {
+        if (rawCategory.includes('-')) {
+          const dashIdx = rawCategory.indexOf('-')
+          const parent = rawCategory.slice(0, dashIdx).trim()
+          const sub = rawCategory.slice(dashIdx + 1).trim()
+          if (parent && sub) {
+            const parentAliases = expandCategoryAliases(parent)
+            const candidates = this.database.listQuestionPoolMeta(
+              {
+                ...poolFilter,
+                category: undefined,
+                categories: parentAliases
+              },
+              { includeTags: true }
+            )
+            pool = candidates.filter((question) =>
+              question.tags.some(
+                (tag) =>
+                  tag === sub ||
+                  tag === rawCategory ||
+                  tag.startsWith(`${rawCategory}-`) ||
+                  parentAliases.some(
+                    (pa) => tag === `${pa}-${sub}` || tag.startsWith(`${pa}-${sub}-`)
+                  )
+              )
+            )
+          }
+        } else if (hasKnownXingceModule && !isWholeXingceModule(rawCategory)) {
+          const expandedParent = expandCategoryFilter(parentModule, getExistingXingceCategories())
+          const candidates = this.database.listQuestionPoolMeta(
+            {
+              ...poolFilter,
+              category: expandedParent.category,
+              categories: expandedParent.categories
             },
             { includeTags: true }
           )
-          pool = candidates.filter((question) =>
+          const tagMatched = candidates.filter((question) =>
             question.tags.some(
               (tag) =>
-                tag === sub ||
                 tag === rawCategory ||
+                tag.endsWith(`-${rawCategory}`) ||
                 tag.startsWith(`${rawCategory}-`) ||
-                parentAliases.some(
-                  (pa) => tag === `${pa}-${sub}` || tag.startsWith(`${pa}-${sub}-`)
-                )
+                tag.includes(rawCategory)
             )
           )
+          pool = tagMatched.length > 0 ? tagMatched : candidates
         }
       }
     }
     const strictDataAnalysis =
       !selection.filter?.onlyWrong &&
+      !selection.filter?.wrongCause?.trim() &&
+      !(selection.filter?.minWrongCount && selection.filter.minWrongCount > 0) &&
       !selection.filter?.onlyFavorite &&
       !selection.filter?.onlyUnattempted &&
       !selection.filter?.difficulty &&
@@ -443,6 +503,8 @@ export class StudyService {
     // 一拖五孤题与超长污染组拦截：仅错题 / 收藏 / 关键词精准检索豁免；勾选只练未做题或难度筛选时仍启用
     const groupGuard = !(
       selection.filter?.onlyWrong ||
+      selection.filter?.wrongCause?.trim() ||
+      (selection.filter?.minWrongCount && selection.filter.minWrongCount > 0) ||
       selection.filter?.onlyFavorite ||
       selection.filter?.query?.trim()
     )
@@ -627,7 +689,7 @@ export class StudyService {
           category === '综合能力'
             ? `/practice?mode=adaptive&count=${practiceTarget}`
             : isShenlunCategoryName(category)
-              ? `/practice?mode=adaptive&subject=shenlun&count=${practiceTarget}&category=${encodeURIComponent(category)}`
+              ? buildShenlunSolutionRoute(category)
               : `/practice?mode=adaptive&count=${practiceTarget}&category=${encodeURIComponent(category)}`
       })
       items.push({

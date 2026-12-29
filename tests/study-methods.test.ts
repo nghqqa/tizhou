@@ -5,6 +5,7 @@ import {
   FEATURE_PROMPTS
 } from '../src/shared/prompts'
 import { XINGCE_MODULE_ORDER, XINGCE_ORDER_PRESETS } from '../src/shared/study-constants'
+import { resolveCheatCardTab } from '../src/renderer/src/pages/practice/FormulaCheatCard'
 import {
   buildModuleExplainAddon,
   CHEAT_CARD_MODULES,
@@ -89,8 +90,15 @@ describe('原创备考方法库与按模块动态解题协议', () => {
       '资料分析',
       '数量关系',
       '判断推理',
-      '言语理解'
+      '言语理解',
+      '政治理论',
+      '常识判断'
     ])
+    expect(resolveCheatCardTab('政治理论')).toBe('政治理论')
+    expect(resolveCheatCardTab('马克思主义哲学')).toBe('政治理论')
+    expect(resolveCheatCardTab('法律常识')).toBe('常识判断')
+    expect(resolveCheatCardTab('逻辑填空')).toBe('言语理解')
+    expect(resolveCheatCardTab('判断推理-图形推理')).toBe('判断推理')
     for (const mod of CHEAT_CARD_MODULES) {
       expect(mod.sections.length).toBeGreaterThanOrEqual(1)
       for (const sec of mod.sections) {

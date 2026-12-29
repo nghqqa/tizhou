@@ -64,9 +64,23 @@ export interface DatabaseOpenOptions {
 
 /** 这些筛选条件要查用户表（错题、收藏、作答记录），分库模式下必须走看得到用户表的连接 */
 function touchesUserTables(
-  filter: { onlyWrong?: boolean; onlyFavorite?: boolean; onlyUnattempted?: boolean } | undefined
+  filter:
+    | {
+        onlyWrong?: boolean
+        onlyFavorite?: boolean
+        onlyUnattempted?: boolean
+        wrongCause?: string
+        minWrongCount?: number
+      }
+    | undefined
 ): boolean {
-  return Boolean(filter?.onlyWrong || filter?.onlyFavorite || filter?.onlyUnattempted)
+  return Boolean(
+    filter?.onlyWrong ||
+    filter?.onlyFavorite ||
+    filter?.onlyUnattempted ||
+    filter?.wrongCause?.trim() ||
+    (filter?.minWrongCount && filter.minWrongCount > 0)
+  )
 }
 
 export class DatabaseService {
@@ -175,6 +189,8 @@ export class DatabaseService {
     onlyWrong?: boolean
     onlyFavorite?: boolean
     onlyUnattempted?: boolean
+    wrongCause?: string
+    minWrongCount?: number
   }): DatabaseSync {
     return touchesUserTables(filter) ? this.handle : this.catalogDb
   }
@@ -576,6 +592,10 @@ export class DatabaseService {
 
   finishExam(examId: string, uncertainIds?: string[]): ExamSession {
     return studyRepo.finishExam(this.handle, examId, uncertainIds)
+  }
+
+  abandonExam(examId: string): ExamSession {
+    return studyRepo.abandonExam(this.handle, examId)
   }
 
   getExamById(id: string): ExamSession | undefined {

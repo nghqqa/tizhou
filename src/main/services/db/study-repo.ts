@@ -173,6 +173,47 @@ export function recordAttempt(
 ): AttemptResult {
   const question = questionSnapshot ?? getQuestion(db, input.questionId)
   if (!question) throw new Error('题目不存在或知识库已切换')
+  const isSubjective =
+    question.subject === 'shenlun' ||
+    (question.type === 'essay' &&
+      !(question.answer.length > 0 && question.answer.every((k) => /^[A-H]$/i.test(k.trim()))))
+  if (isSubjective) {
+    // 申论/主观题不走客观题精确判分，非空作答落入草稿箱并在 attempts 正常记耗时，绝不污染客观错题本
+    const rawText = input.answer[0] ?? ''
+    const attemptId = randomUUID()
+    if (rawText.trim()) {
+      saveDraft(db, {
+        id: `draft-${question.id}`,
+        promptId: question.id,
+        title: question.stem.slice(0, 60),
+        content: rawText
+      })
+    }
+    db.prepare(
+      `INSERT INTO attempts(
+        id, question_id, answer_json, correct, duration_seconds, mode, session_id,
+        wrong_cause, question_snapshot_json, content_hash, created_at
+      ) VALUES (?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?)`
+    ).run(
+      attemptId,
+      question.id,
+      JSON.stringify(input.answer),
+      Math.max(0, Number.isFinite(input.durationSeconds) ? Math.round(input.durationSeconds) : 0),
+      input.mode,
+      input.sessionId ?? null,
+      JSON.stringify(question),
+      question.contentHash,
+      now()
+    )
+    return {
+      attemptId,
+      correct: true,
+      expected: question.answer,
+      explanation: question.explanation,
+      nextReviewAt: undefined,
+      mastered: false
+    }
+  }
   const correct = isAnswerCorrect(question.answer, input.answer)
   const attemptId = randomUUID()
   let nextReviewAt: string | undefined
@@ -609,6 +650,18 @@ export function finishExam(db: DatabaseSync, examId: string, uncertainIds?: stri
       "UPDATE exam_sessions SET status = 'finished', finished_at = ?, updated_at = ?, score = ?, correct_count = ?, uncertain_ids_json = ? WHERE id = ?"
     ).run(finishedAt, finishedAt, score, correctCount, JSON.stringify(cleanUncertain), examId)
   })
+  return getExamById(db, examId)!
+}
+
+export function abandonExam(db: DatabaseSync, examId: string): ExamSession {
+  const exam = getExamById(db, examId)
+  if (!exam) throw new Error('模考不存在')
+  if (exam.status === 'abandoned') return exam
+  if (exam.status !== 'active') throw new Error('仅进行中的模考可以放弃')
+  const updatedAt = now()
+  db.prepare(
+    "UPDATE exam_sessions SET status = 'abandoned', updated_at = ? WHERE id = ? AND status = 'active'"
+  ).run(updatedAt, examId)
   return getExamById(db, examId)!
 }
 

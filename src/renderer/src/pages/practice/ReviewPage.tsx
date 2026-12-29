@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Button, Tab, TabList } from '@fluentui/react-components'
 import type { ReviewItem } from '@shared/contracts'
@@ -16,9 +16,14 @@ export function ReviewPage(): React.JSX.Element {
   const rawTab = searchParams.get('tab')
   const tab: 'due' | 'wrong' | 'favorite' | 'notes' =
     rawTab === 'wrong' || rawTab === 'favorite' || rawTab === 'notes' ? rawTab : 'due'
-  useEffect(() => {
-    void invoke<ReviewItem[]>({ method: 'review.due', params: { limit: 500 } }).then(setDue)
+  const refreshDue = useCallback(() => {
+    void invoke<ReviewItem[]>({ method: 'review.due', params: { limit: 500 } })
+      .then(setDue)
+      .catch(() => {})
   }, [])
+  useEffect(() => {
+    refreshDue()
+  }, [refreshDue, tab])
   return (
     <div className="page page-wide">
       <PageHeader
@@ -52,7 +57,8 @@ export function ReviewPage(): React.JSX.Element {
           ) : due.length > 0 ? (
             <Section className="mobile-review-entry">
               <p className="mobile-review-entry-copy">
-                今天有 <strong>{due.length}</strong> 道到期错题待巩固，按 SM-2 记忆曲线依次复盘。
+                今天有 <strong>{due.length}</strong>{' '}
+                道到期错题待巩固，按艾宾浩斯阶梯记忆曲线依次复盘。
               </p>
               <Button
                 appearance="primary"
@@ -63,10 +69,18 @@ export function ReviewPage(): React.JSX.Element {
               </Button>
             </Section>
           ) : (
-            <Trainer review onExit={() => setMobileReviewStarted(false)} />
+            <Trainer
+              review
+              onReviewMutated={refreshDue}
+              onExit={() => setMobileReviewStarted(false)}
+            />
           )
         ) : (
-          <Trainer review onExit={mobile ? () => setMobileReviewStarted(false) : undefined} />
+          <Trainer
+            review
+            onReviewMutated={refreshDue}
+            onExit={mobile ? () => setMobileReviewStarted(false) : undefined}
+          />
         )
       ) : (
         <QuestionLibraryView key={tab} tab={tab} />

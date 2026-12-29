@@ -18,6 +18,13 @@ export function PracticePage(): React.JSX.Element {
   const onlyWrong = searchParams.get('onlyWrong') === '1'
   const onlyFavorite = searchParams.get('onlyFavorite') === '1'
   const onlyUnattempted = searchParams.get('onlyUnattempted') === '1'
+  const wrongCause = searchParams.get('wrongCause')?.trim() || undefined
+  const rawMinWrongCount = Number(searchParams.get('minWrongCount'))
+  const minWrongCount =
+    Number.isFinite(rawMinWrongCount) && rawMinWrongCount > 0
+      ? Math.round(rawMinWrongCount)
+      : undefined
+  const query = searchParams.get('query')?.trim() || undefined
   const questionId = searchParams.get('questionId') ?? undefined
   const resumeActive = searchParams.get('resumeActive') === '1'
   const subjectParam = searchParams.get('subject')
@@ -29,7 +36,7 @@ export function PracticePage(): React.JSX.Element {
       : undefined
   const inferredSubject =
     subject ??
-    (onlyWrong || onlyFavorite
+    (onlyWrong || onlyFavorite || wrongCause || minWrongCount
       ? ''
       : category && isShenlunCategoryName(category)
         ? 'shenlun'
@@ -41,6 +48,9 @@ export function PracticePage(): React.JSX.Element {
     onlyWrong ||
     onlyFavorite ||
     onlyUnattempted ||
+    wrongCause ||
+    minWrongCount ||
+    query ||
     questionId ||
     resumeActive ||
     subject !== undefined
@@ -48,9 +58,12 @@ export function PracticePage(): React.JSX.Element {
           mode: mode ?? undefined,
           count,
           category,
-          onlyWrong,
+          onlyWrong: onlyWrong || Boolean(wrongCause || minWrongCount),
           onlyFavorite,
           onlyUnattempted,
+          wrongCause,
+          minWrongCount,
+          query,
           questionId,
           resumeActive,
           feedbackMode: 'immediate',

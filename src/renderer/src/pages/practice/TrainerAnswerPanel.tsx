@@ -23,6 +23,7 @@ export function TrainerAnswerPanel(props: {
   enqueued: boolean
   onRateReview: (feedback: ReviewRatingKey) => void
   onEnqueueUncertain: (questionId: string) => void
+  onOpenShenlun?: (questionId: string) => void
 }): React.JSX.Element {
   const {
     current,
@@ -33,15 +34,28 @@ export function TrainerAnswerPanel(props: {
     reviewFeedback,
     enqueued,
     onRateReview,
-    onEnqueueUncertain
+    onEnqueueUncertain,
+    onOpenShenlun
   } = props
+  const isSubjective = current.type === 'essay' || current.subject === 'shenlun'
 
   return (
     <div className="answer-panel">
-      <h3 className={result.correct ? 'positive' : 'negative'}>
-        {result.correct ? '回答正确' : '回答错误'}
+      <h3 className={isSubjective || result.correct ? 'positive' : 'negative'}>
+        {isSubjective
+          ? '已保存作答草稿（主观题不计入客观错题）'
+          : result.correct
+            ? '回答正确'
+            : '回答错误'}
       </h3>
-      <p>参考答案：{result.expected.join('、')}</p>
+      {isSubjective && onOpenShenlun && (
+        <div className="button-row" style={{ marginBottom: 8 }}>
+          <Button size="small" appearance="primary" onClick={() => onOpenShenlun(current.id)}>
+            前往申论专页对照要点 / AI 批改
+          </Button>
+        </div>
+      )}
+      {!isSubjective && <p>参考答案：{result.expected.join('、')}</p>}
       <MarkdownContent content={result.explanation} sourceFilePath={current.filePath} />
       {result.nextReviewAt && (
         <p className="muted">

@@ -1,4 +1,5 @@
 import type { KnowledgeDocument, Question } from '@shared/contracts'
+import type { ShenlunQuestionType } from '@shared/shenlun'
 import {
   XINGCE_MODULE_ORDER,
   isShenlunCategoryName,
@@ -46,18 +47,22 @@ const XINGCE_SUBCATEGORY_KEYWORDS: Array<{ keyword: string; category: string }> 
   { keyword: '言语理解', category: '言语理解与表达' }
 ]
 
-const SHENLUN_SUBCATEGORIES = ['归纳概括', '综合分析', '提出对策', '贯彻执行', '申发论述'] as const
+function resolveShenlunTypeFromText(text: string): ShenlunQuestionType | undefined {
+  if (/大作文|作文题?|申发论述|文章写作/.test(text)) return '作文题'
+  if (/贯彻执行|应用文|公文题?/.test(text)) return '公文题'
+  if (/综合分析|综合题/.test(text)) return '综合题'
+  if (/归纳概括|提出对策|单一题/.test(text)) return '单一题'
+  return undefined
+}
 
 /** 按文档科目与类型生成可直达的前端路由 */
 export function routeForDocument(doc: Pick<KnowledgeDocument, 'id' | 'subject' | 'kind'>): string {
   const query = `?docId=${encodeURIComponent(doc.id)}`
   if (doc.kind === 'pattern') return `/patterns${query}`
   if (doc.subject === 'shenlun') {
-    return doc.kind === 'method'
-      ? `/knowledge/shenlun-method${query}`
-      : `/knowledge/shenlun${query}`
+    return doc.kind === 'method' ? `/thinking/shenlun${query}` : `/knowledge/shenlun${query}`
   }
-  return doc.kind === 'method' ? `/knowledge/xingce-method${query}` : `/knowledge/xingce${query}`
+  return doc.kind === 'method' ? `/thinking/xingce${query}` : `/knowledge/xingce${query}`
 }
 
 export function documentKindLabel(kind: KnowledgeDocument['kind']): string {
@@ -153,10 +158,11 @@ export function buildPracticeLinkForDocument(
   params.set('recommended', `知识检验：${doc.title.slice(0, 24)}`)
 
   if (doc.subject === 'shenlun' || doc.tags.some((tag) => isShenlunCategoryName(tag))) {
-    params.set('subject', 'shenlun')
-    const matched = SHENLUN_SUBCATEGORIES.find((cat) => haystack.includes(cat))
-    if (matched) params.set('category', matched)
-    return `/practice?${params.toString()}`
+    const shenlunParams = new URLSearchParams()
+    const matchedType = resolveShenlunTypeFromText(haystack)
+    if (matchedType) shenlunParams.set('type', matchedType)
+    const qs = shenlunParams.toString()
+    return qs ? `/shenlun-solution?${qs}` : '/shenlun-solution'
   }
 
   params.set('subject', 'xingce')

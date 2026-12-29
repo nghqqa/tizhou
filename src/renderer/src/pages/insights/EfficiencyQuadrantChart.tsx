@@ -14,15 +14,29 @@ import {
 } from 'recharts'
 import { useNavigate } from 'react-router-dom'
 import type { ReportData } from '@shared/contracts'
+import { XINGCE_PACE_SECONDS_PER_QUESTION, normalizeXingceModule } from '@shared/study-constants'
 import { Section } from '../../components/ui'
 
 interface QuadrantPoint {
   category: string
+  moduleName: string
   avgSeconds: number
+  recommendedSeconds: number
+  paceDeltaSeconds: number
   accuracy: number
   attempts: number
   quadrantLabel: string
   color: string
+}
+
+function resolveModuleTargetSeconds(category: string): {
+  moduleName: string
+  recommendedSeconds: number
+} {
+  const normalized = normalizeXingceModule(category)
+  const recommendedSeconds =
+    XINGCE_PACE_SECONDS_PER_QUESTION[category] ?? XINGCE_PACE_SECONDS_PER_QUESTION[normalized] ?? 60
+  return { moduleName: normalized, recommendedSeconds }
 }
 
 function classifyQuadrant(
@@ -52,11 +66,20 @@ function QuadrantTooltip({
 }): React.JSX.Element | null {
   const item = active ? payload?.[0]?.payload : undefined
   if (!item) return null
+  const paceSummary =
+    item.paceDeltaSeconds > 0
+      ? `超配速 +${item.paceDeltaSeconds}s`
+      : item.paceDeltaSeconds < 0
+        ? `快于配速 ${Math.abs(item.paceDeltaSeconds)}s`
+        : '恰好贴合配速'
   return (
     <div className="quadrant-tooltip">
       <strong>{item.category}</strong>
       <span>正确率：{item.accuracy}%</span>
-      <span>均题耗时：{item.avgSeconds} 秒</span>
+      <span>
+        均题耗时：{item.avgSeconds} 秒（{item.moduleName}建议 ≤{item.recommendedSeconds} 秒 ·{' '}
+        {paceSummary}）
+      </span>
       <span>累计作答：{item.attempts} 题</span>
       <span className="quadrant-tooltip-advice">{item.quadrantLabel}</span>
     </div>
@@ -78,24 +101,36 @@ export function EfficiencyQuadrantChart({
   const { points, targetAccuracy, targetSeconds, maxSeconds } = useMemo(() => {
     const accBase = 70
     const durations = activeStats.map((item) => Math.max(5, item.averageDurationSeconds))
-    const avgDur = durations.length
-      ? Math.round(durations.reduce((sum, sec) => sum + sec, 0) / durations.length)
-      : 60
-    const secBase = Math.max(45, Math.min(90, avgDur))
-    const maxSec = Math.max(110, ...durations.map((sec) => Math.ceil((sec + 15) / 10) * 10))
     const built: QuadrantPoint[] = activeStats.map((item) => {
       const dur = Math.max(1, item.averageDurationSeconds)
-      const q = classifyQuadrant(item.accuracy, dur, accBase, secBase)
+      const { moduleName, recommendedSeconds } = resolveModuleTargetSeconds(item.category)
+      const q = classifyQuadrant(item.accuracy, dur, accBase, recommendedSeconds)
       return {
         category: item.category,
+        moduleName,
         avgSeconds: dur,
+        recommendedSeconds,
+        paceDeltaSeconds: dur - recommendedSeconds,
         accuracy: item.accuracy,
         attempts: item.attempts,
         quadrantLabel: q.label,
         color: q.color
       }
     })
-    return { points: built, targetAccuracy: accBase, targetSeconds: secBase, maxSeconds: maxSec }
+    const avgRecommended = built.length
+      ? Math.round(built.reduce((sum, item) => sum + item.recommendedSeconds, 0) / built.length)
+      : 55
+    const maxSec = Math.max(
+      110,
+      ...durations.map((sec) => Math.ceil((sec + 15) / 10) * 10),
+      ...built.map((item) => Math.ceil((item.recommendedSeconds + 20) / 10) * 10)
+    )
+    return {
+      points: built,
+      targetAccuracy: accBase,
+      targetSeconds: avgRecommended,
+      maxSeconds: maxSec
+    }
   }, [activeStats])
 
   if (points.length === 0) return null
@@ -103,7 +138,7 @@ export function EfficiencyQuadrantChart({
   return (
     <Section
       title="效率四象限矩阵（正确率 × 均题耗时）"
-      description={`横轴为均题耗时（参照线 ${targetSeconds} 秒），纵轴为正确率（参照线 ${targetAccuracy}%）；气泡越大作答越多，点击可直达该模块专项训练。`}
+      description={`各模块按考场建议均题配速独立判定快慢（政治理论/常识 35s · 言语 48s · 判断 50s · 数量/资料 75s），正确率门槛 ${targetAccuracy}%，竖虚线为当前模块平均建议配速（${targetSeconds}s）；点击气泡直达专项训练。`}
     >
       <div className="quadrant-legend">
         <span className="pill positive">左上 · 准且快（优势保分）</span>
@@ -198,7 +233,8 @@ export function EfficiencyQuadrantChart({
             <span className="quadrant-dot" style={{ background: point.color }} />
             <strong>{point.category}</strong>
             <span className="muted">
-              {point.accuracy}% · {point.avgSeconds}s · {point.attempts} 题
+              {point.accuracy}% · {point.avgSeconds}s / 建议{point.recommendedSeconds}s ·{' '}
+              {point.attempts} 题
             </span>
           </button>
         ))}

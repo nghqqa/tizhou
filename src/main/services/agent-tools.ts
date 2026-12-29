@@ -163,7 +163,7 @@ export const AGENT_TOOLS: AgentToolMeta[] = [
     definition: {
       name: 'lookup_method_guide',
       description:
-        '按模块或主题按需查阅通用考公解题方法、速算规则、易错陷阱与考场做题策略（不传参数返回目录，传入模块名如 资料分析/数量关系/判断推理/言语理解/常识判断/申论/考场策略 返回详情）。',
+        '按模块或主题按需查阅通用考公解题方法、速算规则、易错陷阱与考场做题策略（不传参数返回目录，传入模块名如 资料分析/数量关系/判断推理/言语理解/政治理论/常识判断/申论/考场策略 返回详情）。',
       parameters: {
         type: 'object',
         properties: {

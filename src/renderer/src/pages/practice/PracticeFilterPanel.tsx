@@ -39,6 +39,10 @@ interface PracticeFilterPanelProps {
   onOnlyWrongChange: (checked: boolean) => void
   onlyFavorite: boolean
   onOnlyFavoriteChange: (checked: boolean) => void
+  wrongCauseFilter?: string
+  onClearWrongCauseFilter?: () => void
+  minWrongCount?: number
+  onClearMinWrongCount?: () => void
   onStart: () => void
 }
 
@@ -73,6 +77,10 @@ export function PracticeFilterPanel({
   onOnlyWrongChange,
   onlyFavorite,
   onOnlyFavoriteChange,
+  wrongCauseFilter,
+  onClearWrongCauseFilter,
+  minWrongCount,
+  onClearMinWrongCount,
   onStart
 }: PracticeFilterPanelProps): React.JSX.Element {
   const [warmupOpen, setWarmupOpen] = useState(false)
@@ -245,6 +253,42 @@ export function PracticeFilterPanel({
               onChange={(_, data) => onOnlyFavoriteChange(Boolean(data.checked))}
             />
           </div>
+          {(wrongCauseFilter || (minWrongCount && minWrongCount > 0)) && (
+            <div className="button-row full" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              {wrongCauseFilter && (
+                <span className="pill warning">
+                  错因限定：{wrongCauseFilter}
+                  {onClearWrongCauseFilter && (
+                    <button
+                      type="button"
+                      className="search-clear-btn"
+                      aria-label="清除错因限定"
+                      style={{ marginLeft: 4 }}
+                      onClick={onClearWrongCauseFilter}
+                    >
+                      <XIcon size={12} />
+                    </button>
+                  )}
+                </span>
+              )}
+              {minWrongCount && minWrongCount > 0 && (
+                <span className="pill warning">
+                  顽固错题（错≥{minWrongCount}次）
+                  {onClearMinWrongCount && (
+                    <button
+                      type="button"
+                      className="search-clear-btn"
+                      aria-label="清除顽固错题限定"
+                      style={{ marginLeft: 4 }}
+                      onClick={onClearMinWrongCount}
+                    >
+                      <XIcon size={12} />
+                    </button>
+                  )}
+                </span>
+              )}
+            </div>
+          )}
           <div className="button-row full">
             <Button appearance="primary" onClick={onStart}>
               生成训练
