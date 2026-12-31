@@ -94,6 +94,20 @@ describe('DatabaseService learning loop', () => {
     expect(database.listBackups()).toHaveLength(1)
   })
 
+  it('defaults backupRetention to 5 and skips identical automatic backups', async () => {
+    expect(database.getAppSettings().backupRetention).toBe(5)
+    const first = database.createAutomaticBackupIfChanged()
+    expect(first).toBeDefined()
+    expect(database.createAutomaticBackupIfChanged()).toBeUndefined()
+    expect(database.listBackups()).toHaveLength(1)
+
+    await new Promise((r) => setTimeout(r, 15))
+    database.saveAppSettings({ dailyTarget: 42 })
+    const second = database.createAutomaticBackupIfChanged()
+    expect(second).toBeDefined()
+    expect(database.listBackups()).toHaveLength(2)
+  })
+
   it('rejects a tampered backup before closing the live database', () => {
     mkdirSync(database.backupDirectory, { recursive: true })
     const invalid = join(database.backupDirectory, 'workbench-manual-invalid.sqlite')

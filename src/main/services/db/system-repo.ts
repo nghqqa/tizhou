@@ -1,6 +1,15 @@
-import { copyFileSync, existsSync, readdirSync, statSync, unlinkSync } from 'node:fs'
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  openSync,
+  readSync,
+  readdirSync,
+  statSync,
+  unlinkSync
+} from 'node:fs'
 import { basename, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import type {
   AgentActionProposal,
@@ -411,6 +420,24 @@ export function deleteLearnerMemory(db: DatabaseSync, id: string): void {
   db.prepare('DELETE FROM learner_memories WHERE id = ?').run(id)
 }
 
+const BACKUP_HASH_CHUNK_BYTES = 1024 * 1024
+const MAX_BACKUP_BYTES = 4 * 1024 * 1024 * 1024
+
+function hashFileSync(path: string): string {
+  const hash = createHash('sha256')
+  const buffer = Buffer.allocUnsafe(BACKUP_HASH_CHUNK_BYTES)
+  const fd = openSync(path, 'r')
+  try {
+    let bytesRead = 0
+    while ((bytesRead = readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, bytesRead))
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return hash.digest('hex')
+}
+
 export function createBackup(
   db: DatabaseSync,
   databasePath: string,
@@ -423,6 +450,31 @@ export function createBackup(
   const path = join(backupDirectory, `workbench-${reason}-${safeTime}.sqlite`)
   copyFileSync(databasePath, path)
   return { id: basename(path), path, createdAt, size: statSync(path).size, reason }
+}
+
+/** 自动备份内容去重：仅在主库体积或 SHA-256 与最新备份不一致时才落盘 */
+export function createAutomaticBackupIfChanged(
+  db: DatabaseSync,
+  databasePath: string,
+  backupDirectory: string
+): BackupInfo | undefined {
+  db.exec('PRAGMA wal_checkpoint(FULL)')
+  const latest = listBackups(backupDirectory)[0]
+  if (latest) {
+    const currentSize = statSync(databasePath).size
+    if (latest.size === currentSize) {
+      try {
+        if (hashFileSync(databasePath) === hashFileSync(latest.path)) return undefined
+      } catch {
+        // 最新备份不可读时保守执行新备份
+      }
+    }
+  }
+  const createdAt = now()
+  const safeTime = createdAt.replace(/[:.]/g, '-')
+  const path = join(backupDirectory, `workbench-automatic-${safeTime}.sqlite`)
+  copyFileSync(databasePath, path)
+  return { id: basename(path), path, createdAt, size: statSync(path).size, reason: 'automatic' }
 }
 
 export function listBackups(backupDirectory: string): BackupInfo[] {
@@ -450,7 +502,7 @@ export function listBackups(backupDirectory: string): BackupInfo[] {
 
 export function validateBackup(path: string): void {
   const size = statSync(path).size
-  if (size <= 0 || size > 1024 * 1024 * 1024) throw new Error('备份文件为空或超过 1 GB 上限')
+  if (size <= 0 || size > MAX_BACKUP_BYTES) throw new Error('备份文件为空或超过 4 GB 上限')
   let candidate: DatabaseSync | undefined
   try {
     candidate = new DatabaseSync(path, { readOnly: true })

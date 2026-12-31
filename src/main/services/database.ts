@@ -784,6 +784,15 @@ export class DatabaseService {
     return systemRepo.createBackup(this.handle, this.databasePath, this.backupDirectory, reason)
   }
 
+  createAutomaticBackupIfChanged(): BackupInfo | undefined {
+    this.assertBackupsEnabled()
+    return systemRepo.createAutomaticBackupIfChanged(
+      this.handle,
+      this.databasePath,
+      this.backupDirectory
+    )
+  }
+
   listBackups(): BackupInfo[] {
     return systemRepo.listBackups(this.backupDirectory)
   }

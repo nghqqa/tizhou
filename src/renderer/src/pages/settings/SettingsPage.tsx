@@ -657,7 +657,7 @@ export function SettingsPage(): React.JSX.Element {
             <div className="data-row">
               <div>
                 <strong>每日自动备份</strong>
-                <span>每天首次启动时创建一份</span>
+                <span>每天首次启动且数据有变化时创建一份</span>
               </div>
               <Switch
                 checked={settings.autoBackup}

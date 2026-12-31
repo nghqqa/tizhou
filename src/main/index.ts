@@ -362,9 +362,9 @@ async function initialize(): Promise<void> {
     // 必须先转本地日期键再比较，否则北京时间 00:00~07:59 的启动每天都重复备份
     const today = localDateKeyOf(new Date())
     if (!database.listBackups().some((backup) => localDateKeyOf(backup.createdAt) === today)) {
-      database.createBackup('automatic')
-      database.pruneBackups(settings.backupRetention)
+      database.createAutomaticBackupIfChanged()
     }
+    database.pruneBackups(settings.backupRetention)
   }
 
   registerIpcHandlers({

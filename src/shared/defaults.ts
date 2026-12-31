@@ -22,7 +22,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reduceMotion: false,
   hapticsEnabled: true,
   autoBackup: true,
-  backupRetention: 12,
+  backupRetention: 5,
   autoCheckUpdates: true,
   skippedUpdateVersion: ''
 }
