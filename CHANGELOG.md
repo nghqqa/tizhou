@@ -1,5 +1,13 @@
 # 更新日志
 
+## 1.0.68 - 2026-12-31
+
+### 本地备份策略优化、自动备份去重与恢复校验上限放宽
+
+- **自动备份默认保留数调整与内容去重（`defaults.ts`、`system-repo.ts`、`database.ts`、`main/index.ts`、`SettingsPage.tsx`）**：将 `backupRetention` 默认值从 `12` 调低至 `5`；新增 1 MB 分块 SHA-256 去重（`createAutomaticBackupIfChanged`），主库体积与最新备份一致且哈希相同时跳过重复落盘；启动时始终按保留数量执行 `pruneBackups`；同步更新设置页与 `docs/user-guide.md` 文案。
+- **恢复校验上限放宽至 4 GB（`system-repo.ts`）**：`validateBackup` 单文件上限由 `1 GB` 放宽至 `4 GB`，避免大题库用户的备份恢复校验逼近阈值。
+- **官网 SEO 与图标完善（`website/`）**：补充 `zh-CN` / `x-default` `hreflang` 链接与 `favicon.ico`。
+
 ## 1.0.67 - 2026-12-29
 
 ### 备考全链路缺陷修复、模考弃考与离线断点续刷升级
