@@ -26,7 +26,9 @@ function injectSocialMeta(): Plugin {
     `<meta name="twitter:description" content="${SITE_DESCRIPTION}" />`,
     `<meta name="twitter:image" content="${release.siteUrl}/og-image.jpg" />`,
     `<meta name="twitter:image:alt" content="${SITE_TITLE}" />`,
-    `<link rel="canonical" href="${release.siteUrl}/" />`
+    `<link rel="canonical" href="${release.siteUrl}/" />`,
+    `<link rel="alternate" hreflang="zh-CN" href="${release.siteUrl}/" />`,
+    `<link rel="alternate" hreflang="x-default" href="${release.siteUrl}/" />`
   ].join('\n    ')
 
   const fileSize = release.asset.sizeHint.replace(/^约\s*/, '').trim()
