@@ -159,6 +159,61 @@ describe('Nginx 302 跳转片段生成与官网访问统计', () => {
     expect(report).toContain('xhs')
   })
 
+  it('在公网 CDN 回源场景下优先提取 X-Forwarded-For 中的真实客户端 IP', () => {
+    const browserUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+    const logs = [
+      // 同一真实访客经由两个不同公网 CDN 节点回源 -> 合并为 1 个 UV
+      `122.246.22.33 - - [31/Dec/2026:22:56:17 +0800] "GET / HTTP/1.1" 200 7443 "-" "${browserUa}" "36.163.155.80"`,
+      `122.246.22.177 - - [31/Dec/2026:22:56:20 +0800] "GET /go/download-cnb HTTP/1.1" 302 154 "https://tizhou.nghqqa.cn/" "${browserUa}" "36.163.155.80"`,
+      // 另一真实 IPv6 访客经由同一 CDN 节点回源 -> 独立计为第 2 个 UV
+      `122.246.22.33 - - [31/Dec/2026:22:57:00 +0800] "GET / HTTP/1.1" 200 7443 "-" "${browserUa}" "2408:8340:324b:8b40:a551:36c1:d1d:7707"`,
+      // 多级代理链：跳过前段私网 IP，取首个公网真实 IP
+      `113.219.202.141 - - [31/Dec/2026:22:58:00 +0800] "GET / HTTP/1.1" 200 7443 "-" "${browserUa}" "10.0.0.2, 202.81.211.178"`,
+      // 非法 X-Forwarded-For 回退到 remoteAddr
+      `198.51.100.9 - - [31/Dec/2026:22:59:00 +0800] "GET / HTTP/1.1" 200 7443 "-" "${browserUa}" "not-an-ip"`
+    ]
+
+    expect(parseNginxLogLine(logs[0])?.ip).toBe('36.163.155.80')
+    expect(parseNginxLogLine(logs[2])?.ip).toBe('2408:8340:324b:8b40:a551:36c1:d1d:7707')
+    expect(parseNginxLogLine(logs[3])?.ip).toBe('202.81.211.178')
+    expect(parseNginxLogLine(logs[4])?.ip).toBe('198.51.100.9')
+
+    const stats = aggregateWebsiteStats(logs, { days: 14, todayKey: '2026-12-31' })
+    expect(stats.summary.homePv).toBe(4)
+    expect(stats.summary.homeUv).toBe(4)
+    expect(stats.summary.downloadTotalUv).toBe(1)
+    expect(stats.summary.conversionUvPct).toBe(25)
+
+    if (PYTHON) {
+      const serverPath = join(process.cwd(), 'website', 'deploy', 'stats-server.py')
+      const snippet = [
+        'import importlib.util, json, sys',
+        'spec = importlib.util.spec_from_file_location("stats_server", sys.argv[1])',
+        'mod = importlib.util.module_from_spec(spec)',
+        'spec.loader.exec_module(mod)',
+        'lines = json.loads(sys.argv[2])',
+        'ips = [mod.parse_nginx_log_line(l)["ip"] for l in lines]',
+        'stats = mod.aggregate_website_stats(lines, days=14, today_key="2026-12-31")',
+        'print(json.dumps({"ips": ips, "homeUv": stats["summary"]["homeUv"], "dlUv": stats["summary"]["downloadTotalUv"]}))'
+      ].join('\n')
+      const pyRes = JSON.parse(
+        execFileSync(PYTHON, ['-I', '-c', snippet, serverPath, JSON.stringify(logs)], {
+          encoding: 'utf8'
+        })
+      ) as { ips: string[]; homeUv: number; dlUv: number }
+      expect(pyRes.ips).toEqual([
+        '36.163.155.80',
+        '36.163.155.80',
+        '2408:8340:324b:8b40:a551:36c1:d1d:7707',
+        '202.81.211.178',
+        '198.51.100.9'
+      ])
+      expect(pyRes.homeUv).toBe(4)
+      expect(pyRes.dlUv).toBe(1)
+    }
+  })
+
   it('本地可视化看板服务严格监听 127.0.0.1、附带安全响应头并拦截跨站 API 请求', async () => {
     let calls = 0
     const sampleLines = [

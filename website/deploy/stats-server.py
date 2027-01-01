@@ -8,10 +8,12 @@
 """
 import base64
 import datetime
+import functools
 import glob
 import gzip
 import hmac
 import html
+import ipaddress
 import json
 import os
 import re
@@ -68,11 +70,27 @@ def is_likely_bot(user_agent):
     return bool(BOT_UA_RE.search(ua))
 
 
+@functools.lru_cache(maxsize=4096)
+def _is_valid_ip(value):
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
 def _resolve_client_ip(remote_addr, forwarded_for):
-    if forwarded_for and forwarded_for != "-" and PRIVATE_IP_RE.search(remote_addr):
-        first = forwarded_for.split(",")[0].strip()
-        if first and first != "-":
-            return first
+    if forwarded_for and forwarded_for != "-":
+        candidates = [
+            part.strip()
+            for part in forwarded_for.split(",")
+            if part.strip() and part.strip() != "-" and _is_valid_ip(part.strip())
+        ]
+        for ip in candidates:
+            if not PRIVATE_IP_RE.search(ip):
+                return ip
+        if candidates:
+            return candidates[0]
     return remote_addr
 
 

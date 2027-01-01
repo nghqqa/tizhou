@@ -14,6 +14,7 @@
 //   npm run website:stats:ui                    启动本地可视化看板并自动打开浏览器（仅监听 127.0.0.1）
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
+import { isIP } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
@@ -56,9 +57,14 @@ function parseTimeToDateKey(timeLocal) {
 }
 
 function resolveClientIp(remoteAddr, forwardedFor) {
-  if (forwardedFor && forwardedFor !== '-' && PRIVATE_IP_RE.test(remoteAddr)) {
-    const first = forwardedFor.split(',')[0]?.trim()
-    if (first && first !== '-') return first
+  if (forwardedFor && forwardedFor !== '-') {
+    const candidates = forwardedFor
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part && part !== '-' && isIP(part) !== 0)
+    const publicIp = candidates.find((ip) => !PRIVATE_IP_RE.test(ip))
+    if (publicIp) return publicIp
+    if (candidates[0]) return candidates[0]
   }
   return remoteAddr
 }
