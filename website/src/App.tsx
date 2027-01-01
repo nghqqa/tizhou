@@ -516,7 +516,12 @@ export function App(): React.JSX.Element {
             >
               下载客户端
             </a>
-            <a href={release.webApp.url} className="btn btn-primary btn-small">
+            <a
+              href={release.webApp.url}
+              className="btn btn-primary btn-small"
+              data-umami-event="seo_cta_click"
+              data-umami-event-cta="nav-webapp"
+            >
               {release.webApp.label}
             </a>
             <button
@@ -619,10 +624,20 @@ export function App(): React.JSX.Element {
                     题本，也可以装上 Windows 桌面版。
                   </p>
                   <div className="dl-buttons">
-                    <a className="btn btn-primary" href={release.webApp.url}>
+                    <a
+                      className="btn btn-primary"
+                      href={release.webApp.url}
+                      data-umami-event="seo_cta_click"
+                      data-umami-event-cta="hero-webapp"
+                    >
                       立即在线刷题
                     </a>
-                    <a className="btn btn-ghost" href={downloadCnbHref}>
+                    <a
+                      className="btn btn-ghost"
+                      href={downloadCnbHref}
+                      data-umami-event="seo_cta_click"
+                      data-umami-event-cta="hero-download-win-cnb"
+                    >
                       下载 Windows 版
                     </a>
                     {release.androidPreview.enabled && (
@@ -630,6 +645,8 @@ export function App(): React.JSX.Element {
                         className="hero-inline-link"
                         href={release.androidPreview.url}
                         download={release.androidPreview.fileName}
+                        data-umami-event="seo_cta_click"
+                        data-umami-event-cta="hero-download-apk"
                       >
                         Android 预览版 ({release.androidPreview.sizeHint})
                       </a>
@@ -728,7 +745,12 @@ export function App(): React.JSX.Element {
                       真题与方法文档，支持跨设备同步与离线题包。
                     </p>
                     <div className="pf-acts">
-                      <a className="btn btn-primary btn-small" href={release.webApp.url}>
+                      <a
+                        className="btn btn-primary btn-small"
+                        href={release.webApp.url}
+                        data-umami-event="seo_cta_click"
+                        data-umami-event-cta="card-webapp"
+                      >
                         打开网页版
                       </a>
                     </div>
@@ -743,10 +765,20 @@ export function App(): React.JSX.Element {
                       题本并一键拉取公共真题库。
                     </p>
                     <div className="pf-acts">
-                      <a className="btn btn-ghost btn-small" href={downloadCnbHref}>
+                      <a
+                        className="btn btn-ghost btn-small"
+                        href={downloadCnbHref}
+                        data-umami-event="seo_cta_click"
+                        data-umami-event-cta="card-download-win-cnb"
+                      >
                         国内高速下载
                       </a>
-                      <a className="hero-inline-link" href={downloadGithubHref}>
+                      <a
+                        className="hero-inline-link"
+                        href={downloadGithubHref}
+                        data-umami-event="seo_cta_click"
+                        data-umami-event-cta="card-download-win-github"
+                      >
                         GitHub 源
                       </a>
                     </div>
@@ -767,6 +799,8 @@ export function App(): React.JSX.Element {
                           className="btn btn-ghost btn-small"
                           href={release.androidPreview.url}
                           download={release.androidPreview.fileName}
+                          data-umami-event="seo_cta_click"
+                          data-umami-event-cta="card-download-apk"
                         >
                           下载 APK
                         </a>
