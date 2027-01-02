@@ -11,7 +11,7 @@ import {
   statSync,
   unlinkSync
 } from 'node:fs'
-import { extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { extname, join, relative, resolve } from 'node:path'
 import matter from 'gray-matter'
 import type {
   BatchReviewResult,
@@ -256,10 +256,12 @@ export class KnowledgeBuilderService {
     return this.engineManager.setPipMirror(mirrorId)
   }
 
+  // oxlint-disable-next-line eslint/no-unused-private-class-members -- 供 tests/engine-install.test.ts 白盒验证镜像队列
   private resolveMirrorQueue(): Promise<PipSource[]> {
     return this.engineManager.resolveMirrorQueue()
   }
 
+  // oxlint-disable-next-line eslint/no-unused-private-class-members -- 供 tests/engine-install.test.ts 白盒验证镜像队列
   private promoteMirrorSource(source: PipSource): void {
     this.engineManager.promoteMirrorSource(source)
   }

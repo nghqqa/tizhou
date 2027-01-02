@@ -86,6 +86,8 @@ export function AiPage(): React.JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams()
   const mobile = useMobileShell()
   const requestedQuestionId = searchParams.get('questionId') ?? ''
+  const requestedQuestionIdRef = useRef(requestedQuestionId)
+  requestedQuestionIdRef.current = requestedQuestionId
   const requestedMode = searchParams.get('mode') ?? ''
   const ai = useAppStore((state) => state.data!.ai)
   const showToast = useAppStore((state) => state.showToast)
@@ -169,7 +171,7 @@ export function AiPage(): React.JSX.Element {
         if (cancelled) return
         setConversations(list)
         if (
-          !requestedQuestionId &&
+          !requestedQuestionIdRef.current &&
           !userInteractedRef.current &&
           !activeConvIdRef.current &&
           messagesRefData.current.length === 0 &&

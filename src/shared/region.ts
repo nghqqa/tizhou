@@ -69,7 +69,7 @@ function escapePattern(value: string): string {
 /** 长词优先：「新疆生产建设兵团」「新疆维吾尔自治区」不会被「新疆」抢先命中 */
 function buildTokenPattern(accept: (canonical: string) => boolean): string {
   return [...TOKEN_CANONICAL]
-    .filter(([token, canonical]) => accept(canonical))
+    .filter(([, canonical]) => accept(canonical))
     .map(([token]) => token)
     .sort((a, b) => b.length - a.length)
     .map(escapePattern)

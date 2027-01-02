@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync } from 'node:fs'
+import { accessSync, constants } from 'node:fs'
 import type { AppDiagnostic, DiagnosticCheck, RuntimeStatus } from '../../shared/contracts'
 import { AiService } from './ai'
 import { DatabaseService } from './database'

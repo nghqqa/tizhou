@@ -2,7 +2,7 @@
 // 一键化发版流水线：把手工发版 runbook 固化为硬门禁脚本。
 // 完整流程六阶段：
 //   Stage 1 前置门禁     分支/工作区/版本一致性/CHANGELOG 段落/发版说明/防误传路径
-//   Stage 2 校验与打包   format:check → typecheck → test → test:e2e → smoke:packaged → package，
+//   Stage 2 校验与打包   format:check → lint → typecheck → test → test:e2e → smoke:packaged → package，
 //                        latest.yml 强校验 + SHA256SUMS.txt 生成与回读二次校验
 //   Stage 3 Tag 与推送   幂等创建附注 tag v*（必须指向 HEAD），双端推送 master 与 tag，等待 origin CI 全绿
 //   Stage 4 双源上架     GitHub（gh release）+ CNB（复用 cnb-upload 模块）幂等创建/覆盖上传四件套
@@ -580,7 +580,7 @@ export async function verifyLocalDistCore(
 async function stage2BuildAndVerify(ctx) {
   banner(2, '校验、打包与 SHA256SUMS 自检')
   if (!ctx.dryRun) {
-    const steps = ['format:check', 'typecheck', 'test', 'test:e2e']
+    const steps = ['format:check', 'lint', 'typecheck', 'test', 'test:e2e']
     if (ctx.skipTests) {
       log(`ℹ --skip-tests：跳过 ${steps.join(' → ')} → smoke:packaged`)
     } else {

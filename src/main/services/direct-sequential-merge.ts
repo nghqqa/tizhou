@@ -78,7 +78,6 @@ export function mergeByDocumentOrder(
     let bestPassed = -1
     for (const offset of [-2, -1, 0, 1, 2]) {
       let passed = 0
-      let verified = 0
       // 题 i ↔ 解 i+offset：解下标不得越界，上限是 min(题数, 解数 - 偏移)。
       // 负偏移时解数 - 偏移 = 解数 + |偏移|，末尾 |偏移| 道题仍有合法配对，不能按解数截断
       const count = Math.min(questionList.length, solutionList.length - offset)
@@ -87,7 +86,6 @@ export function mergeByDocumentOrder(
         if (!solution) continue
         const score = scorePair(questionList[index]!, solution)
         if (score === undefined) continue
-        verified += 1
         if (score >= 0.55) passed += 1
       }
       if (passed > bestPassed || (passed === bestPassed && offset === 0)) {

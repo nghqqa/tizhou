@@ -81,7 +81,7 @@ export interface ShenlunMaterialQualityReport {
   hasReferenceAnswer: boolean
 }
 
-const VALID_MATERIAL_END_PUNCT_RE = /[。！？…”』」）》】.!?\)\]]$/
+const VALID_MATERIAL_END_PUNCT_RE = /[。！？…”』」）》】.!?)\]]$/
 const OFFICIAL_DATE_OR_BYLINE_END_RE =
   /(?:\d{4}年\d{1,2}月(?:\d{1,2}日)?|[一二三四五六七八九〇○零]{2,4}年[一二三四五六七八九十]{1,3}月(?:[一二三四五六七八九十]{1,3}日)?|——[^\n]{2,20}|[（(]节选[）)])$/
 const BLOCK_FOOTER_DETECT_RE = /第\s*\d+\s*页\s*[,，/]?\s*共\s*\d+\s*页/

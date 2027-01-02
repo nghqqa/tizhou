@@ -44,7 +44,7 @@ export function ShenlunHistoryPanel({
         : (promptHistory.find((item) => item.id !== resolvedTarget)?.id ?? promptHistory[1]!.id)
     if (resolvedTarget !== targetId) setTargetId(resolvedTarget)
     if (resolvedBase !== baseId) setBaseId(resolvedBase)
-  }, [promptHistory])
+  }, [promptHistory, baseId, targetId])
 
   const recordNumberById = useMemo(() => {
     const map = new Map<string, number>()

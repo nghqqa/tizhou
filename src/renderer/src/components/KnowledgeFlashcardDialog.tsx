@@ -61,14 +61,18 @@ export function KnowledgeFlashcardDialog({
     setRequeuedCount(0)
   }
 
+  const buildDeckRef = useRef(buildDeck)
+  buildDeckRef.current = buildDeck
+  const hasSelectedDocument = Boolean(selectedDocument)
+
   useEffect(() => {
     const dialog = dialogRef.current
     if (!dialog) return
     let cancelled = false
     if (open) {
-      const initialMode = selectedDocument ? 'current' : 'all'
+      const initialMode = hasSelectedDocument ? 'current' : 'all'
       setSourceMode(initialMode)
-      buildDeck(initialMode)
+      buildDeckRef.current(initialMode)
       void invoke<StudySnippet[]>({ method: 'snippets.list', params: {} })
         .then((loaded) => {
           if (cancelled) return
@@ -84,11 +88,11 @@ export function KnowledgeFlashcardDialog({
     return () => {
       cancelled = true
     }
-  }, [open, selectedDocument?.id])
+  }, [open, hasSelectedDocument, selectedDocument?.id])
 
   useEffect(() => {
     if (open && sourceMode === 'snippets') {
-      buildDeck('snippets', snippets)
+      buildDeckRef.current('snippets', snippets)
     }
   }, [open, sourceMode, snippets])
 
@@ -124,32 +128,36 @@ export function KnowledgeFlashcardDialog({
     setKnownIds([])
   }
 
-  useEffect(() => {
-    if (!open || !current) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.ctrlKey || event.metaKey || event.altKey) return
-      if (event.key === ' ') {
-        event.preventDefault()
-        setFlipped((v) => !v)
-      } else if (event.key === '1' && flipped) {
-        event.preventDefault()
-        requeueCurrent()
-      } else if (event.key === '2' && flipped) {
-        event.preventDefault()
-        markKnown()
-      } else if (event.key === 'ArrowLeft' && index > 0) {
-        event.preventDefault()
-        setIndex((i) => i - 1)
-        setFlipped(false)
-      } else if (event.key === 'ArrowRight' && index + 1 < deck.length) {
-        event.preventDefault()
-        setIndex((i) => i + 1)
-        setFlipped(false)
-      }
+  const onKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  onKeyDownRef.current = (event: KeyboardEvent): void => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    if (event.key === ' ') {
+      event.preventDefault()
+      setFlipped((v) => !v)
+    } else if (event.key === '1' && flipped) {
+      event.preventDefault()
+      requeueCurrent()
+    } else if (event.key === '2' && flipped) {
+      event.preventDefault()
+      markKnown()
+    } else if (event.key === 'ArrowLeft' && index > 0) {
+      event.preventDefault()
+      setIndex((i) => i - 1)
+      setFlipped(false)
+    } else if (event.key === 'ArrowRight' && index + 1 < deck.length) {
+      event.preventDefault()
+      setIndex((i) => i + 1)
+      setFlipped(false)
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, current?.id, flipped, index, deck.length])
+  }
+
+  const hasCurrent = Boolean(current)
+  useEffect(() => {
+    if (!open || !hasCurrent) return
+    const listener = (event: KeyboardEvent): void => onKeyDownRef.current(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [open, hasCurrent])
 
   return (
     <dialog

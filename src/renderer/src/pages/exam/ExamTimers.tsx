@@ -10,17 +10,18 @@ export function ExamCountdownBadge(props: {
   onExpire: () => void
 }): React.JSX.Element {
   const { exam, compact, onExpire } = props
+  const { id: examId, startedAt, durationMinutes } = exam
   const onExpireRef = useRef(onExpire)
   onExpireRef.current = onExpire
   const expiredExamIdRef = useRef<string | null>(null)
-  const [seconds, setSeconds] = useState(() => remainingSeconds(exam))
+  const [seconds, setSeconds] = useState(() => remainingSeconds({ startedAt, durationMinutes }))
   useEffect(() => {
     let timer: number | undefined
     const sync = (): void => {
-      const rem = remainingSeconds(exam)
+      const rem = remainingSeconds({ startedAt, durationMinutes })
       setSeconds(rem)
-      if (rem === 0 && expiredExamIdRef.current !== exam.id) {
-        expiredExamIdRef.current = exam.id
+      if (rem === 0 && expiredExamIdRef.current !== examId) {
+        expiredExamIdRef.current = examId
         if (timer !== undefined) {
           window.clearInterval(timer)
           timer = undefined
@@ -29,13 +30,13 @@ export function ExamCountdownBadge(props: {
       }
     }
     sync()
-    if (expiredExamIdRef.current !== exam.id) {
+    if (expiredExamIdRef.current !== examId) {
       timer = window.setInterval(sync, 1000)
     }
     return () => {
       if (timer !== undefined) window.clearInterval(timer)
     }
-  }, [exam.id, exam.startedAt, exam.durationMinutes])
+  }, [examId, startedAt, durationMinutes])
   const timeText = `${String(Math.floor(seconds / 3600)).padStart(2, '0')}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
   if (compact) {
     return (
@@ -61,19 +62,25 @@ function useLiveModuleSpentSeconds(
   anchorRef: React.MutableRefObject<{ questionId: string; enteredAt: number } | null>,
   questionId: string
 ): number {
-  const compute = (): number => {
+  const [spent, setSpent] = useState(() => {
     const delta =
       anchorRef.current?.questionId === questionId
         ? Math.max(0, Math.round((Date.now() - anchorRef.current.enteredAt) / 1000))
         : 0
     return savedSeconds + delta
-  }
-  const [spent, setSpent] = useState(compute)
+  })
   useEffect(() => {
+    const compute = (): number => {
+      const delta =
+        anchorRef.current?.questionId === questionId
+          ? Math.max(0, Math.round((Date.now() - anchorRef.current.enteredAt) / 1000))
+          : 0
+      return savedSeconds + delta
+    }
     setSpent(compute())
     const timer = window.setInterval(() => setSpent(compute()), 5000)
     return () => window.clearInterval(timer)
-  }, [savedSeconds, questionId])
+  }, [anchorRef, savedSeconds, questionId])
   return spent
 }
 
@@ -124,19 +131,20 @@ export function ExamLastFiveMinutesAlert(props: {
   onDismiss: () => void
 }): React.JSX.Element | null {
   const { exam } = props
+  const { id: examId, startedAt, durationMinutes } = exam
   const [remMinutes, setRemMinutes] = useState(() => {
-    const rem = remainingSeconds(exam)
+    const rem = remainingSeconds({ startedAt, durationMinutes })
     return rem > 0 && rem <= 300 ? Math.ceil(rem / 60) : 0
   })
   useEffect(() => {
     const sync = (): void => {
-      const rem = remainingSeconds(exam)
+      const rem = remainingSeconds({ startedAt, durationMinutes })
       setRemMinutes(rem > 0 && rem <= 300 ? Math.ceil(rem / 60) : 0)
     }
     sync()
     const timer = window.setInterval(sync, 5000)
     return () => window.clearInterval(timer)
-  }, [exam.id, exam.startedAt, exam.durationMinutes])
+  }, [examId, startedAt, durationMinutes])
   if (remMinutes <= 0) return null
   return (
     <div className="exam-card-alert" role="status" aria-live="polite">

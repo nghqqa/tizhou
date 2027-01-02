@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { isWithin, now as timestamp, sha256Hex as hash } from '../utils/common'
 import {
   existsSync,
@@ -10,7 +9,7 @@ import {
   watch,
   type FSWatcher
 } from 'node:fs'
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import matter from 'gray-matter'
 import { extractRegionFromText, normalizeRegionName } from '../../shared/region'
 import {
@@ -1063,7 +1062,7 @@ export class VaultService {
         summary:
           normalizeText(data.summary) ||
           parsed.content
-            .replace(/[#>*_`\[\]]/g, '')
+            .replace(/[#>*_`[\]]/g, '')
             .trim()
             .slice(0, 140),
         content: parsed.content.trim(),

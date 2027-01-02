@@ -58,7 +58,6 @@ import {
   manifestFromRegions,
   parsePageManifest,
   traceCoverageMessage,
-  type PageManifest,
   type ReferenceBuildInput
 } from '../source-evidence'
 import type { VaultService } from '../vault'

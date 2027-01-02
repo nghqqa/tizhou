@@ -13,7 +13,7 @@ import {
   TargetIcon
 } from '@phosphor-icons/react'
 import { useNavigate, useParams } from 'react-router-dom'
-import type { ExamSession, PracticeSession, Question, QuestionUserMeta } from '@shared/contracts'
+import type { ExamSession, PracticeSession, QuestionUserMeta } from '@shared/contracts'
 import { WRONG_CAUSE_OPTIONS, formatDurationBrief, isAnswerCorrect } from '@shared/study-constants'
 import { formatFullDate, invoke } from '../api'
 import { MarkdownContent } from '../components/MarkdownContent'

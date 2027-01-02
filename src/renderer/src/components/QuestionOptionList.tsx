@@ -52,11 +52,13 @@ export function QuestionOptionList({
 
   useEffect(() => {
     const presses = pressesRef.current
+    const suppressClickKeys = suppressClickKeysRef.current
+    const longPressedAt = longPressedAtRef.current
     return () => {
       for (const press of presses.values()) window.clearTimeout(press.timer)
       presses.clear()
-      suppressClickKeysRef.current.clear()
-      longPressedAtRef.current.clear()
+      suppressClickKeys.clear()
+      longPressedAt.clear()
     }
   }, [])
 

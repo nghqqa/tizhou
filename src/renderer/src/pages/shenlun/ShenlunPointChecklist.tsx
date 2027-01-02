@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Checkbox } from '@fluentui/react-components'
 import { CheckCircleIcon } from '@phosphor-icons/react'
 import type { ConstructedAttemptRecord } from '@shared/contracts'
@@ -28,21 +28,26 @@ export function ShenlunPointChecklist({
 }: ShenlunPointChecklistProps): React.JSX.Element | null {
   const showToast = useAppStore((state) => state.showToast)
   const points = useMemo(() => extractReferencePoints(answer, explanation), [answer, explanation])
+  const pointsKey = useMemo(() => points.join('|'), [points])
+  const pointsRef = useRef(points)
+  pointsRef.current = points
+  const draftContentRef = useRef(draftContent)
+  draftContentRef.current = draftContent
   const [checkedMap, setCheckedMap] = useState<Record<number, boolean>>({})
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    // 换题或内容变动时预标出文本显式包含关键词的要点（用户可随时手动微调）
+    // 换题或参考要点变化时预标出文本显式包含关键词的要点（用户可随时手动微调）
     const next: Record<number, boolean> = {}
-    const compactDraft = draftContent.replace(/\s+/g, '')
-    points.forEach((pt, idx) => {
+    const compactDraft = draftContentRef.current.replace(/\s+/g, '')
+    pointsRef.current.forEach((pt, idx) => {
       const probe = pt.replace(/[，。；：、“”‘’（）()]/g, '').slice(0, 6)
       if (compactDraft.length >= 10 && probe.length >= 3 && compactDraft.includes(probe)) {
         next[idx] = true
       }
     })
     setCheckedMap(next)
-  }, [promptId, points.join('|')])
+  }, [promptId, pointsKey])
 
   if (points.length === 0) return null
 

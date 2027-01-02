@@ -30,6 +30,9 @@ jobs:
       - name: Check formatting
         run: npm run format:check
 
+      - name: Run lint
+        run: npm run lint
+
       - name: Type check
         run: npm run typecheck
 
@@ -47,7 +50,7 @@ jobs:
 
   linux-and-website:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -67,6 +70,20 @@ jobs:
 
       - name: Run core server tests (Linux)
         run: npx vitest run tests/server.test.ts tests/server-auth.test.ts tests/server-ai-policy.test.ts tests/server-rpc.test.ts tests/server-config.test.ts tests/server-build-bank.test.ts tests/phase2-security.test.ts tests/database-split.test.ts tests/platform-boundaries.test.ts
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run web E2E tests (Linux)
+        run: npm run test:e2e:web
+
+      - name: Upload web E2E failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e-artifacts
+          path: e2e-artifacts/web
+          if-no-files-found: ignore
 
       - name: Install website dependencies
         working-directory: website

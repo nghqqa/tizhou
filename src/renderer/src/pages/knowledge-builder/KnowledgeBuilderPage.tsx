@@ -117,25 +117,34 @@ export function KnowledgeBuilderPage(): React.JSX.Element {
       .catch((cause) => setError(cause instanceof Error ? cause.message : '知识库工坊初始化失败'))
   }, [])
 
+  const openArtifactRef = useRef<(id: string) => Promise<void>>(async () => {})
+  openArtifactRef.current = openArtifact
+  const jobId = job?.id
+  const jobStatus = job?.status
+  const firstPendingArtifactId =
+    jobStatus === 'review'
+      ? job?.artifacts.find((item) => item.status === 'pending')?.id
+      : undefined
+  const hasSelectedArtifact = Boolean(artifact)
+
   // 任务进入审核状态时，自动选中第一条待审核产物
   useEffect(() => {
-    if (!job || job.status !== 'review' || artifact) return
-    const first = job.artifacts.find((item) => item.status === 'pending')
-    if (first) void openArtifact(first.id)
-  }, [job?.status])
+    if (jobStatus !== 'review' || hasSelectedArtifact || !firstPendingArtifactId) return
+    void openArtifactRef.current(firstPendingArtifactId)
+  }, [jobStatus, hasSelectedArtifact, firstPendingArtifactId])
 
   useEffect(() => {
-    if (!job || !RUNNING_STATES.has(job.status)) return
+    if (!jobId || !jobStatus || !RUNNING_STATES.has(jobStatus)) return
     const timer = window.setInterval(() => {
       void invoke<KnowledgeBuildJob>({
         method: 'knowledgeBuilder.job.get',
-        params: { id: job.id }
+        params: { id: jobId }
       })
         .then(setJob)
         .catch((cause) => setError(cause instanceof Error ? cause.message : '任务状态读取失败'))
     }, 1500)
     return () => window.clearInterval(timer)
-  }, [job?.id, job?.status])
+  }, [jobId, jobStatus])
 
   async function installEngine(): Promise<void> {
     setBusy('engine')

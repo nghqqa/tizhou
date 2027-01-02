@@ -197,6 +197,7 @@ export function CommandPalette({
   const appData = useAppStore((state) => state.data)
   const docBuckets = appData?.runtime ? appData.vault.documentBuckets : undefined
   const search = useImeSearchInput({ delayMs: 180 })
+  const clearSearch = search.clear
   const [docs, setDocs] = useState<KnowledgeDocument[]>([])
   const [questions, setQuestions] = useState<Question[]>([])
   const [searchingQuestions, setSearchingQuestions] = useState(false)
@@ -206,7 +207,7 @@ export function CommandPalette({
 
   useEffect(() => {
     if (!open) return
-    search.clear()
+    clearSearch()
     setQuestions([])
     setActiveIndex(0)
     const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 20)
@@ -214,7 +215,7 @@ export function CommandPalette({
       .then(setDocs)
       .catch(() => setDocs([]))
     return () => window.clearTimeout(focusTimer)
-  }, [open, search.clear])
+  }, [open, clearSearch])
 
   useEffect(() => {
     if (!open) return

@@ -49,6 +49,7 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [copiedId, setCopiedId] = useState('')
   const search = useImeSearchInput({ delayMs: 0 })
+  const clearSearch = search.clear
   const [error, setError] = useState('')
   const [flashcardOpen, setFlashcardOpen] = useState(false)
   const [recordingRead, setRecordingRead] = useState(false)
@@ -60,9 +61,9 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
     if (requestedDocId) {
       setSelectedId(requestedDocId)
       setCategoryFilter('all')
-      search.clear()
+      clearSearch()
     }
-  }, [requestedDocId, search.clear])
+  }, [requestedDocId, clearSearch])
 
   useEffect(() => {
     let cancelled = false
@@ -114,10 +115,13 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
     Array<{ level: 2 | 3; text: string; element: HTMLElement }>
   >([])
 
+  const selectedDocId = selected?.id
+  const selectedDocContent = selected?.content
+
   useEffect(() => {
     const container = contentRef.current
     container?.scrollTo({ top: 0 })
-    if (!container || !selected) {
+    if (!container || !selectedDocId) {
       setHeadings([])
       return
     }
@@ -135,7 +139,7 @@ export function KnowledgePage({ subject, kind }: KnowledgePageProps): React.JSX.
     }
     setHeadings(collected)
     setSelectedQuote('')
-  }, [selected?.id, selected?.content])
+  }, [selectedDocId, selectedDocContent])
 
   async function recordReadingCheckin(): Promise<void> {
     if (recordingRead) return

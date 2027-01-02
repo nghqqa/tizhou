@@ -151,7 +151,7 @@ export function extractShenlunStreamPreview(raw: string): {
     ? summary
     : visibleRaw
         .replace(/```(?:json)?/gi, '')
-        .replace(/[{}\[\]"]+/g, ' ')
+        .replace(/[{}[\]"]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(-220)

@@ -7,7 +7,7 @@ import { createInsightsAiHandlers } from './insights-ai-handlers'
 import { createSettingsHandlers } from './settings-handlers'
 import { createStudyHandlers } from './study-handlers'
 import { createSystemHandlers } from './system-handlers'
-import type { BusinessContext, IpcContext, IpcHandlerMap, WorkbenchPushEvent } from './types'
+import type { BusinessContext, IpcContext, IpcHandlerMap } from './types'
 import { createVaultHandlers } from './vault-handlers'
 
 export type {

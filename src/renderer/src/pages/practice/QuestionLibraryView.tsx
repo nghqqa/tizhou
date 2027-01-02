@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Button, Checkbox, Field, Input, Select, Textarea } from '@fluentui/react-components'
 import {
@@ -59,6 +59,8 @@ export function QuestionLibraryView({
   const PAGE_SIZE = 20
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({})
   const [savingNoteId, setSavingNoteId] = useState('')
+  const savingNoteIdRef = useRef(savingNoteId)
+  savingNoteIdRef.current = savingNoteId
   const [exportIncludeAnswers, setExportIncludeAnswers] = useState(true)
   const [exporting, setExporting] = useState(false)
   // 移动端打印弹窗被浏览器拦截时留下的导出 HTML，渲染页内打印预览层
@@ -109,10 +111,11 @@ export function QuestionLibraryView({
         setItems(rows)
         setNoteDrafts((prev) => {
           const next = { ...prev }
+          const activeSavingId = savingNoteIdRef.current
           for (const row of rows) {
-            if (savingNoteId !== row.question.id && prev[row.question.id] === undefined) {
+            if (activeSavingId !== row.question.id && prev[row.question.id] === undefined) {
               next[row.question.id] = row.note
-            } else if (savingNoteId !== row.question.id && prev[row.question.id] !== row.note) {
+            } else if (activeSavingId !== row.question.id && prev[row.question.id] !== row.note) {
               next[row.question.id] = row.note
             }
           }

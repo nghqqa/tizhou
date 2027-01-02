@@ -79,38 +79,41 @@ export function SettingsPage(): React.JSX.Element {
   }, [settings, data])
 
   // 侧栏切换主题、快捷键修改缩放或更新条跳过版本时同步表单显示
+  const savedUiScale = data?.settings.uiScale
+  const savedTheme = data?.settings.theme
+  const savedSkippedUpdateVersion = data?.settings.skippedUpdateVersion
+  const activeVaultId = data?.vault.id
   useEffect(() => {
-    if (!data?.settings) return
-    const saved = data.settings
+    if (savedTheme === undefined || savedUiScale === undefined) return
     setSettings((prev) => {
-      const nextSkipped = saved.skippedUpdateVersion ?? ''
+      const nextSkipped = savedSkippedUpdateVersion ?? ''
       const prevSkipped = prev.skippedUpdateVersion ?? ''
       if (
-        prev.uiScale === saved.uiScale &&
-        prev.theme === saved.theme &&
+        prev.uiScale === savedUiScale &&
+        prev.theme === savedTheme &&
         prevSkipped === nextSkipped
       ) {
         return prev
       }
       return {
         ...prev,
-        uiScale: saved.uiScale,
-        theme: saved.theme,
-        skippedUpdateVersion: saved.skippedUpdateVersion
+        uiScale: savedUiScale,
+        theme: savedTheme,
+        skippedUpdateVersion: savedSkippedUpdateVersion
       }
     })
-  }, [data?.settings.uiScale, data?.settings.theme, data?.settings.skippedUpdateVersion])
+  }, [savedUiScale, savedTheme, savedSkippedUpdateVersion])
 
   useEffect(() => {
     // 这些都是桌面专属 RPC：网页端服务端会一律拒绝，必须按能力位跳过，避免挂载时产生未处理的 rejection
     if (desktopFileDialog) {
       void invoke<BackupInfo[]>({ method: 'backup.list' }).then(setBackups)
     }
-    if (desktopVault) {
+    if (desktopVault && activeVaultId) {
       void invoke<VaultInfo[]>({ method: 'vault.list' }).then(setVaults)
       void invoke<VaultSnapshotInfo[]>({
         method: 'vault.snapshots',
-        params: { vaultId: data!.vault.id }
+        params: { vaultId: activeVaultId }
       }).then(setSnapshots)
       void refreshPublicBankStatus(false)
     }
@@ -124,7 +127,13 @@ export function SettingsPage(): React.JSX.Element {
         .then(setCacheStats)
         .catch(() => setCacheStats(undefined))
     }
-  }, [])
+  }, [
+    desktopFileDialog,
+    desktopVault,
+    activeVaultId,
+    capabilities.knowledgeBuilder,
+    refreshPublicBankStatus
+  ])
 
   useEffect(() => {
     if (!desktopVault || !data?.vault.id) return

@@ -6,15 +6,11 @@
 // 2. 微软商店的 python.exe 是假快捷桩（执行只会跳商店页）：显式过滤 WindowsApps 路径；
 // 3. 本机完全没有 Python：自动下载 python-build-standalone 的独立便携版 3.12 到
 //    应用数据目录，SHA-256 硬校验 + 双源自动回退，不写注册表、不改系统环境。
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { promisify } from 'node:util'
-
-const execFileAsync = promisify(execFile)
 
 export interface LauncherCandidate {
   command: string

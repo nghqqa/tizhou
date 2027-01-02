@@ -62,7 +62,7 @@ export function ModelSettingsPage(): React.JSX.Element {
         if (view.model) setVlmModel(view.model)
       })
       .catch(() => undefined)
-  }, [])
+  }, [vlmAvailable])
 
   // 本机模型服务（Ollama、LM Studio）只允许回环地址：服务器不会替用户访问自己的端口，网页端不提供
   const selectableProviders = policy ? providers.filter((provider) => !provider.local) : providers
@@ -106,7 +106,8 @@ export function ModelSettingsPage(): React.JSX.Element {
       const result = await invoke<AiConfigView>({ method: 'ai.test' })
       setConfig(result)
       await initialize()
-      result.verified ? setMessage('连接测试通过。') : setError(result.lastError ?? '连接测试失败')
+      if (result.verified) setMessage('连接测试通过。')
+      else setError(result.lastError ?? '连接测试失败')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '连接测试失败')
     } finally {
@@ -194,9 +195,8 @@ export function ModelSettingsPage(): React.JSX.Element {
     try {
       const view = await invoke<VlmConfigView>({ method: 'ai.vlmConfig.test' })
       setVlm(view)
-      view.verified
-        ? setMessage('视觉模型探活通过：图片输入可用。')
-        : setError(view.lastError ?? '探活失败')
+      if (view.verified) setMessage('视觉模型探活通过：图片输入可用。')
+      else setError(view.lastError ?? '探活失败')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '探活失败')
     } finally {

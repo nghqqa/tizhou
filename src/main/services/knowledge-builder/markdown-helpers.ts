@@ -7,7 +7,7 @@ import type {
   SourceEvidence
 } from '../../../shared/contracts'
 import { FEATURE_PROMPTS, sourceEnvelope, taskDataEnvelope } from '../../../shared/prompts'
-import { clamp, sha256Hex as hash, yamlQuote as yaml } from '../../utils/common'
+import { clamp, yamlQuote as yaml } from '../../utils/common'
 import { buildSourceEvidence, pageKey } from '../source-evidence'
 import {
   type CandidateItem,
