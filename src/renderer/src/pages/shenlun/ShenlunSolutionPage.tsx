@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Button, Spinner, Tab, TabList } from '@fluentui/react-components'
+import { Button, Spinner } from '@fluentui/react-components'
 import { FloppyDiskIcon, SparkleIcon, StopIcon } from '@phosphor-icons/react'
 import type {
   ConstructedAttemptRecord,
@@ -13,18 +13,13 @@ import type {
 import {
   SHENLUN_QUESTION_TYPES,
   classifyShenlunType,
-  formatShenlunMaterialParagraphs,
   inspectShenlunMaterialQuality,
-  recommendShenlunMaterialIndices,
   splitShenlunMaterialBlocks,
   type ShenlunQuestionType
 } from '@shared/shenlun'
 import { invoke } from '../../api'
-import { HighlightableMaterial } from '../../components/HighlightableMaterial'
-import { MarkdownContent } from '../../components/MarkdownContent'
 import { QuestionEditDialog } from '../../components/QuestionEditDialog'
 import { useReadingTypography } from '../../components/ReadingTypographyControl'
-import { ShenlunAnswerSheet } from '../../components/ShenlunAnswerSheet'
 import { EmptyState, ErrorState, LoadingState, PageHeader, Section } from '../../components/ui'
 import {
   BOOLEAN_FLAG_CODEC,
@@ -36,17 +31,17 @@ import {
   extractShenlunStreamPreview,
   subscribeAiStream
 } from '../../services/ai-stream'
-import { hasOpenModal, isEditableTarget } from '../../services/shortcuts'
 import { useImeSearchInput } from '../../services/search-input'
-import { getCapabilities } from '../../transport'
+import { hasOpenModal, isEditableTarget } from '../../services/shortcuts'
+import { STORAGE_KEYS } from '../../services/storage-keys'
 import {
   extractWordLimit,
   readStoredRegion,
   reconcileRegion,
   writeStoredRegion
 } from '../../services/study-helpers'
-import { STORAGE_KEYS } from '../../services/storage-keys'
 import { useAppStore } from '../../store'
+import { getCapabilities } from '../../transport'
 import {
   SHENLUN_QUALITY_FILTER_KEY,
   SHEET_MODE_CODEC,
@@ -57,10 +52,20 @@ import {
 } from './constants'
 import { ShenlunEvaluationPanel } from './ShenlunEvaluationPanel'
 import { ShenlunFilterBar } from './ShenlunFilterBar'
-import { ShenlunHistoryPanel } from './ShenlunHistoryPanel'
 import { ShenlunNavBar } from './ShenlunNavBar'
-import { ShenlunPointChecklist } from './ShenlunPointChecklist'
 import { ShenlunSnippetDrawer } from './ShenlunSnippetDrawer'
+import { ShenlunWorkspaceColumns } from './ShenlunWorkspaceColumns'
+import {
+  appendExtractedExcerpts,
+  buildStatusByPrompt,
+  computeQualityCounts,
+  computeTypeCounts,
+  filterPromptsByQuality,
+  filterVisiblePrompts,
+  mergeSavedPromptIntoList,
+  resolveInitialMaterialTab,
+  resolveNextPromptIdAfterLoad
+} from './shenlun-solution-state'
 
 export function ShenlunSolutionPage(): React.JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -156,76 +161,21 @@ export function ShenlunSolutionPage(): React.JSX.Element {
   const promptsReqSeqRef = useRef(0)
   const detailReqSeqRef = useRef(0)
 
-  // 按题汇总已评估状态（最新得分与提交次数）
-  const statusByPrompt = useMemo(() => {
-    const map = new Map<string, { count: number; latestScore: number; latestAt: string }>()
-    for (const item of allHistory) {
-      const existing = map.get(item.promptId)
-      if (!existing) {
-        map.set(item.promptId, {
-          count: 1,
-          latestScore: item.evaluation.score,
-          latestAt: item.createdAt
-        })
-      } else {
-        existing.count += 1
-      }
-    }
-    return map
-  }, [allHistory])
-
-  const qualityCounts = useMemo(() => {
-    let all = 0
-    let cleanable = 0
-    let verified = 0
-    let incomplete = 0
-    for (const prompt of prompts ?? []) {
-      all += 1
-      if (prompt.materialQuality === 'incomplete') {
-        incomplete += 1
-      } else {
-        cleanable += 1
-        if (prompt.materialQuality === 'verified') verified += 1
-      }
-    }
-    return { all, cleanable, verified, incomplete }
-  }, [prompts])
-
-  const qualityFilteredPrompts = useMemo(() => {
-    if (!prompts) return undefined
-    if (qualityFilter === 'all') return prompts
-    return prompts.filter((prompt) => {
-      if (qualityFilter === 'hide-incomplete') return prompt.materialQuality !== 'incomplete'
-      return prompt.materialQuality === 'verified'
-    })
-  }, [prompts, qualityFilter])
-
-  const typeCounts = useMemo(() => {
-    const counts: Record<ShenlunQuestionType, number> = {
-      单一题: 0,
-      综合题: 0,
-      公文题: 0,
-      作文题: 0
-    }
-    for (const prompt of qualityFilteredPrompts ?? []) {
-      const kind = classifyShenlunType(prompt.category, prompt.stemPreview)
-      counts[kind] += 1
-    }
-    return counts
-  }, [qualityFilteredPrompts])
-
-  const visiblePrompts = useMemo(() => {
-    if (!qualityFilteredPrompts) return undefined
-    return qualityFilteredPrompts.filter((prompt) => {
-      if (shenlunType && classifyShenlunType(prompt.category, prompt.stemPreview) !== shenlunType) {
-        return false
-      }
-      if (onlyUnattempted && statusByPrompt.has(prompt.id)) {
-        return false
-      }
-      return true
-    })
-  }, [qualityFilteredPrompts, shenlunType, onlyUnattempted, statusByPrompt])
+  const statusByPrompt = useMemo(() => buildStatusByPrompt(allHistory), [allHistory])
+  const qualityCounts = useMemo(() => computeQualityCounts(prompts), [prompts])
+  const qualityFilteredPrompts = useMemo(
+    () => filterPromptsByQuality(prompts, qualityFilter),
+    [prompts, qualityFilter]
+  )
+  const typeCounts = useMemo(
+    () => computeTypeCounts(qualityFilteredPrompts),
+    [qualityFilteredPrompts]
+  )
+  const visiblePrompts = useMemo(
+    () =>
+      filterVisiblePrompts(qualityFilteredPrompts, shenlunType, onlyUnattempted, statusByPrompt),
+    [qualityFilteredPrompts, shenlunType, onlyUnattempted, statusByPrompt]
+  )
 
   const currentIndex = useMemo(
     () => (visiblePrompts ? visiblePrompts.findIndex((prompt) => prompt.id === promptId) : -1),
@@ -238,7 +188,6 @@ export function ShenlunSolutionPage(): React.JSX.Element {
   )
   const current = totalVisible > 0 && currentDetail?.id === promptId ? currentDetail : undefined
 
-  // 加载全局申论评估记录（用于标注每题状态与「只看未做」筛选）
   async function refreshAllHistory(): Promise<void> {
     try {
       const items = await invoke<ConstructedAttemptRecord[]>({
@@ -264,7 +213,6 @@ export function ShenlunSolutionPage(): React.JSX.Element {
       .then((facets) => {
         setRegions(facets.regions)
         setRegionCounts(facets.regionCounts ?? [])
-        // 「专项教材 / 未标注」哨兵不在候选地区里属正常，不误清；其余失效地区照旧清空
         const currentRegion = initialRegionRef.current
         const nextRegion = reconcileRegion(currentRegion, facets.regions)
         if (nextRegion !== currentRegion) {
@@ -282,24 +230,14 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     ? classifyShenlunType(current.category, current.stem)
     : '单一题'
   const currentLimit = current ? extractWordLimit(current.stem) : null
-
   const hasActivePrompt = Boolean(promptId) && totalVisible > 0
 
   function handleExtractToDraft(excerpts: string[]): void {
-    let next = content
-    let added = false
-    for (const raw of excerpts) {
-      const clean = raw.trim()
-      if (!clean || next.includes(clean)) continue
-      const sep = next.trim().length > 0 ? '\n' : ''
-      next = `${next}${sep}· ${clean}`
-      added = true
-    }
-    if (added) updateDraftContent(next)
+    const { nextContent, changed } = appendExtractedExcerpts(content, excerpts)
+    if (changed) updateDraftContent(nextContent)
     if (view !== 'write') setView('write')
   }
 
-  // 响应 URL 参数中的题型预选（如从申论知识卡/学习计划带 ?type=综合题 直达）
   useEffect(() => {
     if (!requestedType) {
       consumedTypeRef.current = ''
@@ -310,7 +248,6 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     setShenlunType(requestedType)
   }, [requestedType, evaluating])
 
-  // 响应 URL 参数跳转（例如从学习报告「申论作答记录」点进复盘），评估进行中忽略外部切题，且同一参数仅消费一次
   useEffect(() => {
     if (!requestedPromptId) {
       consumedPromptIdRef.current = ''
@@ -328,7 +265,6 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     })
   }, [requestedPromptId, evaluating, clearSearch, setQualityFilter])
 
-  // 地区/关键词查询（输入防抖与中文 IME 合成态由 useImeSearchInput 统一处理，首次加载与切地区立即执行）
   useEffect(() => {
     let cancelled = false
     const reqSeq = ++promptsReqSeqRef.current
@@ -347,12 +283,7 @@ export function ShenlunSolutionPage(): React.JSX.Element {
       .then(async (items) => {
         if (cancelled || promptsReqSeqRef.current !== reqSeq) return
         const previous = activePromptIdRef.current
-        const nextId =
-          requestedPromptId && items.some((item) => item.id === requestedPromptId)
-            ? requestedPromptId
-            : previous && items.some((item) => item.id === previous)
-              ? previous
-              : (items[0]?.id ?? '')
+        const nextId = resolveNextPromptIdAfterLoad(items, requestedPromptId, previous)
         if (nextId !== previous) {
           await flushPendingDraftRef.current(false)
           if (cancelled || promptsReqSeqRef.current !== reqSeq) return
@@ -378,7 +309,6 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     }
   }, [activeQuery, region, requestedPromptId])
 
-  // 开启「只看未做」导致当前题不在可见列表中时，先落盘草稿再自动切到第一道未做题
   useEffect(() => {
     if (evaluating) return
     if (!visiblePrompts || !visiblePrompts.length) return
@@ -391,7 +321,6 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     }
   }, [visiblePrompts, promptId, evaluating])
 
-  // 切换题目时按需加载完整题目材料、草稿与本题历次评估记录
   useEffect(() => {
     if (!promptId) {
       setCurrentDetail(undefined)
@@ -440,18 +369,7 @@ export function ShenlunSolutionPage(): React.JSX.Element {
           setEvaluation(history[0]!.evaluation)
           setSelectedHistoryId(history[0]!.id)
         }
-        if (questionDetail?.material) {
-          const blocks = splitShenlunMaterialBlocks(questionDetail.material)
-          const rec = recommendShenlunMaterialIndices(
-            blocks,
-            questionDetail.stem,
-            questionDetail.explanation,
-            classifyShenlunType(questionDetail.category, questionDetail.stem)
-          )
-          setMaterialTab(blocks.length >= 3 && rec.length > 0 ? rec[0]! : 'all')
-        } else {
-          setMaterialTab('all')
-        }
+        setMaterialTab(resolveInitialMaterialTab(questionDetail))
         setLoadedPromptId(promptId)
       })
       .catch(() => {
@@ -462,7 +380,6 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     }
   }, [promptId])
 
-  // 卸载与关闭窗口前兜底冲刷未落盘草稿，并在仍有未落盘草稿/正在批改时提示离开保护
   useEffect(() => {
     const flushNow = (): void => {
       window.clearTimeout(saveTimer.current)
@@ -910,222 +827,46 @@ export function ShenlunSolutionPage(): React.JSX.Element {
               onOpenEdit={() => setEditOpen(true)}
               onGoAdjacent={(delta) => void goAdjacent(delta)}
             />
-            <div
-              ref={reading.surfaceRef}
-              className={`essay-columns question-reading-surface${officialTypography ? ' is-official-doc' : ''}`}
-              data-reading-font={reading.typography.font}
-              style={reading.surfaceStyle}
-            >
-              <div className="essay-col">
-                {current && currentQuality?.level === 'incomplete' && (
-                  <div className="shenlun-quality-banner" role="note">
-                    该题材料来自上游 PDF 抽取，检测到可能存在残缺（
-                    {currentQuality.issues.join('、')}
-                    ），作答与 AI 批改时请注意核对原卷。
-                  </div>
-                )}
-                {current?.material &&
-                  (() => {
-                    const blocks = splitShenlunMaterialBlocks(current.material)
-                    const recSet =
-                      blocks.length >= 2
-                        ? new Set(
-                            recommendShenlunMaterialIndices(
-                              blocks,
-                              current.stem,
-                              current.explanation,
-                              classifyShenlunType(current.category, current.stem)
-                            )
-                          )
-                        : new Set<number>()
-                    const activeBlock =
-                      typeof materialTab === 'number' && blocks[materialTab]
-                        ? blocks[materialTab]!
-                        : null
-                    const displayedMaterial = formatShenlunMaterialParagraphs(
-                      activeBlock ? activeBlock.raw : current.material
-                    )
-                    return (
-                      <HighlightableMaterial
-                        promptId={
-                          materialTab === 'all' ? current.id : `${current.id}#blk-${materialTab}`
-                        }
-                        content={displayedMaterial}
-                        sourceFilePath={current.filePath}
-                        onExtract={handleExtractToDraft}
-                        headerLeft={
-                          blocks.length >= 2 ? (
-                            <div className="essay-material-head">
-                              <h3>给定资料</h3>
-                              <div
-                                className="essay-material-tabs"
-                                role="tablist"
-                                aria-label="材料分段"
-                              >
-                                <button
-                                  type="button"
-                                  role="tab"
-                                  aria-selected={materialTab === 'all'}
-                                  className={`essay-material-tab${materialTab === 'all' ? ' is-active' : ''}`}
-                                  onClick={() => setMaterialTab('all')}
-                                >
-                                  全部 ({blocks.length})
-                                </button>
-                                {blocks.map((block, idx) => (
-                                  <button
-                                    key={`${block.title}-${idx}`}
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={materialTab === idx}
-                                    className={`essay-material-tab${materialTab === idx ? ' is-active' : ''}`}
-                                    onClick={() => setMaterialTab(idx)}
-                                  >
-                                    {block.title}
-                                    {recSet.has(idx) && (
-                                      <span className="essay-material-badge">相关</span>
-                                    )}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          ) : (
-                            <h3>给定资料</h3>
-                          )
-                        }
-                      />
-                    )
-                  })()}
-                <div className="essay-stem-card">
-                  <div className="essay-stem-label">作答要求</div>
-                  <MarkdownContent
-                    className="question-stem"
-                    content={current?.stem ?? ''}
-                    sourceFilePath={current?.filePath}
-                  />
-                </div>
-              </div>
-              <div className="essay-col">
-                <div className="solution-tabs-bar">
-                  <TabList
-                    className="solution-tabs"
-                    selectedValue={view}
-                    onTabSelect={(_, data) =>
-                      setView(data.value as 'write' | 'reference' | 'history')
-                    }
-                  >
-                    <Tab value="write">我的作答</Tab>
-                    <Tab value="reference">参考解析</Tab>
-                    <Tab value="history">历史记录 ({promptHistory.length})</Tab>
-                  </TabList>
-                  {view === 'write' && (
-                    <div className="sheet-mode-switch" role="group" aria-label="作答模式">
-                      <button
-                        type="button"
-                        className={`sheet-mode-btn${sheetMode === 'sheet' ? ' is-active' : ''}`}
-                        onClick={() => setSheetMode('sheet')}
-                      >
-                        答题卡
-                      </button>
-                      <button
-                        type="button"
-                        className={`sheet-mode-btn${sheetMode === 'plain' ? ' is-active' : ''}`}
-                        onClick={() => setSheetMode('plain')}
-                      >
-                        自由框
-                      </button>
-                    </div>
-                  )}
-                </div>
-                {view === 'write' ? (
-                  sheetMode === 'sheet' ? (
-                    <ShenlunAnswerSheet
-                      key={current?.id ?? promptId}
-                      value={content}
-                      onChange={updateDraftContent}
-                      limit={currentLimit}
-                      headerTitle={
-                        currentIndex >= 0
-                          ? `第 ${currentIndex + 1} 题 · ${activeQuestionType}`
-                          : activeQuestionType
-                      }
-                      officialTypography={officialTypography}
-                    />
-                  ) : (
-                    <div className="essay-editor-wrap">
-                      <textarea
-                        className="essay-editor"
-                        data-testid="shenlun-draft-input"
-                        aria-label="申论作答草稿"
-                        value={content}
-                        onChange={(event) => updateDraftContent(event.target.value)}
-                        placeholder="建议先列要点，再组织成完整答案。草稿会在停止输入后自动保存。"
-                      />
-                      {(() => {
-                        const wordCount = content.replace(/\s/g, '').length
-                        const limit = currentLimit
-                        const overLimit = Boolean(limit?.max && wordCount > limit.max)
-                        const underLimit = Boolean(
-                          limit?.min && wordCount > 0 && wordCount < limit.min
-                        )
-                        return (
-                          <span
-                            className={`essay-word-counter${overLimit ? ' is-over-limit' : underLimit ? ' is-under-limit' : ''}`}
-                            title={limit ? `已识别题干字数要求：${limit.label}` : undefined}
-                          >
-                            {limit ? `${wordCount} / ${limit.label}` : `${wordCount} 字`}
-                          </span>
-                        )
-                      })()}
-                    </div>
-                  )
-                ) : view === 'reference' ? (
-                  <div className="answer-panel">
-                    <h3>参考要点</h3>
-                    <p>{current?.answer.join('；')}</p>
-                    <MarkdownContent
-                      content={current?.explanation ?? ''}
-                      sourceFilePath={current?.filePath}
-                    />
-                    {current && (
-                      <ShenlunPointChecklist
-                        promptId={current.id}
-                        title={current.stem.slice(0, 60)}
-                        answer={current.answer}
-                        explanation={current.explanation}
-                        draftContent={content}
-                        onSaved={(saved) => {
-                          setPromptHistory((prev) => [
-                            saved,
-                            ...prev.filter((item) => item.id !== saved.id)
-                          ])
-                          setEvaluation(saved.evaluation)
-                          setSelectedHistoryId(saved.id)
-                          void refreshAllHistory()
-                        }}
-                      />
-                    )}
-                  </div>
-                ) : (
-                  <ShenlunHistoryPanel
-                    promptHistory={promptHistory}
-                    selectedHistoryId={selectedHistoryId}
-                    expandedHistoryIds={expandedHistoryIds}
-                    evaluating={evaluating}
-                    onSelectEvaluation={(record) => {
-                      setEvaluation(record.evaluation)
-                      setSelectedHistoryId(record.id)
-                    }}
-                    onLoadDraft={loadHistoryDraft}
-                    onToggleExpand={(recordId) =>
-                      setExpandedHistoryIds((prev) => ({
-                        ...prev,
-                        [recordId]: !prev[recordId]
-                      }))
-                    }
-                  />
-                )}
-              </div>
-            </div>
+            <ShenlunWorkspaceColumns
+              promptId={promptId}
+              current={current}
+              currentIndex={currentIndex}
+              currentQuality={currentQuality}
+              activeQuestionType={activeQuestionType}
+              currentLimit={currentLimit}
+              officialTypography={officialTypography}
+              reading={reading}
+              materialTab={materialTab}
+              view={view}
+              sheetMode={sheetMode}
+              content={content}
+              promptHistory={promptHistory}
+              selectedHistoryId={selectedHistoryId}
+              expandedHistoryIds={expandedHistoryIds}
+              evaluating={evaluating}
+              onMaterialTabChange={setMaterialTab}
+              onExtractToDraft={handleExtractToDraft}
+              onViewChange={setView}
+              onSheetModeChange={setSheetMode}
+              onDraftChange={updateDraftContent}
+              onSelfCheckSaved={(saved) => {
+                setPromptHistory((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)])
+                setEvaluation(saved.evaluation)
+                setSelectedHistoryId(saved.id)
+                void refreshAllHistory()
+              }}
+              onSelectEvaluation={(record, nextEval) => {
+                setEvaluation(nextEval)
+                setSelectedHistoryId(record.id)
+              }}
+              onLoadHistoryDraft={loadHistoryDraft}
+              onToggleExpandHistory={(recordId) =>
+                setExpandedHistoryIds((prev) => ({
+                  ...prev,
+                  [recordId]: !prev[recordId]
+                }))
+              }
+            />
           </>
         )}
       </Section>
@@ -1143,24 +884,7 @@ export function ShenlunSolutionPage(): React.JSX.Element {
         onSaved={(updated) => {
           questionCacheRef.current.set(updated.id, updated)
           setCurrentDetail(updated)
-          const quality = inspectShenlunMaterialQuality(updated.material, {
-            explanation: updated.explanation
-          })
-          setPrompts((prev) =>
-            prev?.map((item) =>
-              item.id === updated.id
-                ? {
-                    ...item,
-                    category: updated.category,
-                    difficulty: updated.difficulty,
-                    stemPreview: updated.stem.slice(0, 120),
-                    hasReferenceAnswer: quality.hasReferenceAnswer,
-                    materialQuality: quality.level,
-                    materialIssues: quality.issues
-                  }
-                : item
-            )
-          )
+          setPrompts((prev) => mergeSavedPromptIntoList(prev, updated))
           if (
             typeof materialTab === 'number' &&
             splitShenlunMaterialBlocks(updated.material ?? '').length <= materialTab
