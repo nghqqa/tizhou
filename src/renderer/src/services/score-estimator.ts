@@ -1,4 +1,5 @@
 import { XINGCE_MODULE_ORDER, normalizeXingceModule } from '../../../shared/study-constants'
+import { STORAGE_KEYS } from './storage-keys'
 
 export type ScoreTemplateId = 'guokao-dishi' | 'guokao-fusheng' | 'shengkao-120'
 
@@ -20,7 +21,7 @@ export interface ScoreTemplate {
   modules: ScoreTemplateModule[]
 }
 
-export const SCORE_ESTIMATOR_STORAGE_KEY = 'tizhou.scoreEstimator.v1'
+export const SCORE_ESTIMATOR_STORAGE_KEY = STORAGE_KEYS.scoreEstimator
 
 export const SCORE_TEMPLATES: Record<ScoreTemplateId, ScoreTemplate> = {
   'guokao-dishi': {

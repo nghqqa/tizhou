@@ -1,4 +1,5 @@
 import type { LocalStorageCodec } from '../../hooks/useLocalStorageState'
+import { STORAGE_KEYS } from '../../services/storage-keys'
 
 // 下拉预览的优雅截断：压缩空白后在限长内回退到最近的句读，
 // 没有句读可退时才硬切，始终以省略号提示有下文
@@ -17,8 +18,8 @@ export function stemPreview(stem: string, max = 60): string {
 
 export type ShenlunQualityFilter = 'all' | 'hide-incomplete' | 'verified'
 
-export const SHENLUN_QUALITY_FILTER_KEY = 'tizhou:shenlun-quality-filter-v2'
-export const LEGACY_SHENLUN_QUALITY_FILTER_KEY = 'tizhou:shenlun-quality-filter'
+export const SHENLUN_QUALITY_FILTER_KEY = STORAGE_KEYS.shenlunQualityFilter
+export const LEGACY_SHENLUN_QUALITY_FILTER_KEY = STORAGE_KEYS.shenlunQualityFilterLegacy
 
 /** 真实外部/线上题库默认隐藏疑似残缺题；内置仅 1 道短示例题时保留「all」以免首屏空白 */
 export function defaultShenlunQualityFilter(isBuiltinVault?: boolean): ShenlunQualityFilter {

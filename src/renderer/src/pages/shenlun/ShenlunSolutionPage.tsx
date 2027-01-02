@@ -45,6 +45,7 @@ import {
   reconcileRegion,
   writeStoredRegion
 } from '../../services/study-helpers'
+import { STORAGE_KEYS } from '../../services/storage-keys'
 import { useAppStore } from '../../store'
 import {
   SHENLUN_QUALITY_FILTER_KEY,
@@ -81,12 +82,13 @@ export function ShenlunSolutionPage(): React.JSX.Element {
   const [loadedPromptId, setLoadedPromptId] = useState('')
   const [currentDetail, setCurrentDetail] = useState<Question | undefined>()
   const [region, setRegion] = useState(() =>
-    requestedPromptId ? '' : readStoredRegion('tizhou:shenlun-region', defaultRegion)
+    requestedPromptId ? '' : readStoredRegion(STORAGE_KEYS.shenlunRegion, defaultRegion)
   )
   const [regions, setRegions] = useState<string[]>([])
   const [regionCounts, setRegionCounts] = useState<Array<{ region: string; count: number }>>([])
   const [shenlunType, setShenlunType] = useState<'' | ShenlunQuestionType>(requestedType)
   const search = useImeSearchInput({ delayMs: 250 })
+  const clearSearch = search.clear
   const activeQuery = search.debouncedValue.trim()
   const [loadingPrompts, setLoadingPrompts] = useState(true)
   const [appliedFilter, setAppliedFilter] = useState<{ region: string; query: string }>({
@@ -114,7 +116,7 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     qualityFilterCodec
   )
   const [officialTypography, setOfficialTypography] = useLocalStorageState<boolean>(
-    'tizhou:shenlun-official-typography',
+    STORAGE_KEYS.shenlunOfficialTypography,
     false,
     BOOLEAN_OPT_IN_CODEC
   )
@@ -134,12 +136,12 @@ export function ShenlunSolutionPage(): React.JSX.Element {
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({})
   const [materialTab, setMaterialTab] = useState<'all' | number>('all')
   const [sheetMode, setSheetMode] = useLocalStorageState<'sheet' | 'plain'>(
-    'tizhou:shenlun-sheet-mode',
+    STORAGE_KEYS.shenlunSheetMode,
     'sheet',
     SHEET_MODE_CODEC
   )
   const [showTimer, setShowTimer] = useLocalStorageState<boolean>(
-    'tizhou:shenlun-show-timer',
+    STORAGE_KEYS.shenlunShowTimer,
     true,
     BOOLEAN_FLAG_CODEC
   )
@@ -249,6 +251,10 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     }
   }
 
+  const initialRegionRef = useRef(region)
+  const flushPendingDraftRef = useRef<(showState?: boolean) => Promise<boolean>>(async () => true)
+  flushPendingDraftRef.current = flushPendingDraft
+
   useEffect(() => {
     void refreshAllHistory()
     void invoke<QuestionFacets>({
@@ -259,10 +265,11 @@ export function ShenlunSolutionPage(): React.JSX.Element {
         setRegions(facets.regions)
         setRegionCounts(facets.regionCounts ?? [])
         // 「专项教材 / 未标注」哨兵不在候选地区里属正常，不误清；其余失效地区照旧清空
-        const nextRegion = reconcileRegion(region, facets.regions)
-        if (nextRegion !== region) {
+        const currentRegion = initialRegionRef.current
+        const nextRegion = reconcileRegion(currentRegion, facets.regions)
+        if (nextRegion !== currentRegion) {
           setRegion(nextRegion)
-          writeStoredRegion('tizhou:shenlun-region', nextRegion)
+          writeStoredRegion(STORAGE_KEYS.shenlunRegion, nextRegion)
         }
       })
       .catch(() => {
@@ -311,15 +318,15 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     }
     if (evaluating || consumedPromptIdRef.current === requestedPromptId) return
     consumedPromptIdRef.current = requestedPromptId
-    void flushPendingDraft(false).then(() => {
+    void flushPendingDraftRef.current(false).then(() => {
       setRegion('')
-      search.clear()
+      clearSearch()
       setShenlunType('')
       setQualityFilter('all')
       setOnlyUnattempted(false)
       setPromptId(requestedPromptId)
     })
-  }, [requestedPromptId, evaluating, search.clear])
+  }, [requestedPromptId, evaluating, clearSearch, setQualityFilter])
 
   // 地区/关键词查询（输入防抖与中文 IME 合成态由 useImeSearchInput 统一处理，首次加载与切地区立即执行）
   useEffect(() => {
@@ -347,7 +354,7 @@ export function ShenlunSolutionPage(): React.JSX.Element {
               ? previous
               : (items[0]?.id ?? '')
         if (nextId !== previous) {
-          await flushPendingDraft(false)
+          await flushPendingDraftRef.current(false)
           if (cancelled || promptsReqSeqRef.current !== reqSeq) return
         }
         setPrompts(items)
@@ -378,7 +385,7 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     if (!visiblePrompts.some((item) => item.id === promptId)) {
       const nextId = visiblePrompts[0]!.id
       const previousId = promptId
-      void flushPendingDraft(false).then(() => {
+      void flushPendingDraftRef.current(false).then(() => {
         setPromptId((currentId) => (currentId === previousId ? nextId : currentId))
       })
     }
@@ -479,34 +486,37 @@ export function ShenlunSolutionPage(): React.JSX.Element {
     }
   }, [])
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (hasOpenModal()) return
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-        if (!current) return
+  const onKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  onKeyDownRef.current = (event: KeyboardEvent): void => {
+    if (hasOpenModal()) return
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      if (!current) return
+      event.preventDefault()
+      void saveDraft(true)
+      return
+    }
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !evaluating &&
+      !isEditableTarget(event.target)
+    ) {
+      if (event.key === 'ArrowLeft') {
         event.preventDefault()
-        void saveDraft(true)
-        return
-      }
-      if (
-        event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !evaluating &&
-        !isEditableTarget(event.target)
-      ) {
-        if (event.key === 'ArrowLeft') {
-          event.preventDefault()
-          void goAdjacent(-1)
-        } else if (event.key === 'ArrowRight') {
-          event.preventDefault()
-          void goAdjacent(1)
-        }
+        void goAdjacent(-1)
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        void goAdjacent(1)
       }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [current, evaluating, visiblePrompts, currentIndex, content])
+  }
+
+  useEffect(() => {
+    const listener = (event: KeyboardEvent): void => onKeyDownRef.current(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [])
 
   async function persistDraftSnapshot(
     snapshot: { promptId: string; title: string; content: string },
@@ -670,7 +680,7 @@ export function ShenlunSolutionPage(): React.JSX.Element {
 
   function resetAllFilters(): void {
     setRegion('')
-    writeStoredRegion('tizhou:shenlun-region', '')
+    writeStoredRegion(STORAGE_KEYS.shenlunRegion, '')
     search.clear()
     setShenlunType('')
     setQualityFilter('all')
@@ -813,7 +823,7 @@ export function ShenlunSolutionPage(): React.JSX.Element {
           onRegionOrPromptChange={(nextRegion, nextPromptId) => {
             if (nextRegion !== region) {
               setRegion(nextRegion)
-              writeStoredRegion('tizhou:shenlun-region', nextRegion)
+              writeStoredRegion(STORAGE_KEYS.shenlunRegion, nextRegion)
             }
             if (nextPromptId) void switchPrompt(nextPromptId)
           }}

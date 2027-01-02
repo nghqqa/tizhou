@@ -382,6 +382,11 @@ describe('Phase 3 多账号隔离、401 离线同步、PWA 与移动端回归', 
       ['tizhou.guestReminderDismissedDate', '2026-12-23'],
       ['tizhou.publicBankBannerDismissedDate', '2026-12-23'],
       ['tizhou.scoreEstimator.v1', '{}'],
+      ['tizhou:speed-calc-best-correct', '18'],
+      ['tizhou:practice-region', '江苏'],
+      ['tizhou:exam-region', '浙江'],
+      ['tizhou:shenlun-region', '广东'],
+      ['tizhou:reading-typography', '{"scale":110}'],
       ['tizhou.keep-global', '1']
     ])
     vi.stubGlobal('window', {
@@ -396,7 +401,7 @@ describe('Phase 3 多账号隔离、401 离线同步、PWA 与移动端回归', 
       }
     })
     clearAccountScopedLocalStorage()
-    expect([...data.keys()]).toEqual(['tizhou.keep-global'])
+    expect([...data.keys()]).toEqual(['tizhou:reading-typography', 'tizhou.keep-global'])
 
     const swSource = readFileSync(join(process.cwd(), 'src/renderer/pwa-sw/sw.js'), 'utf8')
     const installSection = swSource.slice(

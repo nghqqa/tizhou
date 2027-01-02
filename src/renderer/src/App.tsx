@@ -24,6 +24,7 @@ import {
 } from '@phosphor-icons/react'
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import type { AppUpdateStatus } from '@shared/contracts'
+import { APP_ROUTES } from '@shared/routes'
 import { darkTheme, lightTheme } from './theme'
 import { applyPwaUpdate, onPwaUpdateAvailable } from './services/pwa'
 import { useAppStore } from './store'
@@ -840,60 +841,73 @@ function AppShell(): React.JSX.Element {
         <Suspense fallback={<LoadingState label="正在打开页面" />}>
           <RouteErrorBoundary key={`${authIdentity?.userId ?? 'anon'}:${location.pathname}`}>
             <Routes>
-              <Route path="/" element={<DashboardPage />} />
-              <Route path="/practice" element={<PracticePage />} />
-              <Route path="/review" element={<ReviewPage />} />
-              <Route path="/exam" element={<ExamHomePage />} />
-              <Route path="/exam/run" element={<ExamRunPage />} />
-              <Route path="/exam/result/:id" element={<ExamResultPage />} />
+              <Route path={APP_ROUTES.home} element={<DashboardPage />} />
+              <Route path={APP_ROUTES.practice} element={<PracticePage />} />
+              <Route path={APP_ROUTES.review} element={<ReviewPage />} />
+              <Route path={APP_ROUTES.exam} element={<ExamHomePage />} />
+              <Route path={APP_ROUTES.examRun} element={<ExamRunPage />} />
+              <Route path={APP_ROUTES.examResultPattern} element={<ExamResultPage />} />
               <Route
-                path="/knowledge-builder"
+                path={APP_ROUTES.knowledgeBuilder}
                 element={
                   capabilities.knowledgeBuilder ? (
                     <KnowledgeBuilderPage />
                   ) : (
-                    <Navigate to="/" replace />
+                    <Navigate to={APP_ROUTES.home} replace />
                   )
                 }
               />
               <Route
-                path="/knowledge/xingce"
+                path={APP_ROUTES.knowledgeXingce}
                 element={<KnowledgePage subject="xingce" kind="knowledge" />}
               />
               <Route
-                path="/thinking/xingce"
+                path={APP_ROUTES.thinkingXingce}
                 element={<KnowledgePage subject="xingce" kind="method" />}
               />
               <Route
-                path="/knowledge/shenlun"
+                path={APP_ROUTES.knowledgeShenlun}
                 element={<KnowledgePage subject="shenlun" kind="knowledge" />}
               />
               <Route
-                path="/thinking/shenlun"
+                path={APP_ROUTES.thinkingShenlun}
                 element={<KnowledgePage subject="shenlun" kind="method" />}
               />
-              <Route path="/patterns" element={<PatternsPage />} />
-              <Route path="/shenlun-solution" element={<ShenlunSolutionPage />} />
-              <Route path="/reports" element={<ReportsPage />} />
-              <Route path="/ai" element={<AiPage />} />
-              <Route path="/ai-training" element={<AiTrainingPage />} />
-              <Route path="/diagnosis" element={<DiagnosisPage />} />
+              <Route path={APP_ROUTES.patterns} element={<PatternsPage />} />
+              <Route path={APP_ROUTES.shenlunSolution} element={<ShenlunSolutionPage />} />
+              <Route path={APP_ROUTES.reports} element={<ReportsPage />} />
+              <Route path={APP_ROUTES.ai} element={<AiPage />} />
+              <Route path={APP_ROUTES.aiTraining} element={<AiTrainingPage />} />
+              <Route path={APP_ROUTES.diagnosis} element={<DiagnosisPage />} />
               <Route
-                path="/environment"
+                path={APP_ROUTES.environment}
                 element={
-                  capabilities.localVault ? <EnvironmentPage /> : <Navigate to="/" replace />
+                  capabilities.localVault ? (
+                    <EnvironmentPage />
+                  ) : (
+                    <Navigate to={APP_ROUTES.home} replace />
+                  )
                 }
               />
-              <Route path="/model-settings" element={<ModelSettingsPage />} />
-              <Route path="/settings" element={<SettingsPage />} />
+              <Route path={APP_ROUTES.modelSettings} element={<ModelSettingsPage />} />
+              <Route path={APP_ROUTES.settings} element={<SettingsPage />} />
               <Route
-                path="/account"
-                element={capabilities.accountSync ? <AccountPage /> : <Navigate to="/" replace />}
+                path={APP_ROUTES.account}
+                element={
+                  capabilities.accountSync ? (
+                    <AccountPage />
+                  ) : (
+                    <Navigate to={APP_ROUTES.home} replace />
+                  )
+                }
               />
               {/* 「我的」是底部 Tab 的聚合页：侧栏形态下所有入口都在侧栏里，深链过来就回首页 */}
-              <Route path="/me" element={mobileShell ? <MePage /> : <Navigate to="/" replace />} />
-              <Route path="/about" element={<AboutPage />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
+              <Route
+                path={APP_ROUTES.me}
+                element={mobileShell ? <MePage /> : <Navigate to={APP_ROUTES.home} replace />}
+              />
+              <Route path={APP_ROUTES.about} element={<AboutPage />} />
+              <Route path="*" element={<Navigate to={APP_ROUTES.home} replace />} />
             </Routes>
           </RouteErrorBoundary>
         </Suspense>

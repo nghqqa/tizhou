@@ -22,6 +22,7 @@ import {
   reconcileYear,
   writeStoredRegion
 } from '../../services/study-helpers'
+import { STORAGE_KEYS } from '../../services/storage-keys'
 import { useAppStore } from '../../store'
 import { PaperProgressWall } from './PaperProgressWall'
 import { pruneStaleExamUncertainKeys } from './shared'
@@ -39,7 +40,7 @@ export function ExamHomePage(): React.JSX.Element {
   const [facets, setFacets] = useState<QuestionFacets>({ years: [], regions: [], papers: [] })
   const [year, setYear] = useState('')
   const [region, setRegion] = useState(() =>
-    readStoredRegion('tizhou:exam-region', data.settings.defaultRegion ?? '')
+    readStoredRegion(STORAGE_KEYS.examRegion, data.settings.defaultRegion ?? '')
   )
   const [paper, setPaper] = useState('')
   const [history, setHistory] = useState<ExamSession[]>()
@@ -82,7 +83,7 @@ export function ExamHomePage(): React.JSX.Element {
         const nextRegion = reconcileRegion(region, nextFacets.regions)
         if (nextRegion !== region) {
           setRegion(nextRegion)
-          writeStoredRegion('tizhou:exam-region', nextRegion)
+          writeStoredRegion(STORAGE_KEYS.examRegion, nextRegion)
           return
         }
         setPaper((currentPaper) => reconcilePaper(currentPaper, nextFacets.papers))
@@ -294,7 +295,7 @@ export function ExamHomePage(): React.JSX.Element {
                     selectedPaper={paper}
                     onChange={(nextRegion, nextPaper) => {
                       setRegion(nextRegion)
-                      writeStoredRegion('tizhou:exam-region', nextRegion)
+                      writeStoredRegion(STORAGE_KEYS.examRegion, nextRegion)
                       if (nextPaper !== undefined) setPaper(nextPaper)
                     }}
                   />
@@ -391,7 +392,7 @@ export function ExamHomePage(): React.JSX.Element {
                       setYear('')
                       setRegion('')
                       setPaper('')
-                      writeStoredRegion('tizhou:exam-region', '')
+                      writeStoredRegion(STORAGE_KEYS.examRegion, '')
                     }}
                   >
                     清除范围按全库组卷

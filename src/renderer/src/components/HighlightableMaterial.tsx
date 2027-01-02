@@ -5,6 +5,7 @@ import {
   removeLocalStorage,
   writeLocalStorageJson
 } from '../hooks/useLocalStorageState'
+import { STORAGE_KEYS } from '../services/storage-keys'
 import { MarkdownContent } from './MarkdownContent'
 
 export type HighlightColor = 'yellow' | 'green' | 'blue' | 'red'
@@ -34,7 +35,7 @@ const COLOR_PRESETS: Record<
   ]
 }
 
-const DEFAULT_STORAGE_PREFIX = 'tizhou:shenlun-highlights:'
+const DEFAULT_STORAGE_PREFIX = STORAGE_KEYS.shenlunHighlightsPrefix
 
 function readHighlights(storageKey: string): MaterialHighlight[] {
   if (!storageKey) return []

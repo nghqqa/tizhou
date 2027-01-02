@@ -1,4 +1,5 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
+import { ACCOUNT_SCOPED_STORAGE_SPECS } from '../services/storage-keys'
 
 export interface LocalStorageCodec<T> {
   parse: (raw: string) => T
@@ -76,13 +77,10 @@ export function writeLocalStorageJson(key: string, value: unknown): void {
 }
 
 export function clearAccountScopedLocalStorage(): void {
-  removeLocalStorageByPrefix('tizhou:xingce-highlights:')
-  removeLocalStorageByPrefix('tizhou:shenlun-highlights:')
-  removeLocalStorageByPrefix('tizhou:exam-uncertain:')
-  removeLocalStorageByPrefix('tizhou:offline-progress:')
-  removeLocalStorage('tizhou.guestReminderDismissedDate')
-  removeLocalStorage('tizhou.publicBankBannerDismissedDate')
-  removeLocalStorage('tizhou.scoreEstimator.v1')
+  for (const spec of ACCOUNT_SCOPED_STORAGE_SPECS) {
+    if (spec.match === 'prefix') removeLocalStorageByPrefix(spec.key)
+    else removeLocalStorage(spec.key)
+  }
 }
 
 export function useLocalStorageState<T>(

@@ -1,4 +1,5 @@
 import type { DashboardData, Subject } from '../../../shared/contracts'
+import { APP_ROUTES } from '../../../shared/routes'
 
 export const DASHBOARD_SUBJECT_LABELS: Record<string, string> = {
   xingce: '行测',
@@ -83,7 +84,7 @@ export function buildPracticeRoute(options: {
   params.set('count', String(options.count))
   if (options.subject) params.set('subject', options.subject)
   if (options.recommended) params.set('recommended', options.recommended)
-  return `/practice?${params.toString()}`
+  return `${APP_ROUTES.practice}?${params.toString()}`
 }
 
 export function buildDashboardTodayPlan(
@@ -123,16 +124,16 @@ export function buildDashboardTodayPlan(
       primaryAction: canBuildKnowledge
         ? {
             label: '导入题库',
-            to: '/knowledge-builder'
+            to: APP_ROUTES.knowledgeBuilder
           }
         : {
             label: '查看题库状态',
-            to: '/settings'
+            to: APP_ROUTES.settings
           },
       secondaryImportAction: canBuildKnowledge
         ? {
             label: '连接本地题库',
-            to: '/settings'
+            to: APP_ROUTES.settings
           }
         : undefined,
       recommendCount: 0,
@@ -159,7 +160,7 @@ export function buildDashboardTodayPlan(
 
   const dueReviewAction: DashboardActionLink | undefined =
     dashboard.dueReviews > 0
-      ? { label: `复习 ${dashboard.dueReviews} 题`, to: '/review' }
+      ? { label: `复习 ${dashboard.dueReviews} 题`, to: APP_ROUTES.review }
       : undefined
   const noDueReviewNote = dashboard.dueReviews === 0 ? '暂无到期复习' : undefined
 

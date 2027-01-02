@@ -1,4 +1,5 @@
 import type { KnowledgeDocument, Question } from '@shared/contracts'
+import { APP_ROUTES } from '@shared/routes'
 import type { ShenlunQuestionType } from '@shared/shenlun'
 import {
   XINGCE_MODULE_ORDER,
@@ -58,11 +59,15 @@ function resolveShenlunTypeFromText(text: string): ShenlunQuestionType | undefin
 /** 按文档科目与类型生成可直达的前端路由 */
 export function routeForDocument(doc: Pick<KnowledgeDocument, 'id' | 'subject' | 'kind'>): string {
   const query = `?docId=${encodeURIComponent(doc.id)}`
-  if (doc.kind === 'pattern') return `/patterns${query}`
+  if (doc.kind === 'pattern') return `${APP_ROUTES.patterns}${query}`
   if (doc.subject === 'shenlun') {
-    return doc.kind === 'method' ? `/thinking/shenlun${query}` : `/knowledge/shenlun${query}`
+    return doc.kind === 'method'
+      ? `${APP_ROUTES.thinkingShenlun}${query}`
+      : `${APP_ROUTES.knowledgeShenlun}${query}`
   }
-  return doc.kind === 'method' ? `/thinking/xingce${query}` : `/knowledge/xingce${query}`
+  return doc.kind === 'method'
+    ? `${APP_ROUTES.thinkingXingce}${query}`
+    : `${APP_ROUTES.knowledgeXingce}${query}`
 }
 
 export function documentKindLabel(kind: KnowledgeDocument['kind']): string {
@@ -162,7 +167,7 @@ export function buildPracticeLinkForDocument(
     const matchedType = resolveShenlunTypeFromText(haystack)
     if (matchedType) shenlunParams.set('type', matchedType)
     const qs = shenlunParams.toString()
-    return qs ? `/shenlun-solution?${qs}` : '/shenlun-solution'
+    return qs ? `${APP_ROUTES.shenlunSolution}?${qs}` : APP_ROUTES.shenlunSolution
   }
 
   params.set('subject', 'xingce')
@@ -173,5 +178,5 @@ export function buildPracticeLinkForDocument(
     const matchedModule = XINGCE_MODULE_ORDER.find((mod) => haystack.includes(mod))
     if (matchedModule) params.set('category', matchedModule)
   }
-  return `/practice?${params.toString()}`
+  return `${APP_ROUTES.practice}?${params.toString()}`
 }

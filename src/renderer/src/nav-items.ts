@@ -22,6 +22,7 @@ import {
 } from '@phosphor-icons/react'
 import { isEmptyDocumentBucket, type DocumentBuckets } from '@shared/contracts'
 import type { PlatformCapabilities } from '@shared/platform'
+import { APP_ROUTES } from '@shared/routes'
 
 export type IconComponent = ComponentType<{
   size?: number
@@ -38,13 +39,13 @@ export interface NavItem {
 }
 
 export const groups: Array<{ label: string; items: NavItem[] }> = [
-  { label: '总览', items: [{ label: '今日工作台', path: '/', icon: HouseIcon }] },
+  { label: '总览', items: [{ label: '今日工作台', path: APP_ROUTES.home, icon: HouseIcon }] },
   {
     label: '训练',
     items: [
-      { label: '专项练习', path: '/practice', icon: TargetIcon },
-      { label: '错题复习', path: '/review', icon: CheckSquareOffsetIcon },
-      { label: '模拟考试', path: '/exam', icon: ExamIcon }
+      { label: '专项练习', path: APP_ROUTES.practice, icon: TargetIcon },
+      { label: '错题复习', path: APP_ROUTES.review, icon: CheckSquareOffsetIcon },
+      { label: '模拟考试', path: APP_ROUTES.exam, icon: ExamIcon }
     ]
   },
   {
@@ -52,34 +53,44 @@ export const groups: Array<{ label: string; items: NavItem[] }> = [
     items: [
       {
         label: '知识库工坊',
-        path: '/knowledge-builder',
+        path: APP_ROUTES.knowledgeBuilder,
         icon: BookOpenTextIcon,
         capability: 'knowledgeBuilder'
       },
-      { label: '行测知识', path: '/knowledge/xingce', icon: BooksIcon },
-      { label: '行测方法', path: '/thinking/xingce', icon: LightbulbFilamentIcon },
-      { label: '申论知识', path: '/knowledge/shenlun', icon: ClipboardTextIcon },
-      { label: '申论方法', path: '/thinking/shenlun', icon: BrainIcon },
-      { label: '规律中心', path: '/patterns', icon: SquaresFourIcon }
+      { label: '行测知识', path: APP_ROUTES.knowledgeXingce, icon: BooksIcon },
+      { label: '行测方法', path: APP_ROUTES.thinkingXingce, icon: LightbulbFilamentIcon },
+      { label: '申论知识', path: APP_ROUTES.knowledgeShenlun, icon: ClipboardTextIcon },
+      { label: '申论方法', path: APP_ROUTES.thinkingShenlun, icon: BrainIcon },
+      { label: '规律中心', path: APP_ROUTES.patterns, icon: SquaresFourIcon }
     ]
   },
   {
     label: '提升',
     items: [
-      { label: '申论作答', path: '/shenlun-solution', icon: NotePencilIcon },
-      { label: '学习报告', path: '/reports', icon: ChartLineUpIcon },
-      { label: 'AI 助教', path: '/ai', icon: RobotIcon },
-      { label: 'AI 变式训练', path: '/ai-training', icon: SparkleIcon },
-      { label: '能力诊断', path: '/diagnosis', icon: StethoscopeIcon }
+      { label: '申论作答', path: APP_ROUTES.shenlunSolution, icon: NotePencilIcon },
+      { label: '学习报告', path: APP_ROUTES.reports, icon: ChartLineUpIcon },
+      { label: 'AI 助教', path: APP_ROUTES.ai, icon: RobotIcon },
+      { label: 'AI 变式训练', path: APP_ROUTES.aiTraining, icon: SparkleIcon },
+      { label: '能力诊断', path: APP_ROUTES.diagnosis, icon: StethoscopeIcon }
     ]
   },
   {
     label: '系统',
     items: [
-      { label: '学习环境', path: '/environment', icon: CompassIcon, capability: 'localVault' },
-      { label: '模型设置', path: '/model-settings', icon: SlidersHorizontalIcon },
-      { label: '应用设置', path: '/settings', icon: GearIcon },
-      { label: '账号与云同步', path: '/account', icon: UserCircleIcon, capability: 'accountSync' }
+      {
+        label: '学习环境',
+        path: APP_ROUTES.environment,
+        icon: CompassIcon,
+        capability: 'localVault'
+      },
+      { label: '模型设置', path: APP_ROUTES.modelSettings, icon: SlidersHorizontalIcon },
+      { label: '应用设置', path: APP_ROUTES.settings, icon: GearIcon },
+      {
+        label: '账号与云同步',
+        path: APP_ROUTES.account,
+        icon: UserCircleIcon,
+        capability: 'accountSync'
+      }
     ]
   }
 ]

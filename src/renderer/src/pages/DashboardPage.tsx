@@ -25,6 +25,7 @@ import {
   type DashboardTodayPlan
 } from '../services/dashboard-helpers'
 import { computeExamCountdown } from '../services/study-helpers'
+import { STORAGE_KEYS } from '../services/storage-keys'
 import { useAuthStore } from '../services/auth-store'
 import { useAppStore } from '../store'
 import { getCapabilities } from '../transport'
@@ -346,14 +347,14 @@ export function DashboardPage(): React.JSX.Element {
   const todayKey = formatLocalDateKey(new Date())
   const [guestTipDismissed, setGuestTipDismissed] = useState(() => {
     try {
-      return window.localStorage.getItem('tizhou.guestReminderDismissedDate') === todayKey
+      return window.localStorage.getItem(STORAGE_KEYS.guestReminderDismissedDate) === todayKey
     } catch {
       return false
     }
   })
   const [publicBankBannerDismissed, setPublicBankBannerDismissed] = useState(() => {
     try {
-      return window.localStorage.getItem('tizhou.publicBankBannerDismissedDate') === todayKey
+      return window.localStorage.getItem(STORAGE_KEYS.publicBankBannerDismissedDate) === todayKey
     } catch {
       return false
     }
@@ -513,7 +514,7 @@ export function DashboardPage(): React.JSX.Element {
                 onClick={() => {
                   setGuestTipDismissed(true)
                   try {
-                    window.localStorage.setItem('tizhou.guestReminderDismissedDate', todayKey)
+                    window.localStorage.setItem(STORAGE_KEYS.guestReminderDismissedDate, todayKey)
                   } catch {
                     // 忽略受限存储
                   }
@@ -589,7 +590,7 @@ export function DashboardPage(): React.JSX.Element {
                       setPublicBankBannerDismissed(true)
                       try {
                         window.localStorage.setItem(
-                          'tizhou.publicBankBannerDismissedDate',
+                          STORAGE_KEYS.publicBankBannerDismissedDate,
                           todayKey
                         )
                       } catch {

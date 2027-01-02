@@ -1,3 +1,5 @@
+import { STORAGE_KEYS } from './storage-keys'
+
 export type ReadingFontPreset = 'sans' | 'serif' | 'fangsong' | 'kaiti' | 'custom'
 
 export interface ReadingTypography {
@@ -12,7 +14,7 @@ export interface ReadingTypography {
 export const READING_SCALE_MIN = 85
 export const READING_SCALE_MAX = 160
 export const READING_SCALE_STEP = 5
-export const READING_TYPOGRAPHY_STORAGE_KEY = 'tizhou:reading-typography'
+export const READING_TYPOGRAPHY_STORAGE_KEY = STORAGE_KEYS.readingTypography
 
 export const DEFAULT_READING_TYPOGRAPHY: ReadingTypography = {
   scale: 100,

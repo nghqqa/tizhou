@@ -6,8 +6,9 @@ import {
 import { isNewerVersion, normalizeVersionTag } from '@shared/version'
 import { getAppVersion } from './app-info'
 import { defaultApiBaseUrl, normalizeApiBaseUrl, resolveExternalDownloadUrl } from './api-base'
+import { STORAGE_KEYS } from './storage-keys'
 
-export const MOBILE_SKIPPED_VERSION_KEY = 'tizhou.mobileUpdate.skippedVersion'
+export const MOBILE_SKIPPED_VERSION_KEY = STORAGE_KEYS.mobileUpdateSkippedVersion
 const MOBILE_CHECK_TIMEOUT_MS = 6000
 
 export interface MobileUpdateState {

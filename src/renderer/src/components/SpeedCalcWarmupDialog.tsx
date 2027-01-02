@@ -8,6 +8,7 @@ import {
   XIcon
 } from '@phosphor-icons/react'
 import { useLocalStorageState } from '../hooks/useLocalStorageState'
+import { STORAGE_KEYS } from '../services/storage-keys'
 import {
   generateSpeedCalcDeck,
   type SpeedCalcCategory,
@@ -57,7 +58,7 @@ export function SpeedCalcWarmupDialog({
   const [secondsLeft, setSecondsLeft] = useState(DRILL_DURATION_SECONDS)
   const [finished, setFinished] = useState(false)
   const [bestCorrect, setBestCorrect] = useLocalStorageState<number>(
-    'tizhou:speed-calc-best-correct',
+    STORAGE_KEYS.speedCalcBestCorrect,
     0,
     BEST_SCORE_CODEC
   )
@@ -83,6 +84,9 @@ export function SpeedCalcWarmupDialog({
     setFinished(false)
   }
 
+  const categoryRef = useRef(category)
+  categoryRef.current = category
+
   useEffect(() => {
     return () => clearAutoAdvance()
   }, [])
@@ -91,7 +95,7 @@ export function SpeedCalcWarmupDialog({
     const dialog = dialogRef.current
     if (!dialog) return
     if (open) {
-      restart(category)
+      restart(categoryRef.current)
       if (!dialog.open) dialog.showModal()
     } else {
       clearAutoAdvance()
@@ -151,34 +155,37 @@ export function SpeedCalcWarmupDialog({
     }
   }
 
-  useEffect(() => {
-    if (!open || finished) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.ctrlKey || event.metaKey || event.altKey) return
-      const key = event.key.toUpperCase()
-      const idx =
-        key >= '1' && key <= '4'
-          ? Number(key) - 1
-          : key >= 'A' && key <= 'D'
-            ? key.charCodeAt(0) - 65
-            : -1
-      const opt = (['A', 'B', 'C', 'D'] as const)[idx]
-      if (opt && !pickedKey) {
-        event.preventDefault()
-        chooseOption(opt)
-      } else if ((event.key === 'Enter' || event.key === ' ') && pickedKey) {
-        event.preventDefault()
-        clearAutoAdvance()
-        if (index + 1 >= deck.length) setFinished(true)
-        else {
-          setIndex((i) => i + 1)
-          setPickedKey(null)
-        }
+  const onKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  onKeyDownRef.current = (event: KeyboardEvent): void => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const key = event.key.toUpperCase()
+    const idx =
+      key >= '1' && key <= '4'
+        ? Number(key) - 1
+        : key >= 'A' && key <= 'D'
+          ? key.charCodeAt(0) - 65
+          : -1
+    const opt = (['A', 'B', 'C', 'D'] as const)[idx]
+    if (opt && !pickedKey) {
+      event.preventDefault()
+      chooseOption(opt)
+    } else if ((event.key === 'Enter' || event.key === ' ') && pickedKey) {
+      event.preventDefault()
+      clearAutoAdvance()
+      if (index + 1 >= deck.length) setFinished(true)
+      else {
+        setIndex((i) => i + 1)
+        setPickedKey(null)
       }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, finished, pickedKey, index, deck.length, current?.id])
+  }
+
+  useEffect(() => {
+    if (!open || finished) return
+    const listener = (event: KeyboardEvent): void => onKeyDownRef.current(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [open, finished])
 
   const timeText = `${String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:${String(secondsLeft % 60).padStart(2, '0')}`
   const accuracy = answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : 0

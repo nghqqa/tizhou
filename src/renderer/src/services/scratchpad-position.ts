@@ -1,3 +1,5 @@
+import { STORAGE_KEYS } from './storage-keys'
+
 export interface ScratchpadPosition {
   left: number
   top: number
@@ -12,9 +14,9 @@ export type ScratchpadDockPreset = 'top-left' | 'top-right' | 'bottom-left' | 'b
 
 export type ScratchpadClearPolicy = 'keep' | 'per-material'
 
-export const SCRATCHPAD_POS_STORAGE_KEY = 'tizhou.scratchpad.position.v1'
-export const SCRATCHPAD_SIZE_STORAGE_KEY = 'tizhou.scratchpad.size.v1'
-export const SCRATCHPAD_CLEAR_POLICY_KEY = 'tizhou.scratchpad.clearPolicy.v1'
+export const SCRATCHPAD_POS_STORAGE_KEY = STORAGE_KEYS.scratchpadPosition
+export const SCRATCHPAD_SIZE_STORAGE_KEY = STORAGE_KEYS.scratchpadSize
+export const SCRATCHPAD_CLEAR_POLICY_KEY = STORAGE_KEYS.scratchpadClearPolicy
 
 export const SCRATCHPAD_DEFAULT_SIZE: ScratchpadSize = { width: 440, height: 340 }
 export const SCRATCHPAD_MIN_SIZE: ScratchpadSize = { width: 320, height: 240 }
