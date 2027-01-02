@@ -9,6 +9,8 @@
   <img src="https://img.shields.io/badge/%E6%B5%8B%E8%AF%95-1220%2B%20%E9%A1%B9%E5%8D%95%E5%85%83%20%2B%2049%20E2E-brightgreen" alt="1220+ 项单元测试与 49 项 E2E">
 </p>
 
+# 题舟 Tizhou — 开源免费考公学习工作台（Windows / Web / Android）
+
 **题舟** 是一个**本地优先**的开源考公学习工作台：桌面端学习数据存在你自己的电脑上，无广告、无推送、无遥测；同时提供在线 **Web / PWA**（[tizhou.nghqqa.cn/app/](https://tizhou.nghqqa.cn/app/)）与 **Android 预览版**（Capacitor 封装，支持账号登录、恢复码与离线题包）。题库支持一键导入公共真题库，扫描版题本 PDF 也能在桌面端一键转成结构化题库；内置可选**备考规划 Agent**与透明的**本机长期学习记忆**（五协议 Tool Calling + 人工审批门禁），不装模型也能完整离线刷题。
 
 > 题海行舟，终将上岸。
