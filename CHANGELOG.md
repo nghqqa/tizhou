@@ -1,5 +1,14 @@
 # 更新日志
 
+## 1.0.69 - 2027-01-02
+
+### 离线持久化与账号隔离修复、核心页面模块化拆分与全链路工程防线加固
+
+- **离线作答持久化与账号本地缓存隔离修复（`OfflinePractice.tsx`、`offline-practice.ts`、`useLocalStorageState.ts`）**：离线题包作答改为先持久化作答记录再推进断点进度，避免异常中断导致已答题目丢失；修复 `useLocalStorageState` 首次挂载回写初值的问题，避免登出或切号清理账号级键后默认值重新残留。
+- **契约按域拆分与核心学习工作区模块化（`contracts/`、`routes.ts`、`storage-keys.ts`、`Trainer.tsx`、`ExamRunPage.tsx`、`ShenlunSolutionPage.tsx`）**：将巨型契约拆分为 6 个领域模块，集中治理前端路由注册表与本地存储键清单；从专项练习、行测模考、申论专页抽离纯状态机 Reducer/Helper 与双栏工作区子组件并补齐单元测试，显著降低高频页面的维护复杂度。
+- **防退化自动化硬门禁与服务端原子发布（`.oxlintrc.json`、`platform-boundaries.test.ts`、`web-responsive.e2e.test.ts`、`deploy-server.sh`、`ci.yml`）**：全仓启用 `oxlint`（含 React Hooks 规则与未使用变量强制报错）并接入 CI 与发版脚本；新增源文件行数棘轮与新文件 600 行红线守卫；将 17 条 Web E2E（新增断网/接口异常恢复与多账号隔离用例）接入 GitHub Actions；新增带健康探针与失败自动回滚的服务端原子发布脚本。
+- **官网真实 IP 统计与转化埋点完善（`stats-server.py`、`website-stats.mjs`、`website/src/App.tsx`）**：修复 CDN 回源场景下从 `X-Forwarded-For` 解析真实客户端 IP，并补充官网核心 CTA 按钮的 Umami 转化事件追踪。
+
 ## 1.0.68 - 2026-12-31
 
 ### 本地备份策略优化、自动备份去重与恢复校验上限放宽
