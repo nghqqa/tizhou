@@ -1,4 +1,4 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { ACCOUNT_SCOPED_STORAGE_SPECS } from '../services/storage-keys'
 
 export interface LocalStorageCodec<T> {
@@ -98,7 +98,14 @@ export function useLocalStorageState<T>(
     }
   })
 
+  const lastSyncedRef = useRef<{ key: string; value: T }>({ key, value })
+
   useEffect(() => {
+    // 跳过挂载时与初值一致的无谓回写，避免退出登录清空账号级键后重挂又把默认值写回 localStorage
+    if (lastSyncedRef.current.key === key && Object.is(lastSyncedRef.current.value, value)) {
+      return
+    }
+    lastSyncedRef.current = { key, value }
     writeLocalStorage(key, codec ? codec.serialize(value) : String(value))
   }, [key, value, codec])
 

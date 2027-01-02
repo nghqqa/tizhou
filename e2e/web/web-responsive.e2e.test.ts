@@ -555,3 +555,75 @@ describe('PWA', () => {
     }
   )
 })
+
+describe('异常恢复与账号隔离', () => {
+  itWeb('刷题提交遇服务端异常时报错不丢选中态，网络恢复后可顺利重试提交', async ({ open }) => {
+    const { page } = await open(DESKTOP)
+    await startPractice(page, YANYU_PRACTICE)
+
+    const optionA = page.getByTestId('option-A')
+    await optionA.click()
+    await expect.poll(async () => (await optionA.getAttribute('class')) ?? '').toContain('selected')
+
+    // 首次提交拦截为 500：必须展示报错、不推进判题、保留用户已选中的 A 选项
+    let failedOnce = false
+    await page.route('**/api/rpc', async (route) => {
+      const body = route.request().postData() ?? ''
+      if (!failedOnce && body.includes('"attempt.submit"')) {
+        failedOnce = true
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: false, error: '模拟临时网络抖动' })
+        })
+        return
+      }
+      await route.continue()
+    })
+
+    await page.getByRole('button', { name: '提交答案' }).click()
+    await page.getByText('模拟临时网络抖动').waitFor({ timeout: 10_000 })
+    expect(await page.getByText('正确答案').count()).toBe(0)
+    expect((await optionA.getAttribute('class')) ?? '').toContain('selected')
+
+    // 再次点击提交：恢复正常判题并展示答案解析
+    await page.getByRole('button', { name: '提交答案' }).click()
+    await page.getByText('正确答案').waitFor({ timeout: 15_000 })
+  })
+
+  itWeb('退出登录自动清空账号级本地存储并保留设备级阅读排版偏好', async ({ open }) => {
+    const { page } = await open(DESKTOP)
+    await gotoRoute(page, app.origin, '/account')
+
+    // 预先写入账号级与设备级 localStorage 哨兵值
+    await page.evaluate(() => {
+      localStorage.setItem('tizhou:practice-region', '江苏')
+      localStorage.setItem('tizhou:speed-calc-best-correct', '18')
+      localStorage.setItem(
+        'tizhou:reading-typography',
+        JSON.stringify({ font: 'serif', scale: 1.1 })
+      )
+    })
+
+    // 注册新账号并立即退出登录，触发全量账号级本地存储清理
+    const uniqueEmail = `e2e-iso-${Date.now()}@example.com`
+    await page.getByRole('button', { name: '注册', exact: true }).click()
+    await page.locator('#account-register-email').fill(uniqueEmail)
+    await page.locator('#account-register-password').fill('TizhouPass123!')
+    await page.getByRole('button', { name: '注册并同步' }).click()
+    await page.getByRole('button', { name: '退出登录' }).waitFor({ timeout: 15_000 })
+
+    await page.getByRole('button', { name: '退出登录' }).click()
+    // 退出登录触发身份切换并重新初始化工作台，页面切回访客登录表单
+    await page.locator('#account-signin-email').waitFor({ timeout: 15_000 })
+
+    const snapshot = await page.evaluate(() => ({
+      practiceRegion: localStorage.getItem('tizhou:practice-region'),
+      speedCalcBest: localStorage.getItem('tizhou:speed-calc-best-correct'),
+      typography: localStorage.getItem('tizhou:reading-typography')
+    }))
+    expect(snapshot.practiceRegion).toBeNull()
+    expect(snapshot.speedCalcBest).toBeNull()
+    expect(snapshot.typography).toContain('"serif"')
+  })
+})

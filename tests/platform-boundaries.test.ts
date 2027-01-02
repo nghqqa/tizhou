@@ -277,7 +277,6 @@ const DEFAULT_MAX_SOURCE_LINES = 600
 const LEGACY_FILE_LINE_CEILINGS: Readonly<Record<string, number>> = {
   'src/renderer/src/pages/practice/Trainer.tsx': 1285,
   'src/main/services/knowledge-builder/job-stages.ts': 1268,
-  'src/renderer/src/pages/shenlun/ShenlunSolutionPage.tsx': 1185,
   'src/main/services/vault.ts': 1163,
   'src/renderer/src/components/ScratchpadDrawer.tsx': 1128,
   'src/renderer/src/App.tsx': 1108,
@@ -294,6 +293,7 @@ const LEGACY_FILE_LINE_CEILINGS: Readonly<Record<string, number>> = {
   'src/server/build-bank.ts': 922,
   'src/main/services/study.ts': 916,
   'src/renderer/src/pages/exam/ExamRunPage.tsx': 916,
+  'src/renderer/src/pages/shenlun/ShenlunSolutionPage.tsx': 909,
   'src/main/services/shenlun-eval-parser.ts': 893,
   'src/renderer/src/pages/knowledge-builder/KnowledgeBuilderPage.tsx': 884,
   'src/main/utils/tar-gzip.ts': 883,
@@ -355,5 +355,16 @@ describe('文件体量棘轮守卫', () => {
       }
     }
     expect(stale).toEqual([])
+  })
+
+  it('部署脚本不硬编码公网 IP 或私有密钥，统一经未提交的 .env.deploy 注入', () => {
+    const deployScripts = ['scripts/deploy-server.sh', 'website/deploy/deploy.sh']
+    const publicIpv4Pattern =
+      /\b(?!127\.0\.0\.1\b|0\.0\.0\.0\b|10\.\d+\.\d+\.\d+\b|192\.168\.\d+\.\d+\b)(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/
+    for (const scriptPath of deployScripts) {
+      const source = readSource(scriptPath)
+      expect(publicIpv4Pattern.test(source), scriptPath).toBe(false)
+      expect(source, scriptPath).toContain('.env.deploy')
+    }
   })
 })
