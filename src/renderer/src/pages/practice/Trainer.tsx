@@ -1,35 +1,23 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, Textarea } from '@fluentui/react-components'
-import {
-  ArrowLeftIcon,
-  BookmarkSimpleIcon,
-  CheckIcon,
-  FlagIcon,
-  SkipForwardIcon,
-  WarningCircleIcon
-} from '@phosphor-icons/react'
+import { Button } from '@fluentui/react-components'
 import type {
   AttemptResult,
   PracticeSelection,
   PracticeSession,
   Question,
-  QuestionFacets,
-  Subject
+  QuestionFacets
 } from '@shared/contracts'
 import {
   composeWrongQuestionPrompt,
   taskDataEnvelope,
   type WrongQuestionExplainStyle
 } from '@shared/prompts'
-import { isAnswerCorrect } from '@shared/study-constants'
+import { APP_ROUTES } from '@shared/routes'
 import { invoke } from '../../api'
-import { HighlightableMaterial, type HighlightColor } from '../../components/HighlightableMaterial'
-import { MarkdownContent } from '../../components/MarkdownContent'
-import { MobileMaterialSheet } from '../../components/MobileMaterialSheet'
+import type { HighlightColor } from '../../components/HighlightableMaterial'
 import { QuestionEditDialog } from '../../components/QuestionEditDialog'
 import { QuestionFeedbackDialog } from '../../components/QuestionFeedbackDialog'
-import { QuestionOptionList } from '../../components/QuestionOptionList'
 import { useReadingTypography } from '../../components/ReadingTypographyControl'
 import { ScratchpadDrawer } from '../../components/ScratchpadDrawer'
 import { EmptyState, ErrorState, LoadingState, Section } from '../../components/ui'
@@ -43,38 +31,38 @@ import { triggerHaptic } from '../../platform/capacitor-bridge'
 import { streamAiAsk } from '../../services/ai-stream'
 import { hasPreviousScreen } from '../../services/navigation'
 import { hasOpenModal } from '../../services/shortcuts'
-import { getCapabilities, getTransport } from '../../transport'
+import { STORAGE_KEYS } from '../../services/storage-keys'
 import {
-  isDataAnalysisCategory,
   readStoredRegion,
-  reconcileCategory,
-  resolvePracticeEntryCount,
-  resolvePracticeEntryRegion,
   runFilterCascade,
-  snapDataAnalysisCount,
   withCurrentCategoryOption,
   writeStoredRegion
 } from '../../services/study-helpers'
 import { useAppStore } from '../../store'
+import { getCapabilities } from '../../transport'
 import type { Category, SessionResult, TrainerInitial } from './constants'
-import { FormulaCheatCard } from './FormulaCheatCard'
 import { PracticeFilterPanel } from './PracticeFilterPanel'
 import { SessionSummaryView } from './SessionSummaryView'
-import { TrainerAnswerPanel } from './TrainerAnswerPanel'
-import { TrainerDesktopHeader, TrainerMobileTopBar } from './TrainerHeader'
+import { TrainerMobileTopBar } from './TrainerHeader'
 import { TrainerMobileOverlays } from './TrainerMobileOverlays'
+import { TrainerQuestionWorkspace } from './TrainerQuestionWorkspace'
 import { TrainerSidebar } from './TrainerSidebar'
-
-function normalizeMaterialText(material?: string): string {
-  return (material ?? '').replace(/\r\n?/g, '\n').trim()
-}
-
-function isSameMaterialGroup(a: Question, b: Question): boolean {
-  const matA = normalizeMaterialText(a.material)
-  if (!matA || a.category !== b.category) return false
-  if (normalizeMaterialText(b.material) !== matA) return false
-  return !a.groupId || !b.groupId || a.groupId === b.groupId
-}
+import {
+  buildPracticeSelection,
+  createInitialTrainerFilterState,
+  resolveEffectiveStartCount,
+  trainerFilterReducer
+} from './trainer-filter-state'
+import {
+  buildTrainerMaterialKey,
+  createInitialTrainerSessionState,
+  findNextUnansweredIndex,
+  findTrainerSiblingIndices,
+  isSameMaterialGroup,
+  mergeSessionResult,
+  trainerSessionReducer,
+  type ReviewFeedback
+} from './trainer-session-state'
 
 export function Trainer({
   review = false,
@@ -101,86 +89,43 @@ export function Trainer({
   const [categories, setCategories] = useState<Category[]>([])
   const [categoriesLoaded, setCategoriesLoaded] = useState(false)
   const [facets, setFacets] = useState<QuestionFacets>({ years: [], regions: [], papers: [] })
-  const [subject, setSubject] = useState<'' | Subject>(initial?.subject ?? 'xingce')
-  const [category, setCategory] = useState(initial?.category ?? '')
-  const [year, setYear] = useState('')
-  const [region, setRegion] = useState(() =>
-    resolvePracticeEntryRegion({
+  const [filter, dispatchFilter] = useReducer(trainerFilterReducer, undefined, () =>
+    createInitialTrainerFilterState({
       review,
-      deepLink: Boolean(initial),
+      initial,
       defaultRegion,
-      storedRegion: readStoredRegion('tizhou:practice-region')
+      storedRegion: readStoredRegion(STORAGE_KEYS.practiceRegion)
     })
   )
-  const [paper, setPaper] = useState('')
-  const [difficulty, setDifficulty] = useState('')
-  const [keyword, setKeyword] = useState(initial?.query ?? '')
   const [debouncedKeyword, setDebouncedKeyword] = useState(initial?.query?.trim() ?? '')
-  const [onlyWrong, setOnlyWrong] = useState(
-    Boolean(initial?.onlyWrong || initial?.wrongCause || initial?.minWrongCount)
+  const [state, dispatch] = useReducer(
+    trainerSessionReducer,
+    review,
+    createInitialTrainerSessionState
   )
-  const [wrongCauseFilter, setWrongCauseFilter] = useState(initial?.wrongCause ?? '')
-  const [minWrongCount, setMinWrongCount] = useState<number | undefined>(initial?.minWrongCount)
-  const [onlyFavorite, setOnlyFavorite] = useState(Boolean(initial?.onlyFavorite))
-  const [onlyUnattempted, setOnlyUnattempted] = useState(Boolean(initial?.onlyUnattempted))
-  const [favorite, setFavorite] = useState(false)
-  const [mode, setMode] = useState<PracticeSelection['mode']>(
-    initial?.mode ?? (review ? 'review' : 'adaptive')
-  )
-  const [feedbackMode, setFeedbackMode] = useState<'immediate' | 'summary'>(
-    initial?.feedbackMode ?? 'immediate'
-  )
-  const [count, setCount] = useState(() => resolvePracticeEntryCount(initial))
-  // 每次「退出训练回到配置面板」自增，驱动下方级联刷新重新拉取候选列表
-  const [configPanelRefreshKey, setConfigPanelRefreshKey] = useState(0)
-  const [session, setSession] = useState<PracticeSession>()
-  const [pendingSession, setPendingSession] = useState<PracticeSession>()
-  const [questions, setQuestions] = useState<Question[]>([])
-  const [index, setIndex] = useState(0)
-  const [selected, setSelected] = useState<string[]>([])
-  const [essayAnswer, setEssayAnswer] = useState('')
-  const [result, setResult] = useState<AttemptResult>()
-  const [sessionResults, setSessionResults] = useState<SessionResult[]>([])
-  const [summaryComplete, setSummaryComplete] = useState(false)
-  const [similar, setSimilar] = useState<Question[]>([])
-  const [aiExplanation, setAiExplanation] = useState('')
-  const [aiExplainStyle, setAiExplainStyle] = useState<WrongQuestionExplainStyle>('step-by-step')
-  const [aiBusy, setAiBusy] = useState(false)
-  const [summaryOnlyWrong, setSummaryOnlyWrong] = useState(false)
   const reading = useReadingTypography()
-  const [wrongCause, setWrongCause] = useState('')
-  const [reviewFeedback, setReviewFeedback] = useState<'forgot' | 'hard' | 'normal' | 'easy'>(
-    'normal'
-  )
-  const [note, setNote] = useState('')
-  const [loading, setLoading] = useState(review)
-  const [error, setError] = useState('')
-  const [eliminatedByQuestion, setEliminatedByQuestion] = useState<Record<string, string[]>>({})
-  const [timerResetKey, setTimerResetKey] = useState(0)
   const [showTimer, setShowTimer] = useLocalStorageState<boolean>(
-    'tizhou:practice-show-timer',
+    STORAGE_KEYS.practiceShowTimer,
     true,
     BOOLEAN_FLAG_CODEC
   )
   const [materialSplit, setMaterialSplit] = useLocalStorageState<boolean>(
-    'tizhou:practice-material-split',
+    STORAGE_KEYS.practiceMaterialSplit,
     true,
     BOOLEAN_FLAG_CODEC
   )
   const [rapidMode, setRapidMode] = useLocalStorageState<boolean>(
-    'tizhou:practice-rapid-mode',
+    STORAGE_KEYS.practiceRapidMode,
     false,
     BOOLEAN_OPT_IN_CODEC
   )
-  const [enqueuedIds, setEnqueuedIds] = useState<string[]>([])
-  const [rapidAdvancePending, setRapidAdvancePending] = useState(false)
+  // 局部弹窗/抽屉/笔刷等纯视觉开关
   const [editOpen, setEditOpen] = useState(false)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
-  // 移动端专用：长材料阅读面板开合、题卡抽屉开合（桌面端不渲染对应结构）
   const [materialOpen, setMaterialOpen] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [showFormulaCard, setShowFormulaCard] = useState(false)
-  // 手机做题态：连画开关与荧光笔颜色收在「Aa」面板里，由这里统一保管后传给材料与题干两个划词实例
+  const [showScratchpad, setShowScratchpad] = useState(false)
   const [brushOn, setBrushOn] = useState(false)
   const [highlightColor, setHighlightColor] = useState<HighlightColor>('yellow')
   const startedAt = useRef(Date.now())
@@ -197,28 +142,36 @@ export function Trainer({
   }, [])
 
   useEffect(() => {
-    const trimmed = keyword.trim()
+    const trimmed = filter.keyword.trim()
     if (!trimmed) {
       setDebouncedKeyword('')
       return
     }
     const timer = window.setTimeout(() => setDebouncedKeyword(trimmed), 180)
     return () => window.clearTimeout(timer)
-  }, [keyword])
+  }, [filter.keyword])
+
+  const hasInitialDeepLink = Boolean(initial)
+  const startSessionRef = useRef<typeof startSession | null>(null)
+  const restoreSessionRef = useRef<typeof restoreSession | null>(null)
+  const reloadSessionResultsRef = useRef<typeof reloadSessionResults | null>(null)
 
   useEffect(() => {
-    // 科目、地区及其余筛选变动时级联刷新：先取 facets 校正失效的地区 / 年份 / 试卷，再用有效值请求模块列表，
-    // 避免切换地区时模块请求带着过期的年份 / 试卷返回空列表而误清当前模块
+    // 科目、地区及其余筛选变动时级联刷新：先取 facets 校正失效的地区 / 年份 / 试卷，再用有效值请求模块列表
     let cancelled = false
-    const subjectFilter = subject === 'xingce' || subject === 'shenlun' ? subject : undefined
+    const subjectFilter =
+      filter.subject === 'xingce' || filter.subject === 'shenlun' ? filter.subject : undefined
     void runFilterCascade({
-      region,
-      year,
-      paper,
+      region: filter.region,
+      year: filter.year,
+      paper: filter.paper,
       loadFacets: () =>
         invoke<QuestionFacets>({
           method: 'vault.facets',
-          params: { subject: review ? undefined : subjectFilter, region: region || undefined }
+          params: {
+            subject: review ? undefined : subjectFilter,
+            region: filter.region || undefined
+          }
         }),
       loadCategories: (valid) =>
         invoke<Category[]>({
@@ -228,27 +181,34 @@ export function Trainer({
             : {
                 subject: subjectFilter,
                 year: valid.year ? Number(valid.year) : undefined,
-                region: region || undefined,
+                region: filter.region || undefined,
                 paper: valid.paper || undefined,
-                difficulty: difficulty ? (Number(difficulty) as 1 | 2 | 3 | 4 | 5) : undefined,
+                difficulty: filter.difficulty
+                  ? (Number(filter.difficulty) as 1 | 2 | 3 | 4 | 5)
+                  : undefined,
                 query: debouncedKeyword || undefined,
-                onlyWrong: onlyWrong || undefined,
-                wrongCause: onlyWrong && wrongCauseFilter ? wrongCauseFilter : undefined,
-                minWrongCount: onlyWrong && minWrongCount ? minWrongCount : undefined,
-                onlyFavorite: onlyFavorite || undefined,
-                onlyUnattempted: onlyUnattempted || undefined
+                onlyWrong: filter.onlyWrong || undefined,
+                wrongCause:
+                  filter.onlyWrong && filter.wrongCauseFilter ? filter.wrongCauseFilter : undefined,
+                minWrongCount:
+                  filter.onlyWrong && filter.minWrongCount ? filter.minWrongCount : undefined,
+                onlyFavorite: filter.onlyFavorite || undefined,
+                onlyUnattempted: filter.onlyUnattempted || undefined
               }
         })
     }).then((step) => {
       if (cancelled) return
       setFacets(step.facets ?? { years: [], regions: [], papers: [] })
-      if (step.region !== region) {
-        setRegion(step.region)
-        if (!review && !initial) writeStoredRegion('tizhou:practice-region', step.region)
+      if (step.region !== filter.region && !review && !hasInitialDeepLink) {
+        writeStoredRegion(STORAGE_KEYS.practiceRegion, step.region)
       }
-      if (step.year !== year) setYear(step.year)
-      if (step.paper !== paper) setPaper(step.paper)
       if (step.kind === 'categories-failed') {
+        dispatchFilter({
+          type: 'APPLY_CASCADE',
+          region: step.region,
+          year: step.year,
+          paper: step.paper
+        })
         setCategories([])
         setCategoriesLoaded(true)
         return
@@ -256,12 +216,13 @@ export function Trainer({
       if (step.kind === 'ready') {
         setCategories(step.categories)
         setCategoriesLoaded(true)
-        setCategory((currentCat) =>
-          reconcileCategory(
-            currentCat,
-            step.categories.map((item) => item.name)
-          )
-        )
+        dispatchFilter({
+          type: 'APPLY_CASCADE',
+          region: step.region,
+          year: step.year,
+          paper: step.paper,
+          availableCategories: step.categories.map((item) => item.name)
+        })
       }
     })
     return () => {
@@ -269,26 +230,26 @@ export function Trainer({
     }
   }, [
     review,
-    subject,
-    region,
-    year,
-    paper,
-    difficulty,
+    filter.subject,
+    filter.region,
+    filter.year,
+    filter.paper,
+    filter.difficulty,
     debouncedKeyword,
-    onlyWrong,
-    wrongCauseFilter,
-    minWrongCount,
-    onlyFavorite,
-    onlyUnattempted,
-    // 题库重索引 / 切换后候选列表会变，回到配置面板时也重新拉取
+    filter.onlyWrong,
+    filter.wrongCauseFilter,
+    filter.minWrongCount,
+    filter.onlyFavorite,
+    filter.onlyUnattempted,
+    hasInitialDeepLink,
     vault?.lastIndexedAt,
-    configPanelRefreshKey
+    state.configPanelRefreshKey
   ])
 
   // 会话恢复只在挂载时查一次；若带 questionId 或 resumeActive 则按需直达训练
   useEffect(() => {
     if (!review && initial?.questionId) {
-      void startSession({
+      void startSessionRef.current?.({
         mode: 'sequence',
         count: 1,
         feedbackMode: 'immediate',
@@ -303,39 +264,39 @@ export function Trainer({
       .then((active) => {
         if (active) {
           if (review || initial?.resumeActive) {
-            restoreSession(active)
-            void reloadSessionResults(active)
-          } else setPendingSession(active)
+            restoreSessionRef.current?.(active)
+            void reloadSessionResultsRef.current?.(active)
+          } else dispatch({ type: 'SET_PENDING_SESSION', pendingSession: active })
         } else if (review) {
-          void startSession({ mode: 'review', count: 50, feedbackMode: 'immediate' })
+          void startSessionRef.current?.({ mode: 'review', count: 50, feedbackMode: 'immediate' })
         } else {
-          setLoading(false)
+          dispatch({ type: 'SET_LOADING', loading: false })
         }
       })
       .catch(() => {
-        if (review) void startSession({ mode: 'review', count: 50, feedbackMode: 'immediate' })
-        else setLoading(false)
+        if (review)
+          void startSessionRef.current?.({ mode: 'review', count: 50, feedbackMode: 'immediate' })
+        else dispatch({ type: 'SET_LOADING', loading: false })
       })
   }, [review, initial?.questionId, initial?.resumeActive])
 
   const jumpSeqRef = useRef(0)
-  const current = questions[index]
+  startSessionRef.current = startSession
+  restoreSessionRef.current = restoreSession
+  reloadSessionResultsRef.current = reloadSessionResults
+  const current = state.questions[state.index]
   currentQuestionIdRef.current = current?.id ?? ''
-  activeSessionIdRef.current = session?.id ?? ''
+  activeSessionIdRef.current = state.session?.id ?? ''
   const currentRecord = current
-    ? sessionResults.find((item) => item.questionId === current.id)
+    ? state.sessionResults.find((item) => item.questionId === current.id)
     : undefined
-  const [showScratchpad, setShowScratchpad] = useState(false)
-  const currentEliminated = current ? (eliminatedByQuestion[current.id] ?? []) : []
+  const currentEliminated = current ? (state.eliminatedByQuestion[current.id] ?? []) : []
 
-  // 单题计时已下沉至 PracticeElapsedTimer 独立子组件，避免每秒触发整个 Trainer 树重渲染
-
-  // 与下方 sharedMaterialKey 同口径的材料组键：移动端换材料组时自动收起材料面板，
-  // 同一材料的第 N 问之间切换键不变、保持展开
+  // 移动端换材料组时自动收起材料面板，同一材料的第 N 问之间切换保持展开
   let materialGroupKey = ''
   if (mobile && current?.material) {
-    for (let qIdx = 0; qIdx < questions.length; qIdx += 1) {
-      const candidate = questions[qIdx]
+    for (let qIdx = 0; qIdx < state.questions.length; qIdx += 1) {
+      const candidate = state.questions[qIdx]
       if (candidate && isSameMaterialGroup(current, candidate)) {
         materialGroupKey = `mat-group:${candidate.id}`
         break
@@ -352,7 +313,7 @@ export function Trainer({
 
   function cancelRapidAdvance(): void {
     window.clearTimeout(rapidAdvanceTimerRef.current)
-    setRapidAdvancePending(false)
+    dispatch({ type: 'SET_RAPID_ADVANCE_PENDING', pending: false })
   }
 
   function toggleTimerVisibility(): void {
@@ -361,151 +322,126 @@ export function Trainer({
 
   function toggleEliminate(key: string, event: React.MouseEvent): void {
     event.preventDefault()
-    if (!current || result || currentRecord) return
-    const alreadyEliminated = (eliminatedByQuestion[current.id] ?? []).includes(key)
-    setEliminatedByQuestion((prev) => {
-      const list = prev[current.id] ?? []
-      const nextList = list.includes(key) ? list.filter((item) => item !== key) : [...list, key]
-      return { ...prev, [current.id]: nextList }
+    if (!current) return
+    dispatch({
+      type: 'TOGGLE_ELIMINATE',
+      questionId: current.id,
+      key,
+      locked: Boolean(state.result || currentRecord)
     })
-    // 右键划除当前已选中的选项时同步取消选中，确保划除态即时可见
-    if (!alreadyEliminated && selected.includes(key)) {
-      setSelected((prev) => prev.filter((item) => item !== key))
-    }
   }
 
+  const currentQuestionId = current?.id
+
   useEffect(() => {
-    if (!current) return
+    if (!currentQuestionId) return
     let cancelled = false
-    void invoke<string>({ method: 'note.get', params: { questionId: current.id } })
+    void invoke<string>({ method: 'note.get', params: { questionId: currentQuestionId } })
       .then((value) => {
-        if (!cancelled) setNote(value)
+        if (!cancelled) dispatch({ type: 'SET_NOTE', note: value })
       })
       .catch(() => {
-        if (!cancelled) setNote('')
+        if (!cancelled) dispatch({ type: 'SET_NOTE', note: '' })
       })
-    void invoke<boolean>({ method: 'favorite.get', params: { questionId: current.id } })
+    void invoke<boolean>({ method: 'favorite.get', params: { questionId: currentQuestionId } })
       .then((value) => {
-        if (!cancelled) setFavorite(value)
+        if (!cancelled) dispatch({ type: 'SET_FAVORITE', favorite: value })
       })
       .catch(() => {
-        if (!cancelled) setFavorite(false)
+        if (!cancelled) dispatch({ type: 'SET_FAVORITE', favorite: false })
       })
     return () => {
       cancelled = true
     }
-  }, [current?.id])
+  }, [currentQuestionId])
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      const targetEl = event.target as HTMLElement | null
-      const isOptionButton = Boolean(targetEl?.closest('.option-button'))
-      // 弹窗打开或输入控件聚焦时不拦截键盘
-      // 焦点在非选项按钮上时只让出 Enter / Space（交给按钮自身的原生激活），
-      // 其余按键（A-D、1-4、N、S、方向键等）照常生效，与 ExamRunPage 的守卫一致
-      if (
-        !current ||
-        loading ||
-        hasOpenModal() ||
-        targetEl?.isContentEditable ||
-        Boolean(targetEl?.closest('.scratchpad-drawer')) ||
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement ||
-        event.target instanceof HTMLSelectElement ||
-        (event.target instanceof HTMLButtonElement &&
-          !isOptionButton &&
-          (event.key === 'Enter' || event.key === ' '))
-      )
-        return
-      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'd') {
-        event.preventDefault()
-        setShowScratchpad((value) => !value)
-        return
-      }
-      if (event.ctrlKey || event.metaKey || event.altKey) return
-      const keyLower = event.key.toLowerCase()
-      if (keyLower === 's') {
-        event.preventDefault()
-        setShowScratchpad((value) => !value)
-        return
-      }
-      if (keyLower === 'u') {
-        event.preventDefault()
-        void toggleUncertain()
-        return
-      }
-      if (event.key === 'ArrowLeft' && index > 0) {
-        event.preventDefault()
-        void jumpTo(index - 1)
-        return
-      }
-      if (event.key === 'ArrowRight' && index + 1 < questions.length) {
-        event.preventDefault()
-        void jumpTo(index + 1)
-        return
-      }
-      const optionIndex = /^[1-8]$/.test(event.key)
-        ? Number(event.key) - 1
-        : /^[a-h]$/i.test(event.key)
-          ? event.key.toUpperCase().charCodeAt(0) - 65
-          : -1
-      const option = current.options[optionIndex]
-      if (option && !result && !currentRecord) choose(option.key)
-      if (review && result?.correct && /^[1-4]$/.test(event.key)) {
-        const ratingMap = ['forgot', 'hard', 'normal', 'easy'] as const
-        const chosenFeedback = ratingMap[Number(event.key) - 1]
-        if (chosenFeedback) {
-          event.preventDefault()
-          void rateReview(chosenFeedback)
-          return
-        }
-      }
-      if (
-        event.key === 'Enter' &&
-        !result &&
-        !currentRecord &&
-        (selected.length || essayAnswer.trim())
-      ) {
-        event.preventDefault()
-        void submit()
-      }
-      if (keyLower === 'n' && (result || currentRecord)) void next()
+  const onKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  onKeyDownRef.current = (event: KeyboardEvent): void => {
+    const targetEl = event.target as HTMLElement | null
+    const isOptionButton = Boolean(targetEl?.closest('.option-button'))
+    if (
+      !current ||
+      state.loading ||
+      hasOpenModal() ||
+      targetEl?.isContentEditable ||
+      Boolean(targetEl?.closest('.scratchpad-drawer')) ||
+      event.target instanceof HTMLInputElement ||
+      event.target instanceof HTMLTextAreaElement ||
+      event.target instanceof HTMLSelectElement ||
+      (event.target instanceof HTMLButtonElement &&
+        !isOptionButton &&
+        (event.key === 'Enter' || event.key === ' '))
+    )
+      return
+    if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'd') {
+      event.preventDefault()
+      setShowScratchpad((value) => !value)
+      return
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [
-    current,
-    loading,
-    result,
-    currentRecord,
-    selected,
-    essayAnswer,
-    index,
-    questions.length,
-    sessionResults,
-    session,
-    rapidMode,
-    review
-  ])
-
-  function restoreSession(active: PracticeSession): void {
-    const restored = active.questionIds
-      .map((id) => active.questionSnapshots[id])
-      .filter((question): question is Question => Boolean(question))
-    activeSessionIdRef.current = active.id
-    setSession(active)
-    setFeedbackMode(active.feedbackMode)
-    setQuestions(restored)
-    setIndex(Math.min(active.currentIndex, Math.max(0, restored.length - 1)))
-    setPendingSession(undefined)
-    setEliminatedByQuestion({})
-    setLoading(false)
-    startedAt.current = Date.now()
-    setTimerResetKey((v) => v + 1)
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const keyLower = event.key.toLowerCase()
+    if (keyLower === 's') {
+      event.preventDefault()
+      setShowScratchpad((value) => !value)
+      return
+    }
+    if (keyLower === 'u') {
+      event.preventDefault()
+      void toggleUncertain()
+      return
+    }
+    if (event.key === 'ArrowLeft' && state.index > 0) {
+      event.preventDefault()
+      void jumpTo(state.index - 1)
+      return
+    }
+    if (event.key === 'ArrowRight' && state.index + 1 < state.questions.length) {
+      event.preventDefault()
+      void jumpTo(state.index + 1)
+      return
+    }
+    const optionIndex = /^[1-8]$/.test(event.key)
+      ? Number(event.key) - 1
+      : /^[a-h]$/i.test(event.key)
+        ? event.key.toUpperCase().charCodeAt(0) - 65
+        : -1
+    const option = current.options[optionIndex]
+    if (option && !state.result && !currentRecord) choose(option.key)
+    if (review && state.result?.correct && /^[1-4]$/.test(event.key)) {
+      const ratingMap = ['forgot', 'hard', 'normal', 'easy'] as const
+      const chosenFeedback = ratingMap[Number(event.key) - 1]
+      if (chosenFeedback) {
+        event.preventDefault()
+        void rateReview(chosenFeedback)
+        return
+      }
+    }
+    if (
+      event.key === 'Enter' &&
+      !state.result &&
+      !currentRecord &&
+      (state.selected.length || state.essayAnswer.trim())
+    ) {
+      event.preventDefault()
+      void submit()
+    }
+    if (keyLower === 'n' && (state.result || currentRecord)) void next()
   }
 
-  /** 会话恢复：从 attempts 重建本组已答记录，既支撑「整组汇总解析」恢复，
-   *  也让右侧「本组答题卡」在重启恢复后保留对错状态并支持回看 */
+  useEffect(() => {
+    const listener = (event: KeyboardEvent): void => onKeyDownRef.current(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [])
+
+  function restoreSession(active: PracticeSession, clearAll = false): void {
+    activeSessionIdRef.current = active.id
+    startedAt.current = Date.now()
+    dispatchFilter({ type: 'SET_FEEDBACK_MODE', feedbackMode: active.feedbackMode })
+    dispatch({ type: 'RESTORE_SESSION', active, clearAll })
+  }
+
+  /** 会话恢复：从 attempts 重建本组已答记录，支撑「整组汇总解析」恢复与右侧答题卡回看 */
   async function reloadSessionResults(active: PracticeSession): Promise<void> {
     try {
       const records = await invoke<
@@ -527,161 +463,106 @@ export function Trainer({
         }
       })
       if (activeSessionIdRef.current !== active.id) return
-      setSessionResults((prev) => {
-        const merged = new Map<string, SessionResult>()
-        for (const item of rebuilt) merged.set(item.questionId, item)
-        // 保留恢复期间用户已经提交的新记录，避免被旧查询结果覆盖
-        for (const item of prev) merged.set(item.questionId, item)
-        return [...merged.values()]
+      dispatch({
+        type: 'MERGE_RELOADED_RESULTS',
+        rebuilt,
+        active,
+        currentQuestionId: currentQuestionIdRef.current
       })
-      const currentId = active.questionIds[active.currentIndex]
-      if (currentId && currentQuestionIdRef.current === currentId) {
-        const currentHit = rebuilt.find((item) => item.questionId === currentId)
-        if (currentHit) {
-          const snapshot = active.questionSnapshots[currentId]
-          if (snapshot?.type === 'essay') setEssayAnswer(currentHit.answer[0] ?? '')
-          else setSelected(currentHit.answer)
-          if (active.feedbackMode === 'immediate') setResult(currentHit.result)
-        }
-      }
     } catch {
       // 拉取失败退化为内存态：不阻塞恢复本身
     }
   }
 
   async function startSession(override?: PracticeSelection): Promise<void> {
-    setLoading(true)
-    setError('')
+    dispatch({ type: 'SET_LOADING', loading: true })
+    dispatch({ type: 'SET_ERROR', error: '' })
     try {
-      const effectiveCount =
-        !override &&
-        isDataAnalysisCategory(category) &&
-        !onlyWrong &&
-        !onlyFavorite &&
-        !onlyUnattempted &&
-        !difficulty &&
-        !keyword.trim()
-          ? snapDataAnalysisCount(count)
-          : count
-      if (effectiveCount !== count) setCount(effectiveCount)
-      const selection: PracticeSelection = override ?? {
-        mode,
-        count: effectiveCount,
-        feedbackMode,
-        filter: {
-          subject: subject === 'xingce' || subject === 'shenlun' ? subject : undefined,
-          category: category || undefined,
-          year: year ? Number(year) : undefined,
-          region: region || undefined,
-          paper: paper || undefined,
-          difficulty: difficulty ? (Number(difficulty) as 1 | 2 | 3 | 4 | 5) : undefined,
-          query: keyword.trim() || undefined,
-          onlyWrong: onlyWrong || undefined,
-          wrongCause: onlyWrong && wrongCauseFilter ? wrongCauseFilter : undefined,
-          minWrongCount: onlyWrong && minWrongCount ? minWrongCount : undefined,
-          onlyFavorite: onlyFavorite || undefined,
-          onlyUnattempted: onlyUnattempted || undefined
-        }
+      const effectiveCount = override ? override.count : resolveEffectiveStartCount(filter)
+      if (!override && effectiveCount !== filter.count) {
+        dispatchFilter({ type: 'SET_COUNT', count: effectiveCount })
       }
+      const selection = override ?? buildPracticeSelection(filter, effectiveCount)
       const created = await invoke<PracticeSession>({
         method: 'practice.session.start',
         params: selection
       })
-      restoreSession(created)
-      setSelected([])
-      setEssayAnswer('')
-      setResult(undefined)
-      setSessionResults([])
-      setSummaryComplete(false)
-      setSimilar([])
-      setAiExplanation('')
-      setWrongCause('')
+      restoreSession(created, true)
       // 速查卡展开状态属于「本组」，新开一组时收起
       setShowFormulaCard(false)
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : '选题失败'
-      // 错题复习页 0 到期时展示干净空态，不再叠加多余的红条报错
-      if (!(review && msg.includes('没有可用题目'))) {
-        setError(msg)
-      }
-      setQuestions([])
-    } finally {
-      setLoading(false)
+      dispatch({
+        type: 'START_SESSION_FAILED',
+        error: review && msg.includes('没有可用题目') ? '' : msg
+      })
     }
   }
 
   async function abandonPending(): Promise<void> {
-    if (!pendingSession) return
+    if (!state.pendingSession) return
     await invoke({
       method: 'practice.session.complete',
-      params: { id: pendingSession.id, abandoned: true }
+      params: { id: state.pendingSession.id, abandoned: true }
     })
-    setPendingSession(undefined)
+    dispatch({ type: 'SET_PENDING_SESSION', pendingSession: undefined })
   }
 
   function choose(key: string): void {
-    if (!current || result || currentRecord || loading) return
-    // 左键选中被划除的选项时自动取消划除态
-    if (currentEliminated.includes(key)) {
-      setEliminatedByQuestion((prev) => ({
-        ...prev,
-        [current.id]: (prev[current.id] ?? []).filter((item) => item !== key)
-      }))
-    }
-    if (current.type === 'multiple') {
-      setSelected((values) =>
-        values.includes(key) ? values.filter((value) => value !== key) : [...values, key]
-      )
-    } else {
-      setSelected([key])
-      if (rapidMode) {
-        void submit([key])
-      }
+    if (!current || state.result || currentRecord || state.loading) return
+    dispatch({ type: 'CHOOSE_OPTION', questionId: current.id, questionType: current.type, key })
+    if (current.type !== 'multiple' && rapidMode) {
+      void submit([key])
     }
   }
 
   async function toggleUncertain(): Promise<void> {
-    if (!session || !current) return
+    if (!state.session || !current) return
     cancelRapidAdvance()
-    const uncertainIds = session.uncertainIds.includes(current.id)
-      ? session.uncertainIds.filter((id) => id !== current.id)
-      : [...session.uncertainIds, current.id]
+    const uncertainIds = state.session.uncertainIds.includes(current.id)
+      ? state.session.uncertainIds.filter((id) => id !== current.id)
+      : [...state.session.uncertainIds, current.id]
     const updated = await invoke<PracticeSession>({
       method: 'practice.session.update',
-      params: { id: session.id, uncertainIds }
+      params: { id: state.session.id, uncertainIds }
     })
-    setSession(updated)
+    dispatch({ type: 'SET_SESSION', session: updated })
   }
 
   async function toggleFavorite(): Promise<void> {
     if (!current) return
     cancelRapidAdvance()
     const targetId = current.id
-    const next = !favorite
+    const nextVal = !state.favorite
     try {
-      await invoke({ method: 'favorite.set', params: { questionId: targetId, favorite: next } })
-      if (currentQuestionIdRef.current === targetId) setFavorite(next)
+      await invoke({ method: 'favorite.set', params: { questionId: targetId, favorite: nextVal } })
+      if (currentQuestionIdRef.current === targetId) {
+        dispatch({ type: 'SET_FAVORITE', favorite: nextVal })
+      }
     } catch (cause) {
       if (currentQuestionIdRef.current === targetId) {
-        setError(cause instanceof Error ? cause.message : '收藏操作失败')
+        dispatch({
+          type: 'SET_ERROR',
+          error: cause instanceof Error ? cause.message : '收藏操作失败'
+        })
       }
     }
   }
 
   async function submit(overrideAnswer?: string[]): Promise<void> {
-    if (!current || loading) return
-    const answer = current.type === 'essay' ? [essayAnswer.trim()] : (overrideAnswer ?? selected)
+    if (!current || state.loading) return
+    const answer =
+      current.type === 'essay' ? [state.essayAnswer.trim()] : (overrideAnswer ?? state.selected)
     if (!answer[0]) {
-      setError('请先填写或选择答案')
+      dispatch({ type: 'SET_ERROR', error: '请先填写或选择答案' })
       return
     }
     const submittedQuestionId = current.id
-    const submittedSessionId = session?.id ?? ''
+    const submittedSessionId = state.session?.id ?? ''
     void triggerHaptic('submit', useAppStore.getState().data?.settings.hapticsEnabled ?? true)
-    setLoading(true)
-    setError('')
-    window.clearTimeout(rapidAdvanceTimerRef.current)
-    setRapidAdvancePending(false)
+    dispatch({ type: 'SET_LOADING', loading: true })
+    dispatch({ type: 'SET_ERROR', error: '' })
+    cancelRapidAdvance()
     try {
       const response = await invoke<AttemptResult>({
         method: 'attempt.submit',
@@ -690,46 +571,38 @@ export function Trainer({
           answer,
           durationSeconds: Math.round((Date.now() - startedAt.current) / 1000),
           mode: review ? 'review' : 'practice',
-          sessionId: session?.id,
-          wrongCause
+          sessionId: state.session?.id,
+          wrongCause: state.wrongCause
         }
       })
       void refreshDashboard()
       if (review) onReviewMutated?.()
       if (activeSessionIdRef.current !== submittedSessionId) return
-      const updatedResults = [
-        ...sessionResults.filter((item) => item.questionId !== submittedQuestionId),
-        { questionId: submittedQuestionId, result: response, answer }
-      ]
-      setSessionResults((prev) => [
-        ...prev.filter((item) => item.questionId !== submittedQuestionId),
-        { questionId: submittedQuestionId, result: response, answer }
-      ])
-      if (feedbackMode === 'summary') {
+      const record: SessionResult = { questionId: submittedQuestionId, result: response, answer }
+      const updatedResults = mergeSessionResult(state.sessionResults, record)
+      const isImmediateCurrent =
+        filter.feedbackMode !== 'summary' && currentQuestionIdRef.current === submittedQuestionId
+      dispatch({
+        type: 'RECORD_ATTEMPT',
+        record,
+        immediateResult: isImmediateCurrent ? response : undefined
+      })
+      if (filter.feedbackMode === 'summary') {
         const answeredIds = new Set(updatedResults.map((item) => item.questionId))
-        let nextUnanswered = -1
-        for (let offset = 1; offset <= questions.length; offset += 1) {
-          const candidate = (index + offset) % questions.length
-          const candidateQuestion = questions[candidate]
-          if (candidateQuestion && !answeredIds.has(candidateQuestion.id)) {
-            nextUnanswered = candidate
-            break
-          }
-        }
+        const nextUnanswered = findNextUnansweredIndex(state.questions, answeredIds, state.index)
         if (nextUnanswered === -1) {
-          if (session)
-            await invoke({ method: 'practice.session.complete', params: { id: session.id } })
-          setSummaryComplete(true)
+          if (state.session)
+            await invoke({ method: 'practice.session.complete', params: { id: state.session.id } })
+          dispatch({ type: 'SET_SUMMARY_COMPLETE', complete: true })
         } else if (currentQuestionIdRef.current === submittedQuestionId) {
           await jumpTo(nextUnanswered, updatedResults)
         }
-      } else if (currentQuestionIdRef.current === submittedQuestionId) {
-        setResult(response)
-        if (rapidMode && !review && response.correct && index + 1 < questions.length) {
-          setRapidAdvancePending(true)
-          const currentIdxSnapshot = index
+      } else if (isImmediateCurrent) {
+        if (rapidMode && !review && response.correct && state.index + 1 < state.questions.length) {
+          dispatch({ type: 'SET_RAPID_ADVANCE_PENDING', pending: true })
+          const currentIdxSnapshot = state.index
           rapidAdvanceTimerRef.current = window.setTimeout(() => {
-            setRapidAdvancePending(false)
+            dispatch({ type: 'SET_RAPID_ADVANCE_PENDING', pending: false })
             if (currentQuestionIdRef.current === submittedQuestionId) {
               void jumpTo(currentIdxSnapshot + 1, updatedResults)
             }
@@ -741,108 +614,86 @@ export function Trainer({
         })
           .then((similarList) => {
             if (currentQuestionIdRef.current === submittedQuestionId) {
-              setSimilar(similarList)
+              dispatch({ type: 'SET_SIMILAR', similar: similarList })
             }
           })
-          .catch(() => {
-            // 相似题推荐失败不阻塞交题主流程
-          })
+          .catch(() => {})
       }
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : '提交失败'
       if (currentQuestionIdRef.current === submittedQuestionId) {
-        setError(msg)
+        dispatch({ type: 'SET_ERROR', error: msg })
       } else {
         showToast(`上一题提交失败：${msg}`)
       }
     } finally {
-      setLoading(false)
+      dispatch({ type: 'SET_LOADING', loading: false })
     }
-  }
-
-  function resetQuestionState(): void {
-    aiStreamCancelRef.current?.()
-    aiStreamCancelRef.current = null
-    window.clearTimeout(rapidAdvanceTimerRef.current)
-    setRapidAdvancePending(false)
-    setAiBusy(false)
-    setSelected([])
-    setEssayAnswer('')
-    setResult(undefined)
-    setWrongCause('')
-    setReviewFeedback('normal')
-    setSimilar([])
-    setAiExplanation('')
-    setNote('')
-    setFavorite(false)
-    setError('')
-    startedAt.current = Date.now()
-    setTimerResetKey((v) => v + 1)
   }
 
   async function jumpTo(
     targetIndex: number,
-    resultsPool: SessionResult[] = sessionResults
+    resultsPool: SessionResult[] = state.sessionResults
   ): Promise<void> {
-    if (targetIndex < 0 || targetIndex >= questions.length) return
-    const target = questions[targetIndex]
+    if (targetIndex < 0 || targetIndex >= state.questions.length) return
+    aiStreamCancelRef.current?.()
+    aiStreamCancelRef.current = null
+    window.clearTimeout(rapidAdvanceTimerRef.current)
+    startedAt.current = Date.now()
+    const target = state.questions[targetIndex]
     const existing = target ? resultsPool.find((item) => item.questionId === target.id) : undefined
-    // 乐观先行切题，避免等待后端持久化期间卡住交互
-    setIndex(targetIndex)
-    resetQuestionState()
-    if (existing && target) {
-      if (target.type === 'essay') setEssayAnswer(existing.answer[0] ?? '')
-      else setSelected(existing.answer)
-      if (feedbackMode === 'immediate') {
-        setResult(existing.result)
-        void invoke<Question[]>({
-          method: 'questions.similar',
-          params: { id: target.id, limit: 3 }
+    dispatch({
+      type: 'JUMP_TO_QUESTION',
+      targetIndex,
+      existing,
+      target,
+      feedbackMode: filter.feedbackMode
+    })
+    if (existing && target && filter.feedbackMode === 'immediate') {
+      void invoke<Question[]>({
+        method: 'questions.similar',
+        params: { id: target.id, limit: 3 }
+      })
+        .then((list) => {
+          if (currentQuestionIdRef.current === target.id) {
+            dispatch({ type: 'SET_SIMILAR', similar: list })
+          }
         })
-          .then((list) => {
-            if (currentQuestionIdRef.current === target.id) setSimilar(list)
-          })
-          .catch(() => {
-            if (currentQuestionIdRef.current === target.id) setSimilar([])
-          })
-      }
+        .catch(() => {
+          if (currentQuestionIdRef.current === target.id) {
+            dispatch({ type: 'SET_SIMILAR', similar: [] })
+          }
+        })
     }
-    if (session) {
+    if (state.session) {
       const seq = (jumpSeqRef.current += 1)
-      const sessionId = session.id
+      const sessionId = state.session.id
       void invoke<PracticeSession>({
         method: 'practice.session.update',
         params: { id: sessionId, currentIndex: targetIndex }
       })
         .then((updated) => {
           if (jumpSeqRef.current === seq && activeSessionIdRef.current === sessionId) {
-            setSession(updated)
+            dispatch({ type: 'SET_SESSION', session: updated })
           }
         })
-        .catch(() => {
-          // 后台同步失败不打断当前做题，下次切题或作答会继续更新进度
-        })
+        .catch(() => {})
     }
   }
 
   async function next(): Promise<void> {
-    if (index + 1 >= questions.length) {
-      if (session) await invoke({ method: 'practice.session.complete', params: { id: session.id } })
+    if (state.index + 1 >= state.questions.length) {
+      if (state.session) {
+        await invoke({ method: 'practice.session.complete', params: { id: state.session.id } })
+      }
       if (review) onReviewMutated?.()
-      setQuestions([])
-      setSession(undefined)
-      setSessionResults([])
-      setEliminatedByQuestion({})
-      setIndex(0)
       setShowFormulaCard(false)
-      setConfigPanelRefreshKey((value) => value + 1)
+      dispatch({ type: 'EXIT_TO_CONFIG' })
       return
     }
-    await jumpTo(index + 1)
+    await jumpTo(state.index + 1)
   }
 
-  /** 手机做题态左上角的「返回」。专项练习回到训练配置：当前这组原样留在服务端，下次进来可以接着练；
-   *  错题复习没有配置面板，回到上一屏（页面被直接打开时没有上一屏，回首页） */
   function exitTraining(): void {
     if (review) {
       if (onExit) {
@@ -850,45 +701,41 @@ export function Trainer({
         return
       }
       if (hasPreviousScreen()) navigate(-1)
-      else navigate('/')
+      else navigate(APP_ROUTES.home)
       return
     }
     aiStreamCancelRef.current?.()
     cancelRapidAdvance()
-    setQuestions([])
-    setSession(undefined)
-    setSessionResults([])
-    setEliminatedByQuestion({})
-    setIndex(0)
     setShowFormulaCard(false)
     setSheetOpen(false)
-    setConfigPanelRefreshKey((value) => value + 1)
-    // 配置面板靠「发现未完成训练」卡片让用户接着练：主动查一次活动会话，不必等下次进入
+    dispatch({ type: 'EXIT_TO_CONFIG' })
     void invoke<PracticeSession | undefined>({
       method: 'practice.session.active',
       params: { mode: 'practice' }
     })
-      .then(setPendingSession)
+      .then((pendingSession) => dispatch({ type: 'SET_PENDING_SESSION', pendingSession }))
       .catch(() => {})
   }
 
   async function saveNote(): Promise<void> {
     if (!current) return
     try {
-      await invoke({ method: 'note.save', params: { questionId: current.id, content: note } })
+      await invoke({ method: 'note.save', params: { questionId: current.id, content: state.note } })
       showToast('笔记已保存')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '笔记保存失败')
+      dispatch({
+        type: 'SET_ERROR',
+        error: cause instanceof Error ? cause.message : '笔记保存失败'
+      })
     }
   }
 
-  async function rateReview(feedback: 'forgot' | 'hard' | 'normal' | 'easy'): Promise<void> {
-    if (!current || !result) return
+  async function rateReview(feedback: ReviewFeedback): Promise<void> {
+    if (!current || !state.result) return
     const targetQuestionId = current.id
-    const baseResult = result
-    window.clearTimeout(rapidAdvanceTimerRef.current)
-    setRapidAdvancePending(false)
-    setReviewFeedback(feedback)
+    const baseResult = state.result
+    cancelRapidAdvance()
+    dispatch({ type: 'SET_REVIEW_FEEDBACK', feedback })
     try {
       const rated = await invoke<{
         nextReviewAt?: string
@@ -910,17 +757,15 @@ export function Trainer({
         mastered: rated.mastered,
         intervalDays: rated.intervalDays
       }
-      if (currentQuestionIdRef.current === targetQuestionId) {
-        setResult(updatedResult)
-      }
-      setSessionResults((prev) =>
-        prev.map((item) =>
-          item.questionId === targetQuestionId ? { ...item, result: updatedResult } : item
-        )
-      )
+      dispatch({
+        type: 'APPLY_REVIEW_RATING',
+        questionId: targetQuestionId,
+        updatedResult,
+        isCurrent: currentQuestionIdRef.current === targetQuestionId
+      })
       void refreshDashboard()
       onReviewMutated?.()
-      const labelMap = {
+      const labelMap: Record<ReviewFeedback, string> = {
         forgot: '已标记重来，1 天后再次巩固',
         hard: `已标记困难，${rated.intervalDays ?? 1} 天后复习`,
         normal: rated.mastered
@@ -933,19 +778,22 @@ export function Trainer({
       showToast(labelMap[feedback])
     } catch (cause) {
       if (currentQuestionIdRef.current === targetQuestionId) {
-        setError(cause instanceof Error ? cause.message : '记忆评级更新失败')
+        dispatch({
+          type: 'SET_ERROR',
+          error: cause instanceof Error ? cause.message : '记忆评级更新失败'
+        })
       }
     }
   }
 
   async function enqueueSingleUncertain(questionId: string): Promise<void> {
-    if (enqueuedIds.includes(questionId)) return
+    if (state.enqueuedIds.includes(questionId)) return
     try {
       const res = await invoke<{ added: number; skipped: number }>({
         method: 'review.enqueue',
         params: { questionIds: [questionId], reason: '蒙对/不确定' }
       })
-      setEnqueuedIds((prev) => (prev.includes(questionId) ? prev : [...prev, questionId]))
+      dispatch({ type: 'MARK_ENQUEUED', questionId })
       void refreshDashboard()
       showToast(res.added > 0 ? '已加入明日间隔复习队列' : '该题已在待复习队列中')
     } catch (cause) {
@@ -954,32 +802,35 @@ export function Trainer({
   }
 
   async function appendSimilarQuestions(items: Question[]): Promise<void> {
-    const existingIds = new Set(questions.map((item) => item.id))
+    const existingIds = new Set(state.questions.map((item) => item.id))
     const toAppend = items.filter((item) => !existingIds.has(item.id))
     if (!toAppend.length) return
     try {
-      if (session) {
-        const updated = await invoke<PracticeSession>({
+      let updatedSession: PracticeSession | undefined
+      if (state.session) {
+        updatedSession = await invoke<PracticeSession>({
           method: 'practice.session.update',
-          params: { id: session.id, appendQuestionIds: toAppend.map((item) => item.id) }
+          params: { id: state.session.id, appendQuestionIds: toAppend.map((item) => item.id) }
         })
-        setSession(updated)
       }
-      setQuestions((prev) => [...prev, ...toAppend])
+      dispatch({ type: 'APPEND_QUESTIONS', items: toAppend, updatedSession })
       showToast(`已将 ${toAppend.length} 道相似题追加到本组末尾`)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '追加相似题失败')
+      dispatch({
+        type: 'SET_ERROR',
+        error: cause instanceof Error ? cause.message : '追加相似题失败'
+      })
     }
   }
 
   async function askAiAboutCurrent(overrideStyle?: WrongQuestionExplainStyle): Promise<void> {
-    if (!current || !result || aiBusy) return
-    const style = overrideStyle ?? aiExplainStyle
+    if (!current || !state.result || state.aiBusy) return
+    const style = overrideStyle ?? state.aiExplainStyle
     const targetQuestionId = current.id
     aiStreamCancelRef.current?.()
-    setAiBusy(true)
-    setAiExplanation('')
-    setError('')
+    dispatch({ type: 'SET_AI_BUSY', busy: true })
+    dispatch({ type: 'SET_AI_EXPLANATION', content: '' })
+    dispatch({ type: 'SET_ERROR', error: '' })
     try {
       const handle = streamAiAsk(
         {
@@ -1004,84 +855,84 @@ export function Trainer({
                   stem: current.stem,
                   options: current.options
                 },
-                studentAnswer: selected.length ? selected : essayAnswer,
-                referenceAnswer: result.expected,
-                referenceExplanation: result.explanation
+                studentAnswer: state.selected.length ? state.selected : state.essayAnswer,
+                referenceAnswer: state.result.expected,
+                referenceExplanation: state.result.explanation
               })
             }
           ]
         },
         (accumulated) => {
           if (currentQuestionIdRef.current === targetQuestionId) {
-            setAiExplanation(accumulated)
+            dispatch({ type: 'SET_AI_EXPLANATION', content: accumulated })
           }
         }
       )
       aiStreamCancelRef.current = handle.cancel
       const response = await handle.promise
       if (currentQuestionIdRef.current === targetQuestionId) {
-        setAiExplanation(
-          response.aborted && response.content.trim()
-            ? `${response.content}\n\n*(已停止生成)*`
-            : response.content
-        )
+        dispatch({
+          type: 'SET_AI_EXPLANATION',
+          content:
+            response.aborted && response.content.trim()
+              ? `${response.content}\n\n*(已停止生成)*`
+              : response.content
+        })
       }
     } catch (cause) {
       if (currentQuestionIdRef.current === targetQuestionId) {
-        setError(cause instanceof Error ? cause.message : 'AI 讲解失败')
+        dispatch({
+          type: 'SET_ERROR',
+          error: cause instanceof Error ? cause.message : 'AI 讲解失败'
+        })
       }
     } finally {
       aiStreamCancelRef.current = null
-      setAiBusy(false)
+      dispatch({ type: 'SET_AI_BUSY', busy: false })
     }
   }
 
-  if (loading && !current) return <LoadingState label="正在准备题目" />
+  if (state.loading && !current) return <LoadingState label="正在准备题目" />
 
-  if (summaryComplete) {
+  if (state.summaryComplete) {
     return (
       <SessionSummaryView
-        questions={questions}
-        sessionResults={sessionResults}
-        uncertainIds={session?.uncertainIds ?? []}
-        summaryOnlyWrong={summaryOnlyWrong}
-        onToggleOnlyWrong={() => setSummaryOnlyWrong((v) => !v)}
+        questions={state.questions}
+        sessionResults={state.sessionResults}
+        uncertainIds={state.session?.uncertainIds ?? []}
+        summaryOnlyWrong={state.summaryOnlyWrong}
+        onToggleOnlyWrong={() => dispatch({ type: 'TOGGLE_SUMMARY_ONLY_WRONG' })}
         onRetryWrong={(wrongQuestions) => {
-          setSummaryComplete(false)
-          setSummaryOnlyWrong(false)
+          dispatch({ type: 'RESET_SUMMARY_FLAGS' })
           void startSession({
             mode: 'sequence',
             count: wrongQuestions.length,
-            feedbackMode,
+            feedbackMode: filter.feedbackMode,
             questionIds: wrongQuestions.map((q) => q.id)
           })
         }}
         onBackToConfig={() => {
-          setSummaryComplete(false)
-          setSummaryOnlyWrong(false)
-          setQuestions([])
-          setSession(undefined)
-          setSessionResults([])
           setShowFormulaCard(false)
-          setConfigPanelRefreshKey((value) => value + 1)
+          dispatch({ type: 'EXIT_TO_CONFIG', clearSummary: true })
         }}
       />
     )
   }
 
-  if (!questions.length) {
-    if (pendingSession) {
+  if (!state.questions.length) {
+    if (state.pendingSession) {
+      const pending = state.pendingSession
       return (
         <Section
           title="发现未完成训练"
-          description={`上次停在第 ${pendingSession.currentIndex + 1}/${pendingSession.questionIds.length} 题，题目快照已保留。`}
+          description={`上次停在第 ${pending.currentIndex + 1}/${pending.questionIds.length} 题，题目快照已保留。`}
         >
           <div className="button-row">
             <Button
               appearance="primary"
               onClick={() => {
-                restoreSession(pendingSession)
-                void reloadSessionResults(pendingSession)
+                restoreSession(pending)
+                void reloadSessionResults(pending)
               }}
             >
               继续上次训练
@@ -1091,10 +942,10 @@ export function Trainer({
         </Section>
       )
     }
-    if (review)
+    if (review) {
       return (
         <>
-          {error && <ErrorState message={error} />}
+          {state.error && <ErrorState message={state.error} />}
           <EmptyState
             title="今天没有到期错题"
             description="答错后次日进入复习，反馈等级会调整下次间隔，稳定答对后标记为掌握。"
@@ -1105,125 +956,104 @@ export function Trainer({
           />
         </>
       )
+    }
     const clearFilterError = (): void => {
-      if (error) setError('')
+      if (state.error) dispatch({ type: 'SET_ERROR', error: '' })
     }
     return (
       <PracticeFilterPanel
-        error={error}
-        mode={mode}
-        onModeChange={setMode}
-        subject={subject}
+        error={state.error}
+        mode={filter.mode}
+        onModeChange={(mode) => dispatchFilter({ type: 'SET_MODE', mode })}
+        subject={filter.subject}
         onSubjectChange={(nextSubject) => {
-          // 切科目时联动清空旧科目维度的残余筛选，避免「申论科目 + 行测模块」这类矛盾组合
           clearFilterError()
-          setSubject(nextSubject)
-          setCategory('')
-          setYear('')
-          setRegion('')
-          setPaper('')
+          dispatchFilter({ type: 'SET_SUBJECT', subject: nextSubject })
         }}
-        category={category}
+        category={filter.category}
         onCategoryChange={(nextCategory) => {
           clearFilterError()
-          setCategory(nextCategory)
-          if (
-            isDataAnalysisCategory(nextCategory) &&
-            !onlyWrong &&
-            !onlyFavorite &&
-            !onlyUnattempted &&
-            !difficulty &&
-            !keyword.trim()
-          ) {
-            setCount((prev) => snapDataAnalysisCount(prev))
-          }
+          dispatchFilter({ type: 'SET_CATEGORY', category: nextCategory })
         }}
-        categories={withCurrentCategoryOption(categories, category)}
+        categories={withCurrentCategoryOption(categories, filter.category)}
         categoriesLoaded={categoriesLoaded}
-        difficulty={difficulty}
+        difficulty={filter.difficulty}
         onDifficultyChange={(nextDifficulty) => {
           clearFilterError()
-          setDifficulty(nextDifficulty)
+          dispatchFilter({ type: 'SET_DIFFICULTY', difficulty: nextDifficulty })
         }}
-        feedbackMode={feedbackMode}
-        onFeedbackModeChange={setFeedbackMode}
-        keyword={keyword}
+        feedbackMode={filter.feedbackMode}
+        onFeedbackModeChange={(feedbackMode) =>
+          dispatchFilter({ type: 'SET_FEEDBACK_MODE', feedbackMode })
+        }
+        keyword={filter.keyword}
         onKeywordChange={(nextKeyword) => {
           clearFilterError()
-          setKeyword(nextKeyword)
+          dispatchFilter({ type: 'SET_KEYWORD', keyword: nextKeyword })
         }}
-        year={year}
+        year={filter.year}
         onYearChange={(nextYear) => {
           clearFilterError()
-          setYear(nextYear)
+          dispatchFilter({ type: 'SET_YEAR', year: nextYear })
         }}
         facets={facets}
-        region={region}
-        paper={paper}
+        region={filter.region}
+        paper={filter.paper}
         onRegionOrPaperChange={(nextRegion, nextPaper) => {
           clearFilterError()
-          setRegion(nextRegion)
-          if (!review) writeStoredRegion('tizhou:practice-region', nextRegion)
-          if (nextPaper !== undefined) setPaper(nextPaper)
+          dispatchFilter({ type: 'SET_REGION_OR_PAPER', region: nextRegion, paper: nextPaper })
+          if (!review) writeStoredRegion(STORAGE_KEYS.practiceRegion, nextRegion)
         }}
         onPaperChange={(nextPaper) => {
           clearFilterError()
-          setPaper(nextPaper)
+          dispatchFilter({ type: 'SET_PAPER', paper: nextPaper })
         }}
-        count={count}
-        onCountChange={setCount}
-        onlyUnattempted={onlyUnattempted}
+        count={filter.count}
+        onCountChange={(count) => dispatchFilter({ type: 'SET_COUNT', count })}
+        onlyUnattempted={filter.onlyUnattempted}
         onOnlyUnattemptedChange={(checked) => {
           clearFilterError()
-          setOnlyUnattempted(checked)
-          if (checked) setOnlyWrong(false)
+          dispatchFilter({ type: 'SET_ONLY_UNATTEMPTED', checked })
         }}
-        onlyWrong={onlyWrong}
+        onlyWrong={filter.onlyWrong}
         onOnlyWrongChange={(checked) => {
           clearFilterError()
-          setOnlyWrong(checked)
-          if (checked) setOnlyUnattempted(false)
-          else {
-            setWrongCauseFilter('')
-            setMinWrongCount(undefined)
-          }
+          dispatchFilter({ type: 'SET_ONLY_WRONG', checked })
         }}
-        wrongCauseFilter={onlyWrong ? wrongCauseFilter : ''}
+        wrongCauseFilter={filter.onlyWrong ? filter.wrongCauseFilter : ''}
         onClearWrongCauseFilter={() => {
           clearFilterError()
-          setWrongCauseFilter('')
+          dispatchFilter({ type: 'CLEAR_WRONG_CAUSE' })
         }}
-        minWrongCount={onlyWrong ? minWrongCount : undefined}
+        minWrongCount={filter.onlyWrong ? filter.minWrongCount : undefined}
         onClearMinWrongCount={() => {
           clearFilterError()
-          setMinWrongCount(undefined)
+          dispatchFilter({ type: 'CLEAR_MIN_WRONG_COUNT' })
         }}
-        onlyFavorite={onlyFavorite}
+        onlyFavorite={filter.onlyFavorite}
         onOnlyFavoriteChange={(checked) => {
           clearFilterError()
-          setOnlyFavorite(checked)
+          dispatchFilter({ type: 'SET_ONLY_FAVORITE', checked })
         }}
         onStart={() => void startSession()}
       />
     )
   }
 
-  if (!current)
+  if (!current) {
     return (
       <EmptyState
         title="题目快照不可用"
         description="该会话可能损坏，请放弃后重新生成。"
         actionLabel="返回配置"
-        onAction={() => {
-          setQuestions([])
-          setConfigPanelRefreshKey((value) => value + 1)
-        }}
+        onAction={() => dispatch({ type: 'EXIT_TO_CONFIG' })}
       />
     )
+  }
 
-  const uncertain = session?.uncertainIds.includes(current.id) ?? false
-  const answeredMap = new Map(sessionResults.map((item) => [item.questionId, item]))
-  const locked = Boolean(result || currentRecord)
+  const uncertain = state.session?.uncertainIds.includes(current.id) ?? false
+  const answeredMap = new Map(state.sessionResults.map((item) => [item.questionId, item]))
+  const locked = Boolean(state.result || currentRecord)
   const typeLabel =
     current.type === 'single'
       ? '单选题'
@@ -1232,52 +1062,22 @@ export function Trainer({
         : current.type === 'judge'
           ? '判断题'
           : '主观题'
-
-  // 识别同材料连题组（同模块且归一化材料一致，避免历史 groupId 碰撞跨模块/跨材料混组），在左栏提供小题快切条
-  const siblingIndices: number[] = []
-  if (current.material) {
-    questions.forEach((q, qIdx) => {
-      if (isSameMaterialGroup(current, q)) siblingIndices.push(qIdx)
-    })
-  }
-  // 移动端长材料改走 MobileMaterialSheet 抽屉，不做左右分栏
-  const useSplit = Boolean(current.material && materialSplit) && !mobile
-  const sharedMaterialKey =
-    siblingIndices.length > 1 ? `mat-group:${questions[siblingIndices[0]!]!.id}` : `q:${current.id}`
-  // questions.update 只在可编辑的本地 Markdown 库可用：网页端与只读公共题库隐藏就地勘误入口
+  const siblingIndices = findTrainerSiblingIndices(state.questions, current)
+  const sharedMaterialKey = buildTrainerMaterialKey(state.questions, current, siblingIndices)
   const canEditQuestion = Boolean(
     getCapabilities().localVault && !vault?.isBuiltin && !vault?.readOnly && current.filePath
   )
-  // 速查卡是行测模块公式卡，对申论主观题无意义：申论题不展示入口与面板
   const formulaCardAvailable = current.subject !== 'shenlun'
-  // 「第 N 问」切换按钮：桌面端嵌在材料头部，移动端传给 MobileMaterialSheet 的 tabs
-  const siblingTabButtons = siblingIndices.map((qIdx, order) => {
-    const sib = questions[qIdx]!
-    const sibRec = answeredMap.get(sib.id)
-    return (
-      <button
-        key={sib.id}
-        type="button"
-        disabled={loading}
-        className={`material-sibling-tab${qIdx === index ? ' is-active' : ''}${sibRec ? (sibRec.result.correct ? ' is-correct' : ' is-wrong') : ''}`}
-        onClick={() => void jumpTo(qIdx)}
-      >
-        第 {order + 1} 问
-      </button>
-    )
-  })
 
   return (
     <div className="question-shell">
-      {/* 手机做题态：页头、进度行、元数据标签与工具条换成一行吸顶栏，其余开关收进「Aa」面板。
-          它放在题壳的最外层而不是卡片里：滚动到下方的笔记、错因时也一直吸在顶部 */}
       {mobile && (
         <TrainerMobileTopBar
           review={review}
-          index={index}
-          total={questions.length}
+          index={state.index}
+          total={state.questions.length}
           currentId={current.id}
-          timerResetKey={timerResetKey}
+          timerResetKey={state.timerResetKey}
           startedAtRef={startedAt}
           locked={locked}
           showTimer={showTimer}
@@ -1305,311 +1105,125 @@ export function Trainer({
           onHighlightColorChange={setHighlightColor}
         />
       )}
-      <Section className="question-card">
-        {error && <ErrorState message={error} />}
-        {/* 手机做题态的元数据压成一行小字；教材来源与试卷名挪到解析区底部 */}
-        {mobile && (
-          <div className="q-meta">
-            <span className="q-meta-text">
-              {[
-                typeLabel,
-                current.category,
-                [current.year, current.region].filter(Boolean).join(' ')
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </span>
-            {uncertain && <span className="pill warning">待复查</span>}
-            {rapidAdvancePending && <span className="pill is-rapid-next">即将下一题</span>}
-          </div>
-        )}
-        {!mobile && (
-          <TrainerDesktopHeader
-            review={review}
-            index={index}
-            total={questions.length}
-            current={current}
-            typeLabel={typeLabel}
-            uncertain={uncertain}
-            rapidAdvancePending={rapidAdvancePending}
-            locked={locked}
-            startedAtRef={startedAt}
-            timerResetKey={timerResetKey}
-            showTimer={showTimer}
-            materialSplit={materialSplit}
-            rapidMode={rapidMode}
-            formulaCardAvailable={formulaCardAvailable}
-            showFormulaCard={showFormulaCard}
-            showScratchpad={showScratchpad}
-            canEditQuestion={canEditQuestion}
-            vault={vault}
-            zenMode={zenMode}
-            reading={reading}
-            onToggleTimer={toggleTimerVisibility}
-            onExit={exitTraining}
-            onToggleMaterialSplit={() => setMaterialSplit((value) => !value)}
-            onToggleRapidMode={() => {
-              cancelRapidAdvance()
-              setRapidMode((value) => !value)
-            }}
-            onToggleFormulaCard={() => setShowFormulaCard((value) => !value)}
-            onToggleScratchpad={() => setShowScratchpad((value) => !value)}
-            onOpenEdit={() => {
-              cancelRapidAdvance()
-              setEditOpen(true)
-            }}
-            onOpenFeedback={() => {
-              cancelRapidAdvance()
-              setFeedbackOpen(true)
-            }}
-            onToggleZenMode={toggleZenMode}
-          />
-        )}
-        {formulaCardAvailable && showFormulaCard && (
-          <FormulaCheatCard category={current.category} />
-        )}
-        <div
-          ref={reading.surfaceRef}
-          className={`question-reading-surface${useSplit ? ' material-split-layout' : ''}`}
-          data-reading-font={reading.typography.font}
-          style={reading.surfaceStyle}
-        >
-          {current.material && mobile ? (
-            // 移动端：长材料收进吸顶面板，展开后在题目上方滚动阅读，不把题干和选项推远
-            <MobileMaterialSheet
-              open={materialOpen}
-              onOpenChange={setMaterialOpen}
-              tabs={
-                siblingIndices.length > 1 ? (
-                  <div className="material-sibling-tabs">{siblingTabButtons}</div>
-                ) : undefined
-              }
-            >
-              <HighlightableMaterial
-                promptId={sharedMaterialKey}
-                content={current.material}
-                sourceFilePath={current.filePath}
-                storagePrefix="tizhou:xingce-highlights:"
-                preset="xingce"
-                variant="embedded"
-                toolbar="external"
-                brushOn={brushOn}
-                activeColor={highlightColor}
-              />
-            </MobileMaterialSheet>
-          ) : (
-            current.material && (
-              <div className={useSplit ? 'material-split-left' : 'answer-panel'}>
-                <HighlightableMaterial
-                  promptId={sharedMaterialKey}
-                  content={current.material}
-                  sourceFilePath={current.filePath}
-                  storagePrefix="tizhou:xingce-highlights:"
-                  preset="xingce"
-                  variant="embedded"
-                  headerLeft={
-                    <div className="material-split-inline-head">
-                      <strong>给定材料</strong>
-                      {siblingIndices.length > 1 && (
-                        <div className="material-sibling-tabs">{siblingTabButtons}</div>
-                      )}
-                    </div>
-                  }
-                />
-              </div>
-            )
-          )}
-          <div className="material-split-right">
-            {!current.material && current.subject === 'xingce' ? (
-              <HighlightableMaterial
-                promptId={`stem:${current.id}`}
-                content={current.stem}
-                sourceFilePath={current.filePath}
-                storagePrefix="tizhou:xingce-highlights:"
-                preset="xingce"
-                variant="inline"
-                toolbar={mobile ? 'external' : 'inline'}
-                brushOn={mobile ? brushOn : undefined}
-                activeColor={mobile ? highlightColor : undefined}
-              />
-            ) : (
-              <MarkdownContent
-                className="question-stem"
-                content={current.stem}
-                sourceFilePath={current.filePath}
-              />
-            )}
-            {current.type === 'essay' || current.subject === 'shenlun' ? (
-              <>
-                <div
-                  className="answer-panel"
-                  style={{
-                    marginBottom: 12,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    flexWrap: 'wrap'
-                  }}
-                >
-                  <span className="muted">
-                    申论主观题推荐使用专页作答（含方格纸、材料分块高亮与 AI
-                    批改）；在此提交将保存至草稿箱，不会按客观题判错。
-                  </span>
-                  <Button
-                    size="small"
-                    appearance="primary"
-                    onClick={() =>
-                      navigate(`/shenlun-solution?promptId=${encodeURIComponent(current.id)}`)
-                    }
-                  >
-                    前往申论专页作答
-                  </Button>
-                </div>
-                <Textarea
-                  resize="vertical"
-                  rows={8}
-                  value={essayAnswer}
-                  onChange={(_, data) => setEssayAnswer(data.value)}
-                  placeholder="写下你的作答要点（提交后自动存入申论草稿箱）"
-                  disabled={locked}
-                />
-              </>
-            ) : (
-              <QuestionOptionList
-                options={current.options}
-                selected={selected}
-                sourceFilePath={current.filePath}
-                correctKeys={result ? current.answer : undefined}
-                eliminatedKeys={currentEliminated}
-                disabled={locked}
-                onSelect={choose}
-                onToggleEliminate={toggleEliminate}
-              />
-            )}
-            {result && (
-              <TrainerAnswerPanel
-                current={current}
-                result={result}
-                review={review}
-                mobile={mobile}
-                uncertain={uncertain}
-                reviewFeedback={reviewFeedback}
-                enqueued={enqueuedIds.includes(current.id)}
-                onRateReview={(feedback) => void rateReview(feedback)}
-                onEnqueueUncertain={(questionId) => void enqueueSingleUncertain(questionId)}
-                onOpenShenlun={(questionId) =>
-                  navigate(`/shenlun-solution?promptId=${encodeURIComponent(questionId)}`)
-                }
-              />
-            )}
-          </div>
-        </div>
-        <div className="question-footer">
-          <div className="button-row">
-            {index > 0 && (
-              <Button
-                appearance="subtle"
-                icon={<ArrowLeftIcon />}
-                disabled={loading}
-                onClick={() => void jumpTo(index - 1)}
-              >
-                上一题
-              </Button>
-            )}
-            <Button
-              appearance={favorite ? 'secondary' : 'subtle'}
-              icon={<BookmarkSimpleIcon weight={favorite ? 'fill' : undefined} />}
-              onClick={() => void toggleFavorite()}
-            >
-              {favorite ? '已收藏，点击取消' : '收藏'}
-            </Button>
-            <Button
-              appearance={uncertain ? 'secondary' : 'subtle'}
-              icon={<FlagIcon />}
-              onClick={() => void toggleUncertain()}
-            >
-              {uncertain ? '取消待查' : '不确定'}
-            </Button>
-            {mobile && !getCapabilities().localVault && Boolean(getTransport().feedback) && (
-              <Button
-                appearance="subtle"
-                icon={<WarningCircleIcon />}
-                onClick={() => {
-                  cancelRapidAdvance()
-                  setFeedbackOpen(true)
-                }}
-              >
-                反馈
-              </Button>
-            )}
-          </div>
-          {/* 移动端提交 / 下一题挪进贴底操作栏（trainer-primary），避免页脚双份主按钮 */}
-          {!mobile &&
-            (locked ? (
-              <Button appearance="primary" icon={<SkipForwardIcon />} onClick={() => void next()}>
-                {index + 1 >= questions.length ? '完成本组' : '下一题'}
-              </Button>
-            ) : (
-              <Button
-                appearance="primary"
-                icon={<CheckIcon />}
-                onClick={() => void submit()}
-                disabled={loading}
-              >
-                提交答案
-              </Button>
-            ))}
-        </div>
-        <div className="shortcut-hint">
-          快捷键：A–D / 1–4 选答案 · Enter 提交 · N 下一题 · U 标待查 · S 草稿纸 · Alt+Z 专注 · ?
-          全部快捷键
-        </div>
-      </Section>
-      <TrainerSidebar
-        questions={questions}
-        index={index}
+      <TrainerQuestionWorkspace
+        review={review}
+        mobile={mobile}
+        index={state.index}
+        questions={state.questions}
         current={current}
-        session={session}
-        sessionResults={sessionResults}
+        typeLabel={typeLabel}
+        error={state.error}
+        loading={state.loading}
+        locked={locked}
+        uncertain={uncertain}
+        favorite={state.favorite}
+        rapidAdvancePending={state.rapidAdvancePending}
+        startedAtRef={startedAt}
+        timerResetKey={state.timerResetKey}
+        showTimer={showTimer}
+        materialSplit={materialSplit}
+        materialOpen={materialOpen}
+        rapidMode={rapidMode}
+        formulaCardAvailable={formulaCardAvailable}
+        showFormulaCard={showFormulaCard}
+        showScratchpad={showScratchpad}
+        canEditQuestion={canEditQuestion}
+        vault={vault}
+        zenMode={zenMode}
+        brushOn={brushOn}
+        highlightColor={highlightColor}
+        reading={reading}
+        siblingIndices={siblingIndices}
+        sharedMaterialKey={sharedMaterialKey}
         answeredMap={answeredMap}
-        feedbackMode={feedbackMode}
-        loading={loading}
-        result={result}
+        selected={state.selected}
+        essayAnswer={state.essayAnswer}
+        currentEliminated={currentEliminated}
+        result={state.result}
+        reviewFeedback={state.reviewFeedback}
+        enqueued={state.enqueuedIds.includes(current.id)}
+        onToggleTimer={toggleTimerVisibility}
+        onExit={exitTraining}
+        onToggleMaterialSplit={() => setMaterialSplit((value) => !value)}
+        onMaterialOpenChange={setMaterialOpen}
+        onToggleRapidMode={() => {
+          cancelRapidAdvance()
+          setRapidMode((value) => !value)
+        }}
+        onToggleFormulaCard={() => setShowFormulaCard((value) => !value)}
+        onToggleScratchpad={() => setShowScratchpad((value) => !value)}
+        onOpenEdit={() => {
+          cancelRapidAdvance()
+          setEditOpen(true)
+        }}
+        onOpenFeedback={() => {
+          cancelRapidAdvance()
+          setFeedbackOpen(true)
+        }}
+        onToggleZenMode={toggleZenMode}
+        onJumpTo={(qIdx) => void jumpTo(qIdx)}
+        onOpenShenlun={(questionId) =>
+          navigate(`${APP_ROUTES.shenlunSolution}?promptId=${encodeURIComponent(questionId)}`)
+        }
+        onEssayAnswerChange={(value) => dispatch({ type: 'SET_ESSAY_ANSWER', value })}
+        onChooseOption={choose}
+        onToggleEliminate={toggleEliminate}
+        onRateReview={(feedback) => void rateReview(feedback)}
+        onEnqueueUncertain={(questionId) => void enqueueSingleUncertain(questionId)}
+        onToggleFavorite={() => void toggleFavorite()}
+        onToggleUncertain={() => void toggleUncertain()}
+        onSubmit={() => void submit()}
+        onNext={() => void next()}
+      />
+      <TrainerSidebar
+        questions={state.questions}
+        index={state.index}
+        current={current}
+        session={state.session}
+        sessionResults={state.sessionResults}
+        answeredMap={answeredMap}
+        feedbackMode={filter.feedbackMode}
+        loading={state.loading}
+        result={state.result}
         currentRecord={currentRecord}
         review={review}
-        wrongCause={wrongCause}
+        wrongCause={state.wrongCause}
         onWrongCauseChange={(nextCause, isWrongSubmitted) => {
           cancelRapidAdvance()
-          setWrongCause(nextCause)
+          dispatch({ type: 'SET_WRONG_CAUSE', wrongCause: nextCause })
           if (current && isWrongSubmitted) {
             void invoke({
               method: 'wrongQuestion.setCause',
               params: { questionId: current.id, wrongCause: nextCause }
             })
               .then(() => showToast('错因标注已更新'))
-              .catch((cause) => setError(cause instanceof Error ? cause.message : '错因更新失败'))
+              .catch((cause) =>
+                dispatch({
+                  type: 'SET_ERROR',
+                  error: cause instanceof Error ? cause.message : '错因更新失败'
+                })
+              )
           }
         }}
-        note={note}
+        note={state.note}
         onNoteChange={(nextNote) => {
           cancelRapidAdvance()
-          setNote(nextNote)
+          dispatch({ type: 'SET_NOTE', note: nextNote })
         }}
         onSaveNote={() => {
           cancelRapidAdvance()
           void saveNote()
         }}
-        similar={similar}
+        similar={state.similar}
         onAppendSimilar={(items) => void appendSimilarQuestions(items)}
         aiCanAsk={ai.hasApiKey || ai.provider === 'ollama' || ai.provider === 'lmstudio'}
-        aiExplainStyle={aiExplainStyle}
-        onAiExplainStyleChange={(nextStyle) => {
+        aiExplainStyle={state.aiExplainStyle}
+        onAiExplainStyleChange={(style) => {
           cancelRapidAdvance()
-          setAiExplainStyle(nextStyle)
+          dispatch({ type: 'SET_AI_EXPLAIN_STYLE', style })
         }}
-        aiExplanation={aiExplanation}
-        aiBusy={aiBusy}
+        aiExplanation={state.aiExplanation}
+        aiBusy={state.aiBusy}
         onAskAi={(style) => {
           cancelRapidAdvance()
           void askAiAboutCurrent(style)
@@ -1617,7 +1231,7 @@ export function Trainer({
         onCancelAi={() => aiStreamCancelRef.current?.()}
         onNavigateToAi={(questionId, style) =>
           navigate(
-            `/ai?questionId=${encodeURIComponent(questionId)}${style === 'socratic' ? '&mode=socratic' : ''}`
+            `${APP_ROUTES.ai}?questionId=${encodeURIComponent(questionId)}${style === 'socratic' ? '&mode=socratic' : ''}`
           )
         }
         onJumpTo={(questionIndex) => void jumpTo(questionIndex)}
@@ -1625,17 +1239,17 @@ export function Trainer({
       />
       {mobile && (
         <TrainerMobileOverlays
-          questions={questions}
-          index={index}
-          session={session}
-          sessionResults={sessionResults}
+          questions={state.questions}
+          index={state.index}
+          session={state.session}
+          sessionResults={state.sessionResults}
           answeredMap={answeredMap}
-          feedbackMode={feedbackMode}
-          loading={loading}
+          feedbackMode={filter.feedbackMode}
+          loading={state.loading}
           locked={locked}
           review={review}
-          result={result}
-          reviewFeedback={reviewFeedback}
+          result={state.result}
+          reviewFeedback={state.reviewFeedback}
           sheetOpen={sheetOpen}
           onSheetOpenChange={setSheetOpen}
           onRateReview={(feedback) => void rateReview(feedback)}
@@ -1661,48 +1275,7 @@ export function Trainer({
         open={editOpen}
         onClose={() => setEditOpen(false)}
         onSaved={(updated) => {
-          setQuestions((prev) => prev.map((q) => (q.id === updated.id ? updated : q)))
-          setSession((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  questionSnapshots: { ...prev.questionSnapshots, [updated.id]: updated }
-                }
-              : prev
-          )
-          setSessionResults((prev) =>
-            prev.map((item) =>
-              item.questionId === updated.id
-                ? {
-                    ...item,
-                    result: {
-                      ...item.result,
-                      expected: updated.answer,
-                      explanation: updated.explanation,
-                      correct:
-                        updated.type === 'essay'
-                          ? item.result.correct
-                          : isAnswerCorrect(updated.answer, item.answer, { requireNonEmpty: true })
-                    }
-                  }
-                : item
-            )
-          )
-          if (result) {
-            setResult((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    expected: updated.answer,
-                    explanation: updated.explanation,
-                    correct:
-                      updated.type === 'essay'
-                        ? prev.correct
-                        : isAnswerCorrect(updated.answer, selected, { requireNonEmpty: true })
-                  }
-                : prev
-            )
-          }
+          dispatch({ type: 'APPLY_QUESTION_EDIT', updated })
           void refreshVault()
           showToast('勘误已保存并重新索引')
         }}

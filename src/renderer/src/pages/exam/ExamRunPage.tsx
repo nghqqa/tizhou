@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, ProgressBar } from '@fluentui/react-components'
-import { ArrowLeftIcon, ColumnsIcon, FlagIcon } from '@phosphor-icons/react'
+import { Button } from '@fluentui/react-components'
 import type { ExamSession, Question } from '@shared/contracts'
-import { formatShenlunMaterialParagraphs, splitShenlunMaterialBlocks } from '@shared/shenlun'
+import { APP_ROUTES, examResultRoute } from '@shared/routes'
 import {
   XINGCE_MODULE_ORDER,
   formatAnswerPositionLabel,
@@ -16,20 +15,12 @@ import {
   suggestedModuleSeconds
 } from '@shared/study-constants'
 import { formatDate, invoke } from '../../api'
-import { HighlightableMaterial, type HighlightColor } from '../../components/HighlightableMaterial'
-import { MarkdownContent } from '../../components/MarkdownContent'
-import { MobileMaterialSheet } from '../../components/MobileMaterialSheet'
 import {
   QuestionNavigatorGrid,
   buildOrderedModuleIndices
 } from '../../components/QuestionNavigatorGrid'
-import { QuestionOptionList } from '../../components/QuestionOptionList'
-import {
-  ReadingTypographyBar,
-  useReadingTypography
-} from '../../components/ReadingTypographyControl'
+import { useReadingTypography } from '../../components/ReadingTypographyControl'
 import { ScratchpadDrawer } from '../../components/ScratchpadDrawer'
-import { ShenlunAnswerSheet } from '../../components/ShenlunAnswerSheet'
 import {
   ConfirmDialog,
   EmptyState,
@@ -49,39 +40,24 @@ import { useMobileShell } from '../../hooks/useShellMode'
 import { triggerHaptic } from '../../platform/capacitor-bridge'
 import { EssaySaveController, ExamAnswerSaveController } from '../../services/exam-essay-save'
 import { hasOpenModal } from '../../services/shortcuts'
-import { extractWordLimit } from '../../services/study-helpers'
+import { STORAGE_KEYS } from '../../services/storage-keys'
 import { useAppStore } from '../../store'
 import { ShenlunSnippetDrawer } from '../shenlun/ShenlunSnippetDrawer'
 import { ExamDesktopStickyBar, ExamMobileOverlays, ExamMobileTopBar } from './ExamChrome'
+import { ExamQuestionWorkspace } from './ExamQuestionWorkspace'
 import { ExamLastFiveMinutesAlert } from './ExamTimers'
+import {
+  MODULE_ORDER_CODEC,
+  appendShenlunExcerpts,
+  buildExamMaterialKey,
+  computeNextExamAnswer,
+  createInitialExamRunUiState,
+  examRunUiReducer,
+  findExamSiblingIndices,
+  resolveQuestionEssayText,
+  toggleIdInList
+} from './exam-run-state'
 import { EXAM_UNCERTAIN_PREFIX, pruneStaleExamUncertainKeys } from './shared'
-
-const MODULE_ORDER_CODEC = {
-  parse: (raw: string): string[] => {
-    try {
-      const parsed = JSON.parse(raw)
-      if (!Array.isArray(parsed)) return [...XINGCE_MODULE_ORDER]
-      const list = parsed.map(String)
-      // 兼容旧版五大模块存档：自动将独立出来的「政治理论」补齐到「常识判断」之前
-      if (!list.includes('政治理论') && list.includes('常识判断')) {
-        const next = [...list]
-        next.splice(next.indexOf('常识判断'), 0, '政治理论')
-        return next
-      }
-      return list
-    } catch {
-      return [...XINGCE_MODULE_ORDER]
-    }
-  },
-  serialize: (val: string[]): string => JSON.stringify(val)
-}
-
-function isSameExamMaterialGroup(a: Question, b: Question): boolean {
-  const matA = (a.material ?? '').replace(/\r\n?/g, '\n').trim()
-  if (!matA || a.category !== b.category) return false
-  if ((b.material ?? '').replace(/\r\n?/g, '\n').trim() !== matA) return false
-  return !a.groupId || !b.groupId || a.groupId === b.groupId
-}
 
 export function ExamRunPage(): React.JSX.Element {
   const navigate = useNavigate()
@@ -93,44 +69,24 @@ export function ExamRunPage(): React.JSX.Element {
   const [exam, setExam] = useState<ExamSession>()
   const [loading, setLoading] = useState(true)
   const [questions, setQuestions] = useState<Question[]>([])
-  const [index, setIndex] = useState(0)
-  const [error, setError] = useState('')
-  const [confirmOpen, setConfirmOpen] = useState(false)
-  const [abandonOpen, setAbandonOpen] = useState(false)
-  const [abandoning, setAbandoning] = useState(false)
-  const [finishing, setFinishing] = useState(false)
-  const [showScratchpad, setShowScratchpad] = useState(false)
-  const [materialOpen, setMaterialOpen] = useState(false)
-  const [sheetOpen, setSheetOpen] = useState(false)
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'dirty' | 'saving' | 'saved' | 'error'>(
-    'idle'
-  )
-  const [essayText, setEssayText] = useState('')
-  const [saveBlocked, setSaveBlocked] = useState(false)
-  const [uncertainIds, setUncertainIds] = useState<string[]>([])
-  const [eliminatedByQuestion, setEliminatedByQuestion] = useState<Record<string, string[]>>({})
+  const [ui, dispatch] = useReducer(examRunUiReducer, undefined, createInitialExamRunUiState)
   const [materialSplit, setMaterialSplit] = useLocalStorageState<boolean>(
-    'tizhou:exam-material-split',
+    STORAGE_KEYS.examMaterialSplit,
     true,
     BOOLEAN_FLAG_CODEC
   )
   const [moduleOrder, setModuleOrder] = useLocalStorageState<string[]>(
-    'tizhou:exam-module-order',
+    STORAGE_KEYS.examModuleOrder,
     [...XINGCE_MODULE_ORDER],
     MODULE_ORDER_CODEC
   )
-  const [shenlunUseSheet, setShenlunUseSheet] = useState(false)
-  const [shenlunMaterialTab, setShenlunMaterialTab] = useState<'all' | number>('all')
-  const [snippetOpen, setSnippetOpen] = useState(false)
-  // 手机做题态：行测题干与材料的划词开关、荧光笔颜色收在「Aa」面板里
-  const [brushOn, setBrushOn] = useState(false)
-  const [highlightColor, setHighlightColor] = useState<HighlightColor>('yellow')
+  const moduleOrderRef = useRef(moduleOrder)
+  moduleOrderRef.current = moduleOrder
   const [cardAlertEnabled, setCardAlertEnabled] = useLocalStorageState<boolean>(
-    'tizhou:exam-card-alert',
+    STORAGE_KEYS.examCardAlert,
     true,
     BOOLEAN_FLAG_CODEC
   )
-  const [cardAlertDismissed, setCardAlertDismissed] = useState(false)
   const reading = useReadingTypography()
   const essayTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const mountedRef = useRef(true)
@@ -172,7 +128,7 @@ export function ExamRunPage(): React.JSX.Element {
       })
     })
   }
-  // 生产保存控制器：串行化队列 + 失败保留 + 重试 + drain 检查
+  // 主观题保存控制器：串行化队列 + 失败保留 + 重试 + drain 检查
   const saveControllerRef = useRef<EssaySaveController | null>(null)
   if (!saveControllerRef.current && exam) {
     saveControllerRef.current = new EssaySaveController(
@@ -208,7 +164,7 @@ export function ExamRunPage(): React.JSX.Element {
         }
       },
       (status) => {
-        if (mountedRef.current) setSaveStatus(status)
+        if (mountedRef.current) dispatch({ type: 'SET_SAVE_STATUS', saveStatus: status })
       }
     )
   }
@@ -244,31 +200,41 @@ export function ExamRunPage(): React.JSX.Element {
           `${EXAM_UNCERTAIN_PREFIX}${active.id}`,
           null
         )
-        if (Array.isArray(savedUncertain)) setUncertainIds(savedUncertain.map(String))
+        const uncertainIds = Array.isArray(savedUncertain) ? savedUncertain.map(String) : []
         const loadedQuestions = active.questionIds
           .map((id) => active.questionSnapshots[id])
           .filter((item): item is Question => Boolean(item))
         setQuestions(loadedQuestions)
+        let resumeIndex = 0
         if (active.subject === 'xingce') {
-          const orderedGroups = buildOrderedModuleIndices(loadedQuestions, moduleOrder)
+          const orderedGroups = buildOrderedModuleIndices(loadedQuestions, moduleOrderRef.current)
           if (orderedGroups.length > 1) {
             // 断点续答：按个人作答顺序定位到首个未答题，全部已答则落回首模块第 1 题
-            setIndex(
-              resolveExamResumeIndex(
-                orderedGroups.flatMap((group) => group.indices),
-                (questionIdx) => {
-                  const question = loadedQuestions[questionIdx]
-                  return Boolean(
-                    question &&
-                    (active.answers[question.id]?.answer ?? []).some((value) => value.trim())
-                  )
-                }
-              )
+            resumeIndex = resolveExamResumeIndex(
+              orderedGroups.flatMap((group) => group.indices),
+              (questionIdx) => {
+                const question = loadedQuestions[questionIdx]
+                return Boolean(
+                  question &&
+                  (active.answers[question.id]?.answer ?? []).some((value) => value.trim())
+                )
+              }
             )
           }
         }
+        dispatch({
+          type: 'RESTORE_EXAM',
+          index: resumeIndex,
+          uncertainIds,
+          essayText: resolveQuestionEssayText(active, loadedQuestions[resumeIndex])
+        })
       })
-      .catch((cause) => setError(cause instanceof Error ? cause.message : '模考读取失败'))
+      .catch((cause) =>
+        dispatch({
+          type: 'SET_ERROR',
+          error: cause instanceof Error ? cause.message : '模考读取失败'
+        })
+      )
       .finally(() => {
         if (mountedRef.current) setLoading(false)
       })
@@ -293,11 +259,14 @@ export function ExamRunPage(): React.JSX.Element {
   const answered = exam
     ? Object.values(exam.answers).filter((item) => item.answer.some((value) => value.trim())).length
     : 0
-  const current = questions[index]
+  const current = questions[ui.index]
+  const currentId = current?.id
+  const questionsRef = useRef(questions)
+  questionsRef.current = questions
 
   // 切题时结算上一题停留耗时并切换计时锚点；无论是否作答均落盘耗时，确保沉没成本分析覆盖高耗时未答题
   useEffect(() => {
-    const nextId = current?.id
+    const nextId = currentId
     const prevAnchor = timingAnchorRef.current
     const nowMs = Date.now()
     if (prevAnchor && prevAnchor.questionId !== nextId) {
@@ -307,7 +276,7 @@ export function ExamRunPage(): React.JSX.Element {
           (questionDurationsRef.current[prevAnchor.questionId] ?? 0) + delta
         const activeExam = examRef.current
         if (activeExam) {
-          const prevQuestion = questions.find((q) => q.id === prevAnchor.questionId)
+          const prevQuestion = questionsRef.current.find((q) => q.id === prevAnchor.questionId)
           const prevAnswer = activeExam.answers[prevAnchor.questionId]?.answer ?? []
           if (prevQuestion?.type === 'essay') {
             saveControllerRef.current?.enqueueIfIdle(
@@ -326,12 +295,24 @@ export function ExamRunPage(): React.JSX.Element {
       }
     }
     timingAnchorRef.current = nextId ? { questionId: nextId, enteredAt: nowMs } : null
-  }, [current?.id])
+  }, [currentId])
+
+  // 切题时先结算停留耗时，再 flush 上一题未保存主观题内容（controller 已捕获旧题 ID）
+  useEffect(() => {
+    return () => {
+      flushActiveQuestionDuration()
+      if (essayTimerRef.current) {
+        clearTimeout(essayTimerRef.current)
+        essayTimerRef.current = undefined
+      }
+      void saveControllerRef.current?.flushPending()
+    }
+  }, [ui.index])
 
   const currentAnswer =
     current && exam?.answers[current.id]?.answer ? exam.answers[current.id]!.answer : []
-  const currentUncertain = current ? uncertainIds.includes(current.id) : false
-  const currentEliminated = current ? (eliminatedByQuestion[current.id] ?? []) : []
+  const currentUncertain = current ? ui.uncertainIds.includes(current.id) : false
+  const currentEliminated = current ? (ui.eliminatedByQuestion[current.id] ?? []) : []
   const title = useMemo(() => exam?.title ?? '模拟考试', [exam?.title])
 
   const moduleGroups = useMemo(
@@ -346,122 +327,119 @@ export function ExamRunPage(): React.JSX.Element {
         : questions.map((_, idx) => idx),
     [hasMultipleModules, moduleGroups, questions]
   )
-  const currentOrderPos = orderedIndices.indexOf(index)
+  const currentOrderPos = orderedIndices.indexOf(ui.index)
   const prevQuestionIdx = currentOrderPos > 0 ? orderedIndices[currentOrderPos - 1]! : -1
   const nextQuestionIdx =
     currentOrderPos >= 0 && currentOrderPos + 1 < orderedIndices.length
       ? orderedIndices[currentOrderPos + 1]!
       : -1
-  // 非默认作答顺序下顺位与卷面题号不一致，需同时展示两者；默认顺序下保持原展示
   const showAnswerPosition = hasMultipleModules && !isPaperDefaultSequence(orderedIndices)
   const answerPositionLabel = showAnswerPosition
-    ? formatAnswerPositionLabel(resolveAnswerPosition(orderedIndices, index))
+    ? formatAnswerPositionLabel(resolveAnswerPosition(orderedIndices, ui.index))
     : ''
 
-  /** 切换作答顺序预设 / 重置默认序 / 上移下移的统一入口：
-   *  尚未作答且顺序确实变化时，当前题跳到新顺序首模块第 1 题，避免停在原题号而整段跳过前面的题；
-   *  已有作答时保持当前题不动 */
+  function selectQuestion(targetIdx: number): void {
+    if (targetIdx < 0 || targetIdx >= questions.length || targetIdx === ui.index) return
+    const nextQuestion = questions[targetIdx]
+    dispatch({
+      type: 'SELECT_QUESTION',
+      nextIndex: targetIdx,
+      prevQuestion: current,
+      nextQuestion,
+      nextEssayText: resolveQuestionEssayText(examRef.current, nextQuestion)
+    })
+  }
+
   function handleModuleOrderChange(nextOrder: string[]): void {
     const jumpTarget = resolveModuleOrderJumpIndex(
       buildOrderedModuleIndices(questions, nextOrder).flatMap((group) => group.indices),
       { answeredCount: answered, orderChanged: !isSameModuleOrder(moduleOrder, nextOrder) }
     )
     setModuleOrder(nextOrder)
-    if (jumpTarget !== null) setIndex(jumpTarget)
+    if (jumpTarget !== null) selectQuestion(jumpTarget)
   }
 
   function toggleUncertain(): void {
     if (!exam || !current) return
-    setUncertainIds((prev) => {
-      const nextIds = prev.includes(current.id)
-        ? prev.filter((id) => id !== current.id)
-        : [...prev, current.id]
-      writeLocalStorageJson(`${EXAM_UNCERTAIN_PREFIX}${exam.id}`, nextIds)
-      return nextIds
-    })
+    const nextIds = toggleIdInList(ui.uncertainIds, current.id)
+    writeLocalStorageJson(`${EXAM_UNCERTAIN_PREFIX}${exam.id}`, nextIds)
+    dispatch({ type: 'SET_UNCERTAIN_IDS', uncertainIds: nextIds })
   }
 
   function toggleEliminate(key: string, event: React.MouseEvent): void {
     event.preventDefault()
-    // 已选中的选项不进入划除态，避免出现“内部已划除但界面仍显示选中”的无反馈状态
-    if (!current || currentAnswer.includes(key)) return
-    setEliminatedByQuestion((prev) => {
-      const list = prev[current.id] ?? []
-      const nextList = list.includes(key) ? list.filter((item) => item !== key) : [...list, key]
-      return { ...prev, [current.id]: nextList }
+    if (!current) return
+    dispatch({
+      type: 'TOGGLE_ELIMINATE',
+      questionId: current.id,
+      key,
+      currentAnswer
     })
   }
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      const targetEl = event.target as HTMLElement | null
-      if (
-        !current ||
-        confirmOpen ||
-        hasOpenModal() ||
-        targetEl?.isContentEditable ||
-        Boolean(targetEl?.closest('.scratchpad-drawer')) ||
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement ||
-        event.target instanceof HTMLSelectElement ||
-        (event.target instanceof HTMLButtonElement && (event.key === 'Enter' || event.key === ' '))
-      )
-        return
-      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'd') {
-        event.preventDefault()
-        setShowScratchpad((value) => !value)
-        return
-      }
-      if (event.ctrlKey || event.metaKey || event.altKey) return
-      const keyLower = event.key.toLowerCase()
-      if (keyLower === 's') {
-        event.preventDefault()
-        setShowScratchpad((value) => !value)
-        return
-      }
-      if (event.key === 'ArrowLeft' && prevQuestionIdx >= 0) {
-        event.preventDefault()
-        setIndex(prevQuestionIdx)
-        return
-      }
-      if (event.key === 'ArrowRight' && nextQuestionIdx >= 0) {
-        event.preventDefault()
-        setIndex(nextQuestionIdx)
-        return
-      }
-      if (keyLower === 'u') {
-        event.preventDefault()
-        toggleUncertain()
-        return
-      }
-      if (current.type !== 'essay') {
-        const optionIndex = /^[1-8]$/.test(event.key)
-          ? Number(event.key) - 1
-          : /^[a-h]$/i.test(event.key)
-            ? event.key.toUpperCase().charCodeAt(0) - 65
-            : -1
-        const option = current.options[optionIndex]
-        if (option) void choose(option.key)
-      }
+  const onKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  onKeyDownRef.current = (event: KeyboardEvent): void => {
+    const targetEl = event.target as HTMLElement | null
+    if (
+      !current ||
+      ui.confirmOpen ||
+      hasOpenModal() ||
+      targetEl?.isContentEditable ||
+      Boolean(targetEl?.closest('.scratchpad-drawer')) ||
+      event.target instanceof HTMLInputElement ||
+      event.target instanceof HTMLTextAreaElement ||
+      event.target instanceof HTMLSelectElement ||
+      (event.target instanceof HTMLButtonElement && (event.key === 'Enter' || event.key === ' '))
+    )
+      return
+    if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'd') {
+      event.preventDefault()
+      dispatch({ type: 'TOGGLE_SCRATCHPAD' })
+      return
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [current, confirmOpen, prevQuestionIdx, nextQuestionIdx, currentAnswer, exam, uncertainIds])
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const keyLower = event.key.toLowerCase()
+    if (keyLower === 's') {
+      event.preventDefault()
+      dispatch({ type: 'TOGGLE_SCRATCHPAD' })
+      return
+    }
+    if (event.key === 'ArrowLeft' && prevQuestionIdx >= 0) {
+      event.preventDefault()
+      selectQuestion(prevQuestionIdx)
+      return
+    }
+    if (event.key === 'ArrowRight' && nextQuestionIdx >= 0) {
+      event.preventDefault()
+      selectQuestion(nextQuestionIdx)
+      return
+    }
+    if (keyLower === 'u') {
+      event.preventDefault()
+      toggleUncertain()
+      return
+    }
+    if (current.type !== 'essay') {
+      const optionIndex = /^[1-8]$/.test(event.key)
+        ? Number(event.key) - 1
+        : /^[a-h]$/i.test(event.key)
+          ? event.key.toUpperCase().charCodeAt(0) - 65
+          : -1
+      const option = current.options[optionIndex]
+      if (option) void choose(option.key)
+    }
+  }
+
+  useEffect(() => {
+    const listener = (event: KeyboardEvent): void => onKeyDownRef.current(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [])
 
   async function choose(key: string): Promise<void> {
     if (!exam || !current) return
-    if (currentEliminated.includes(key)) {
-      setEliminatedByQuestion((prev) => ({
-        ...prev,
-        [current.id]: (prev[current.id] ?? []).filter((item) => item !== key)
-      }))
-    }
-    const answer =
-      current.type === 'multiple'
-        ? currentAnswer.includes(key)
-          ? currentAnswer.filter((item) => item !== key)
-          : [...currentAnswer, key]
-        : [key]
+    dispatch({ type: 'CLEAR_ELIMINATED_KEY', questionId: current.id, key })
+    const answer = computeNextExamAnswer(current.type, currentAnswer, key)
     const durationSeconds = flushActiveQuestionDuration(current.id)
     // 乐观更新：用户意图立即生效（保存失败不再回滚——回滚会用旧快照覆盖更新的作答）
     setExam({
@@ -471,7 +449,6 @@ export function ExamRunPage(): React.JSX.Element {
         [current.id]: { questionId: current.id, answer, durationSeconds }
       }
     })
-    // 串行化保存队列：同题连续选择自动去重为最新一次，旧响应不会覆盖新状态
     answerSaveRef.current?.save({
       examId: exam.id,
       questionId: current.id,
@@ -482,7 +459,7 @@ export function ExamRunPage(): React.JSX.Element {
   async function finish(): Promise<void> {
     if (!exam || finishingRef.current) return
     finishingRef.current = true
-    setFinishing(true)
+    dispatch({ type: 'SET_FINISHING', finishing: true })
     try {
       // 交卷前结算当前题耗时并同步写入（含未答题耗时）
       if (current) {
@@ -500,20 +477,19 @@ export function ExamRunPage(): React.JSX.Element {
           }
         }
       }
-      // 交卷前 flush pending 并检查保存失败
       if (essayTimerRef.current) {
         clearTimeout(essayTimerRef.current)
         essayTimerRef.current = undefined
       }
-      // 客观题答案：等待全部挂起保存完成；存在失败则阻止交卷并自动重试
       const answerController = answerSaveRef.current
       if (answerController) {
         const failedIds = await answerController.drain()
         if (failedIds.length > 0) {
           answerController.retryAll()
-          setSaveBlocked(true)
-          setError(`有 ${failedIds.length} 题答案尚未保存成功，已自动重试；请稍后再次交卷。`)
-          setConfirmOpen(false)
+          dispatch({
+            type: 'BLOCK_FINISH_ON_SAVE_FAILURE',
+            error: `有 ${failedIds.length} 题答案尚未保存成功，已自动重试；请稍后再次交卷。`
+          })
           return
         }
       }
@@ -522,31 +498,38 @@ export function ExamRunPage(): React.JSX.Element {
         await controller.flushPending()
         const result = await controller.drain()
         if (result.hasFailure) {
-          setSaveBlocked(true)
-          setError('答案保存失败，暂不能交卷。请点击「重试保存」后再次交卷。')
-          setConfirmOpen(false)
+          dispatch({
+            type: 'BLOCK_FINISH_ON_SAVE_FAILURE',
+            error: '答案保存失败，暂不能交卷。请点击「重试保存」后再次交卷。'
+          })
           return
         }
       }
-      setSaveBlocked(false)
-      setConfirmOpen(false)
-      setError('')
+      dispatch({ type: 'SET_SAVE_BLOCKED', blocked: false })
+      dispatch({ type: 'SET_CONFIRM_OPEN', open: false })
+      dispatch({ type: 'SET_ERROR', error: '' })
       void triggerHaptic('submit', useAppStore.getState().data?.settings.hapticsEnabled ?? true)
-      await invoke({ method: 'exam.finish', params: { examId: exam.id, uncertainIds } })
+      await invoke({
+        method: 'exam.finish',
+        params: { examId: exam.id, uncertainIds: ui.uncertainIds }
+      })
       removeLocalStorage(`${EXAM_UNCERTAIN_PREFIX}${exam.id}`)
       await refresh()
-      navigate(`/exam/result/${exam.id}`)
+      navigate(examResultRoute(exam.id))
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '交卷失败')
+      dispatch({
+        type: 'SET_ERROR',
+        error: cause instanceof Error ? cause.message : '交卷失败'
+      })
     } finally {
       finishingRef.current = false
-      setFinishing(false)
+      dispatch({ type: 'SET_FINISHING', finishing: false })
     }
   }
 
   /** 重试失败的保存（同时覆盖客观题与主观题两个保存队列） */
   async function retrySave(): Promise<void> {
-    setError('')
+    dispatch({ type: 'SET_ERROR', error: '' })
     let answerFailed = 0
     const answerController = answerSaveRef.current
     if (answerController && answerController.failedQuestionIds().length > 0) {
@@ -562,16 +545,19 @@ export function ExamRunPage(): React.JSX.Element {
     }
     const totalFailed = answerFailed + essayFailed
     if (totalFailed === 0) {
-      setSaveBlocked(false)
-      if (controller) setSaveStatus('saved')
+      dispatch({ type: 'SET_SAVE_BLOCKED', blocked: false })
+      if (controller) dispatch({ type: 'SET_SAVE_STATUS', saveStatus: 'saved' })
     } else {
-      setError(`仍有 ${totalFailed} 题保存失败，请再次重试。`)
+      dispatch({
+        type: 'SET_ERROR',
+        error: `仍有 ${totalFailed} 题保存失败，请再次重试。`
+      })
     }
   }
 
   /** 主观题 debounce：输入时捕获当前 questionId，600ms 后保存 */
   function scheduleEssaySave(text: string): void {
-    setEssayText(text)
+    dispatch({ type: 'SET_ESSAY_TEXT', essayText: text })
     if (essayTimerRef.current) clearTimeout(essayTimerRef.current)
     const controller = saveControllerRef.current
     if (controller && exam && current) {
@@ -581,46 +567,6 @@ export function ExamRunPage(): React.JSX.Element {
       void saveControllerRef.current?.flushPending()
     }, 600)
   }
-
-  // 切题时先结算停留耗时，再 flush 上一题未保存主观题内容（controller 已捕获旧题 ID）
-  useEffect(() => {
-    return () => {
-      flushActiveQuestionDuration()
-      if (essayTimerRef.current) {
-        clearTimeout(essayTimerRef.current)
-        essayTimerRef.current = undefined
-      }
-      void saveControllerRef.current?.flushPending()
-    }
-  }, [index])
-
-  // 加载当前题的已有主观题答案
-  useEffect(() => {
-    if (current?.type === 'essay') {
-      setEssayText(currentAnswer[0] ?? '')
-    } else {
-      setEssayText('')
-    }
-  }, [current?.id])
-
-  // 切到新题时重置申论分块材料 Tab（保留跨题连作同一材料的可用性）
-  useEffect(() => {
-    setShenlunMaterialTab('all')
-  }, [current?.id])
-
-  // 换到不同材料组时自动收起材料抽屉；同一材料内切小问（材料相同）不收起，保持阅读位置
-  const prevMaterialQuestionRef = useRef<Question | undefined>(undefined)
-  useEffect(() => {
-    const prevQuestion = prevMaterialQuestionRef.current
-    if (prevQuestion && current && !isSameExamMaterialGroup(prevQuestion, current)) {
-      setMaterialOpen(false)
-    }
-    prevMaterialQuestionRef.current = current
-  }, [current?.id])
-
-  useEffect(() => {
-    setCardAlertDismissed(false)
-  }, [exam?.id])
 
   const firstUnansweredIdx = useMemo(() => {
     if (!exam) return -1
@@ -634,14 +580,14 @@ export function ExamRunPage(): React.JSX.Element {
   }, [exam, orderedIndices, questions])
 
   const firstUncertainIdx = useMemo(() => {
-    if (!uncertainIds.length) return -1
+    if (!ui.uncertainIds.length) return -1
     return (
       orderedIndices.find((idx) => {
         const q = questions[idx]
-        return Boolean(q && uncertainIds.includes(q.id))
+        return Boolean(q && ui.uncertainIds.includes(q.id))
       }) ?? -1
     )
-  }, [orderedIndices, questions, uncertainIds])
+  }, [orderedIndices, questions, ui.uncertainIds])
 
   if (loading)
     return (
@@ -650,11 +596,11 @@ export function ExamRunPage(): React.JSX.Element {
         <LoadingState label="正在读取试卷" />
       </div>
     )
-  if (error && !exam)
+  if (ui.error && !exam)
     return (
       <div className="page">
         <PageHeader title="模拟考试" />
-        <ErrorState message={error} onRetry={() => window.location.reload()} />
+        <ErrorState message={ui.error} onRetry={() => window.location.reload()} />
       </div>
     )
   if (!exam)
@@ -665,7 +611,7 @@ export function ExamRunPage(): React.JSX.Element {
           title="没有进行中的模考"
           description="返回模考首页创建一场考试。"
           actionLabel="返回模考首页"
-          onAction={() => navigate('/exam')}
+          onAction={() => navigate(APP_ROUTES.exam)}
         />
       </div>
     )
@@ -676,76 +622,11 @@ export function ExamRunPage(): React.JSX.Element {
       </div>
     )
 
-  const siblingIndices: number[] = []
-  if (current.material) {
-    questions.forEach((q, qIdx) => {
-      if (isSameExamMaterialGroup(current, q)) siblingIndices.push(qIdx)
-    })
-  }
-  // mobile 没有左右分栏：长材料统一收进吸顶材料抽屉
-  const useSplit = Boolean(!mobile && current.material && materialSplit)
-  const examMaterialKey =
-    siblingIndices.length > 1
-      ? `exam-${exam.id}-mat-${questions[siblingIndices[0]!]!.id}`
-      : `exam-${exam.id}-q-${current.id}`
-
-  // 申论给定资料分块与同材料「第 N 问」切换条：桌面嵌在材料头部，mobile 挪进吸顶材料抽屉的栏右侧
-  const shenlunBlocks =
-    exam.subject === 'shenlun' && current.material
-      ? splitShenlunMaterialBlocks(current.material)
-      : []
-  const shenlunActiveBlock =
-    typeof shenlunMaterialTab === 'number' && shenlunBlocks[shenlunMaterialTab]
-      ? shenlunBlocks[shenlunMaterialTab]!
-      : null
-  const shenlunDisplayedMaterial = formatShenlunMaterialParagraphs(
-    shenlunActiveBlock ? shenlunActiveBlock.raw : (current.material ?? '')
-  )
-  const xingceSiblingTabs =
-    siblingIndices.length > 1 ? (
-      <div className="material-sibling-tabs">
-        {siblingIndices.map((qIdx, order) => {
-          const sib = questions[qIdx]!
-          const hasAns = (exam.answers[sib.id]?.answer ?? []).some((v) => v.trim())
-          return (
-            <button
-              key={sib.id}
-              type="button"
-              className={`material-sibling-tab${qIdx === index ? ' is-active' : ''}${hasAns ? ' is-correct' : ''}`}
-              onClick={() => setIndex(qIdx)}
-            >
-              第 {order + 1} 问
-            </button>
-          )
-        })}
-      </div>
-    ) : null
-  const shenlunBlockTabs =
-    shenlunBlocks.length >= 2 ? (
-      <div className="material-sibling-tabs">
-        <button
-          type="button"
-          className={`material-sibling-tab${shenlunMaterialTab === 'all' ? ' is-active' : ''}`}
-          onClick={() => setShenlunMaterialTab('all')}
-        >
-          全部({shenlunBlocks.length})
-        </button>
-        {shenlunBlocks.map((blk, bIdx) => (
-          <button
-            key={`${blk.title}-${bIdx}`}
-            type="button"
-            className={`material-sibling-tab${shenlunMaterialTab === bIdx ? ' is-active' : ''}`}
-            onClick={() => setShenlunMaterialTab(bIdx)}
-          >
-            {blk.title}
-          </button>
-        ))}
-      </div>
-    ) : null
-
+  const siblingIndices = findExamSiblingIndices(questions, current)
+  const examMaterialKey = buildExamMaterialKey(exam.id, questions, current, siblingIndices)
   const activeModuleName = normalizeXingceModule(current.category)
   const activeModuleGroup = moduleGroups.find((g) => g.moduleName === activeModuleName)
-  const activeModuleSavedSeconds = (activeModuleGroup?.indices ?? [index]).reduce(
+  const activeModuleSavedSeconds = (activeModuleGroup?.indices ?? [ui.index]).reduce(
     (sum, qIdx) => sum + (questionDurationsRef.current[questions[qIdx]!.id] ?? 0),
     0
   )
@@ -760,41 +641,36 @@ export function ExamRunPage(): React.JSX.Element {
 
   const handleShenlunExtract = (excerpts: string[]): void => {
     if (current.type !== 'essay') return
-    let next = essayText
-    let added = false
-    for (const raw of excerpts) {
-      const clean = raw.trim()
-      if (!clean || next.includes(clean)) continue
-      next = `${next}${next.trim() ? '\n' : ''}· ${clean}`
-      added = true
-    }
-    if (added) scheduleEssaySave(next)
+    const { nextText, changed } = appendShenlunExcerpts(ui.essayText, excerpts)
+    if (changed) scheduleEssaySave(nextText)
   }
 
   async function abandonExamSession(): Promise<void> {
-    if (!exam || abandoning || finishingRef.current) return
+    if (!exam || ui.abandoning || finishingRef.current) return
     clearTimeout(essayTimerRef.current)
     essayTimerRef.current = undefined
-    setAbandoning(true)
-    setError('')
+    dispatch({ type: 'SET_ABANDONING', abandoning: true })
+    dispatch({ type: 'SET_ERROR', error: '' })
     try {
       await invoke<ExamSession>({ method: 'exam.abandon', params: { examId: exam.id } })
       pruneStaleExamUncertainKeys(undefined)
       void refresh()
-      setAbandonOpen(false)
+      dispatch({ type: 'SET_ABANDON_OPEN', open: false })
       showToast('已放弃本次模考')
-      navigate('/exam', { replace: true })
+      navigate(APP_ROUTES.exam, { replace: true })
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '放弃模考失败')
+      dispatch({
+        type: 'SET_ERROR',
+        error: cause instanceof Error ? cause.message : '放弃模考失败'
+      })
     } finally {
-      setAbandoning(false)
+      dispatch({ type: 'SET_ABANDONING', abandoning: false })
     }
   }
 
   return (
     <div className="page">
       <div className="exam-zen-hide">
-        {/* mobile 下页头只留标题：描述文案在 390px 宽会挤占倒计时条上方的纵向空间 */}
         <PageHeader
           eyebrow="训练 · 模考进行中"
           title={title}
@@ -806,8 +682,8 @@ export function ExamRunPage(): React.JSX.Element {
               <Button
                 size="small"
                 appearance="subtle"
-                disabled={finishing || abandoning}
-                onClick={() => setAbandonOpen(true)}
+                disabled={ui.finishing || ui.abandoning}
+                onClick={() => dispatch({ type: 'SET_ABANDON_OPEN', open: true })}
               >
                 放弃本次模考
               </Button>
@@ -820,42 +696,44 @@ export function ExamRunPage(): React.JSX.Element {
           title={title}
           exam={exam}
           current={current}
-          index={index}
+          index={ui.index}
           total={questions.length}
           answered={answered}
           showAnswerPosition={showAnswerPosition}
           answerPositionLabel={answerPositionLabel}
-          showScratchpad={showScratchpad}
+          showScratchpad={ui.showScratchpad}
           zenMode={zenMode}
           cardAlertEnabled={cardAlertEnabled}
-          snippetOpen={snippetOpen}
-          shenlunUseSheet={shenlunUseSheet}
-          brushOn={brushOn}
-          highlightColor={highlightColor}
+          snippetOpen={ui.snippetOpen}
+          shenlunUseSheet={ui.shenlunUseSheet}
+          brushOn={ui.brushOn}
+          highlightColor={ui.highlightColor}
           activeModuleName={activeModuleName}
           activeModuleSavedSeconds={activeModuleSavedSeconds}
           activeModuleSuggestedSeconds={activeModuleSuggestedSeconds}
           timingAnchorRef={timingAnchorRef}
           reading={reading}
-          onBack={() => navigate('/exam')}
+          onBack={() => navigate(APP_ROUTES.exam)}
           onExpire={() => {
             if (!finishingRef.current) void finish()
           }}
-          onToggleScratchpad={() => setShowScratchpad((value) => !value)}
-          onOpenConfirm={() => setConfirmOpen(true)}
-          onOpenAbandon={() => setAbandonOpen(true)}
+          onToggleScratchpad={() => dispatch({ type: 'TOGGLE_SCRATCHPAD' })}
+          onOpenConfirm={() => dispatch({ type: 'SET_CONFIRM_OPEN', open: true })}
+          onOpenAbandon={() => dispatch({ type: 'SET_ABANDON_OPEN', open: true })}
           onToggleZenMode={toggleZenMode}
           onCardAlertChange={setCardAlertEnabled}
-          onSnippetOpenChange={setSnippetOpen}
-          onShenlunUseSheetChange={setShenlunUseSheet}
-          onBrushOnChange={setBrushOn}
-          onHighlightColorChange={setHighlightColor}
+          onSnippetOpenChange={(open) => dispatch({ type: 'SET_SNIPPET_OPEN', open })}
+          onShenlunUseSheetChange={(useSheet) =>
+            dispatch({ type: 'SET_SHENLUN_USE_SHEET', useSheet })
+          }
+          onBrushOnChange={(brushOn) => dispatch({ type: 'SET_BRUSH_ON', brushOn })}
+          onHighlightColorChange={(color) => dispatch({ type: 'SET_HIGHLIGHT_COLOR', color })}
         />
       ) : (
         <ExamDesktopStickyBar
           exam={exam}
           current={current}
-          index={index}
+          index={ui.index}
           total={questions.length}
           answered={answered}
           showAnswerPosition={showAnswerPosition}
@@ -864,36 +742,36 @@ export function ExamRunPage(): React.JSX.Element {
           activeModuleSavedSeconds={activeModuleSavedSeconds}
           activeModuleSuggestedSeconds={activeModuleSuggestedSeconds}
           timingAnchorRef={timingAnchorRef}
-          snippetOpen={snippetOpen}
+          snippetOpen={ui.snippetOpen}
           zenMode={zenMode}
           cardAlertEnabled={cardAlertEnabled}
-          showScratchpad={showScratchpad}
+          showScratchpad={ui.showScratchpad}
           onExpire={() => {
             if (!finishingRef.current) void finish()
           }}
-          onToggleSnippet={() => setSnippetOpen((v) => !v)}
+          onToggleSnippet={() => dispatch({ type: 'TOGGLE_SNIPPET' })}
           onToggleZenMode={toggleZenMode}
           onToggleCardAlert={() => setCardAlertEnabled((value) => !value)}
-          onToggleScratchpad={() => setShowScratchpad((value) => !value)}
-          onOpenConfirm={() => setConfirmOpen(true)}
+          onToggleScratchpad={() => dispatch({ type: 'TOGGLE_SCRATCHPAD' })}
+          onOpenConfirm={() => dispatch({ type: 'SET_CONFIRM_OPEN', open: true })}
         />
       )}
       {exam.subject === 'xingce' &&
         exam.durationMinutes >= 15 &&
         cardAlertEnabled &&
-        !cardAlertDismissed && (
+        !ui.cardAlertDismissed && (
           <ExamLastFiveMinutesAlert
             exam={exam}
             unansweredCount={exam.questionIds.length - answered}
-            uncertainCount={uncertainIds.length}
+            uncertainCount={ui.uncertainIds.length}
             firstUnansweredIdx={firstUnansweredIdx}
             firstUncertainIdx={firstUncertainIdx}
-            onJump={(targetIdx) => setIndex(targetIdx)}
-            onDismiss={() => setCardAlertDismissed(true)}
+            onJump={selectQuestion}
+            onDismiss={() => dispatch({ type: 'DISMISS_CARD_ALERT' })}
           />
         )}
-      {error && <ErrorState message={error} />}
-      {saveBlocked && current.type !== 'essay' && (
+      {ui.error && <ErrorState message={ui.error} />}
+      {ui.saveBlocked && current.type !== 'essay' && (
         <div className="button-row" style={{ marginBottom: 12 }}>
           <Button size="small" appearance="secondary" onClick={() => void retrySave()}>
             重试保存失败答案
@@ -901,297 +779,65 @@ export function ExamRunPage(): React.JSX.Element {
         </div>
       )}
       <div className="question-shell">
-        <Section className="question-card">
-          {/* 手机做题态：进度行与工具条已并入吸顶栏，这里只留一行元数据与「标记不确定」 */}
-          {mobile && (
-            <div className="q-meta">
-              <span className="q-meta-text">
-                {[
-                  current.type === 'essay'
-                    ? '主观题'
-                    : current.type === 'multiple'
-                      ? '多选题'
-                      : current.type === 'judge'
-                        ? '判断题'
-                        : '单选题',
-                  current.category,
-                  [current.year, current.region].filter(Boolean).join(' ')
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </span>
-              {currentUncertain && <span className="pill warning">待查</span>}
-              <button
-                type="button"
-                className={`q-meta-flag tz-compact${currentUncertain ? ' is-active' : ''}`}
-                aria-pressed={currentUncertain}
-                aria-label={currentUncertain ? '取消待查' : '标记不确定'}
-                data-testid="exam-flag"
-                onClick={toggleUncertain}
-              >
-                <FlagIcon size={15} weight={currentUncertain ? 'fill' : 'regular'} aria-hidden />
-                <span>{currentUncertain ? '已标记' : '不确定'}</span>
-              </button>
-            </div>
-          )}
-          {!mobile && (
-            <>
-              <div className="progress-text">
-                <span>
-                  {showAnswerPosition
-                    ? answerPositionLabel
-                    : `第 ${index + 1} 题 / 共 ${questions.length} 题`}
-                </span>
-                <span>已答 {answered} 题</span>
-              </div>
-              <ProgressBar value={answered / exam.questionIds.length} />
-              <div className="question-top-bar">
-                <div className="question-meta">
-                  <span className="pill">{current.category}</span>
-                  <span className="pill">难度 {current.difficulty}</span>
-                  {current.year && <span className="pill">{current.year}</span>}
-                  {current.region && <span className="pill">{current.region}</span>}
-                </div>
-                <div className="question-top-tools">
-                  {/* mobile 下「分栏对照」没有分栏可言、「方格纸」挪到吸顶条下方的次要开关行，均不在这里渲染 */}
-                  {current.material && !mobile && (
-                    <Button
-                      size="small"
-                      appearance={materialSplit ? 'secondary' : 'subtle'}
-                      icon={<ColumnsIcon />}
-                      title="切换材料左右分栏 / 上下排布"
-                      onClick={() => setMaterialSplit((value) => !value)}
-                    >
-                      {materialSplit ? '分栏对照' : '上下排布'}
-                    </Button>
-                  )}
-                  {current.type === 'essay' && !mobile && (
-                    <Button
-                      size="small"
-                      appearance={shenlunUseSheet ? 'secondary' : 'subtle'}
-                      onClick={() => setShenlunUseSheet((v) => !v)}
-                    >
-                      {shenlunUseSheet ? '自由文本框' : '方格纸'}
-                    </Button>
-                  )}
-                  <ReadingTypographyBar
-                    typography={reading.typography}
-                    onUpdate={reading.update}
-                    onStepScale={reading.stepScale}
-                    onResetScale={reading.resetScale}
-                  />
-                </div>
-              </div>
-            </>
-          )}
-          <div
-            ref={reading.surfaceRef}
-            className={`question-reading-surface${useSplit ? ' material-split-layout' : ''}`}
-            data-reading-font={reading.typography.font}
-            style={reading.surfaceStyle}
-          >
-            {current.material ? (
-              mobile ? (
-                <MobileMaterialSheet
-                  open={materialOpen}
-                  onOpenChange={setMaterialOpen}
-                  tabs={exam.subject === 'shenlun' ? shenlunBlockTabs : xingceSiblingTabs}
-                >
-                  {exam.subject === 'shenlun' ? (
-                    <HighlightableMaterial
-                      promptId={
-                        shenlunMaterialTab === 'all'
-                          ? examMaterialKey
-                          : `${examMaterialKey}#blk-${shenlunMaterialTab}`
-                      }
-                      content={shenlunDisplayedMaterial}
-                      sourceFilePath={current.filePath}
-                      storagePrefix="tizhou:shenlun-highlights:"
-                      onExtract={handleShenlunExtract}
-                      variant="embedded"
-                    />
-                  ) : (
-                    <HighlightableMaterial
-                      promptId={examMaterialKey}
-                      content={current.material}
-                      sourceFilePath={current.filePath}
-                      storagePrefix="tizhou:xingce-highlights:"
-                      preset="xingce"
-                      variant="embedded"
-                      toolbar="external"
-                      brushOn={brushOn}
-                      activeColor={highlightColor}
-                    />
-                  )}
-                </MobileMaterialSheet>
-              ) : (
-                <div className={useSplit ? 'material-split-left' : 'answer-panel'}>
-                  {exam.subject === 'shenlun' ? (
-                    <HighlightableMaterial
-                      promptId={
-                        shenlunMaterialTab === 'all'
-                          ? examMaterialKey
-                          : `${examMaterialKey}#blk-${shenlunMaterialTab}`
-                      }
-                      content={shenlunDisplayedMaterial}
-                      sourceFilePath={current.filePath}
-                      storagePrefix="tizhou:shenlun-highlights:"
-                      onExtract={handleShenlunExtract}
-                      headerLeft={
-                        <div className="material-split-inline-head">
-                          <strong>给定资料</strong>
-                          {shenlunBlockTabs}
-                        </div>
-                      }
-                    />
-                  ) : (
-                    <HighlightableMaterial
-                      promptId={examMaterialKey}
-                      content={current.material}
-                      sourceFilePath={current.filePath}
-                      storagePrefix="tizhou:xingce-highlights:"
-                      preset="xingce"
-                      variant="embedded"
-                      headerLeft={
-                        <div className="material-split-inline-head">
-                          <strong>给定材料</strong>
-                          {xingceSiblingTabs}
-                        </div>
-                      }
-                    />
-                  )}
-                </div>
-              )
-            ) : null}
-            <div className="material-split-right">
-              {!current.material && current.subject === 'xingce' ? (
-                <HighlightableMaterial
-                  promptId={`exam-${exam.id}-stem-${current.id}`}
-                  content={current.stem}
-                  sourceFilePath={current.filePath}
-                  storagePrefix="tizhou:xingce-highlights:"
-                  preset="xingce"
-                  variant="inline"
-                  toolbar={mobile ? 'external' : 'inline'}
-                  brushOn={mobile ? brushOn : undefined}
-                  activeColor={mobile ? highlightColor : undefined}
-                />
-              ) : (
-                <MarkdownContent
-                  className="question-stem"
-                  content={current.stem}
-                  sourceFilePath={current.filePath}
-                />
-              )}
-              {current.type === 'essay' ? (
-                <div>
-                  {shenlunUseSheet ? (
-                    <ShenlunAnswerSheet
-                      key={current.id}
-                      value={essayText}
-                      onChange={scheduleEssaySave}
-                      limit={extractWordLimit(current.stem)}
-                      headerTitle={`第 ${index + 1} 题`}
-                    />
-                  ) : (
-                    <textarea
-                      className="essay-editor"
-                      data-testid="exam-essay-input"
-                      aria-label="主观题作答输入"
-                      value={essayText}
-                      onChange={(event) => scheduleEssaySave(event.target.value)}
-                    />
-                  )}
-                  <div className="exam-essay-status">
-                    <span className="muted">
-                      已写 {essayText.replace(/\s/g, '').length} 字
-                      {(() => {
-                        const lim = extractWordLimit(current.stem)
-                        return lim ? `（要求 ${lim.label}）` : ''
-                      })()}
-                    </span>
-                    {saveStatus === 'saving' && <span className="muted">正在保存…</span>}
-                    {saveStatus === 'saved' && <span className="positive">✓ 已保存</span>}
-                    {saveStatus === 'error' && !saveBlocked && (
-                      <span className="negative">保存失败</span>
-                    )}
-                    {saveBlocked && (
-                      <span className="negative">
-                        保存失败{' '}
-                        <Button
-                          size="small"
-                          appearance="secondary"
-                          onClick={() => void retrySave()}
-                        >
-                          重试保存
-                        </Button>
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <QuestionOptionList
-                  options={current.options}
-                  selected={currentAnswer}
-                  sourceFilePath={current.filePath}
-                  eliminatedKeys={currentEliminated}
-                  testIdPrefix="exam-option"
-                  onSelect={(key) => void choose(key)}
-                  onToggleEliminate={toggleEliminate}
-                />
-              )}
-            </div>
-          </div>
-          {/* mobile 下翻题与标记不确定都收进贴底操作栏和题卡行，整块页脚不渲染 */}
-          {!mobile && (
-            <div className="question-footer">
-              <div className="button-row">
-                <Button
-                  icon={<ArrowLeftIcon />}
-                  disabled={prevQuestionIdx < 0}
-                  onClick={() => prevQuestionIdx >= 0 && setIndex(prevQuestionIdx)}
-                >
-                  上一题
-                </Button>
-                <Button
-                  appearance={currentUncertain ? 'secondary' : 'subtle'}
-                  icon={<FlagIcon />}
-                  onClick={toggleUncertain}
-                >
-                  {currentUncertain ? '取消待查' : '标记不确定'}
-                </Button>
-              </div>
-              <Button
-                appearance="primary"
-                disabled={nextQuestionIdx < 0}
-                onClick={() => nextQuestionIdx >= 0 && setIndex(nextQuestionIdx)}
-              >
-                下一题
-              </Button>
-            </div>
-          )}
-        </Section>
+        <ExamQuestionWorkspace
+          exam={exam}
+          questions={questions}
+          current={current}
+          index={ui.index}
+          answered={answered}
+          mobile={mobile}
+          showAnswerPosition={showAnswerPosition}
+          answerPositionLabel={answerPositionLabel}
+          currentAnswer={currentAnswer}
+          currentUncertain={currentUncertain}
+          currentEliminated={currentEliminated}
+          siblingIndices={siblingIndices}
+          examMaterialKey={examMaterialKey}
+          materialSplit={materialSplit}
+          materialOpen={ui.materialOpen}
+          shenlunUseSheet={ui.shenlunUseSheet}
+          shenlunMaterialTab={ui.shenlunMaterialTab}
+          essayText={ui.essayText}
+          saveStatus={ui.saveStatus}
+          saveBlocked={ui.saveBlocked}
+          brushOn={ui.brushOn}
+          highlightColor={ui.highlightColor}
+          prevQuestionIdx={prevQuestionIdx}
+          nextQuestionIdx={nextQuestionIdx}
+          reading={reading}
+          onToggleUncertain={toggleUncertain}
+          onToggleMaterialSplit={() => setMaterialSplit((value) => !value)}
+          onToggleShenlunUseSheet={() => dispatch({ type: 'TOGGLE_SHENLUN_USE_SHEET' })}
+          onMaterialOpenChange={(open) => dispatch({ type: 'SET_MATERIAL_OPEN', open })}
+          onShenlunMaterialTabChange={(tab) => dispatch({ type: 'SET_SHENLUN_MATERIAL_TAB', tab })}
+          onSelectIndex={selectQuestion}
+          onShenlunExtract={handleShenlunExtract}
+          onEssayChange={scheduleEssaySave}
+          onRetrySave={() => void retrySave()}
+          onChooseOption={(key) => void choose(key)}
+          onToggleEliminate={toggleEliminate}
+        />
         {!mobile && (
           <Section
             className="exam-sheet-sticky"
             title="答题卡"
-            description={`${answered}/${exam.questionIds.length} 已作答${uncertainIds.length ? ` · ${uncertainIds.length} 题待查` : ''}`}
+            description={`${answered}/${exam.questionIds.length} 已作答${ui.uncertainIds.length ? ` · ${ui.uncertainIds.length} 题待查` : ''}`}
           >
             <QuestionNavigatorGrid
               questions={questions}
-              currentIndex={index}
+              currentIndex={ui.index}
               mode={hasMultipleModules ? 'grouped' : 'flat'}
               moduleOrder={moduleOrder}
               onModuleOrderChange={handleModuleOrderChange}
               onResetModuleOrder={() => handleModuleOrderChange([...XINGCE_MODULE_ORDER])}
               getStatus={(q) => ({
                 answered: (exam.answers[q.id]?.answer ?? []).some((v) => v.trim().length > 0),
-                uncertain: uncertainIds.includes(q.id),
+                uncertain: ui.uncertainIds.includes(q.id),
                 durationSeconds:
                   (questionDurationsRef.current[q.id] ?? 0) +
                   (timingAnchorRef.current?.questionId === q.id ? activeQuestionLiveDelta : 0)
               })}
-              onSelect={(targetIdx) => setIndex(targetIdx)}
+              onSelect={selectQuestion}
             />
           </Section>
         )}
@@ -1200,41 +846,41 @@ export function ExamRunPage(): React.JSX.Element {
         <ExamMobileOverlays
           exam={exam}
           questions={questions}
-          index={index}
+          index={ui.index}
           answered={answered}
-          uncertainIds={uncertainIds}
+          uncertainIds={ui.uncertainIds}
           prevQuestionIdx={prevQuestionIdx}
           nextQuestionIdx={nextQuestionIdx}
           hasMultipleModules={hasMultipleModules}
           moduleOrder={moduleOrder}
-          sheetOpen={sheetOpen}
+          sheetOpen={ui.sheetOpen}
           questionDurationsRef={questionDurationsRef}
           timingAnchorRef={timingAnchorRef}
           activeQuestionLiveDelta={activeQuestionLiveDelta}
-          onSheetOpenChange={setSheetOpen}
-          onSelectIndex={setIndex}
+          onSheetOpenChange={(open) => dispatch({ type: 'SET_SHEET_OPEN', open })}
+          onSelectIndex={selectQuestion}
           onModuleOrderChange={handleModuleOrderChange}
-          onOpenConfirm={() => setConfirmOpen(true)}
+          onOpenConfirm={() => dispatch({ type: 'SET_CONFIRM_OPEN', open: true })}
         />
       )}
       <ConfirmDialog
-        open={confirmOpen}
+        open={ui.confirmOpen}
         title="确认交卷"
         description={
           <>
             还有 {exam.questionIds.length - answered} 道题未作答
-            {uncertainIds.length > 0 ? `，另有 ${uncertainIds.length} 道题标记不确定` : ''}
+            {ui.uncertainIds.length > 0 ? `，另有 ${ui.uncertainIds.length} 道题标记不确定` : ''}
             。交卷后不能继续修改，所有题目会一次性计入训练记录。
           </>
         }
         cancelLabel="继续检查"
         confirmLabel="确认交卷"
-        busy={finishing}
+        busy={ui.finishing}
         onConfirm={finish}
-        onCancel={() => setConfirmOpen(false)}
+        onCancel={() => dispatch({ type: 'SET_CONFIRM_OPEN', open: false })}
       />
       <ConfirmDialog
-        open={abandonOpen}
+        open={ui.abandonOpen}
         title="确认放弃本次模考"
         description={
           <>
@@ -1244,23 +890,23 @@ export function ExamRunPage(): React.JSX.Element {
         }
         cancelLabel="继续作答"
         confirmLabel="确认放弃"
-        busy={abandoning}
+        busy={ui.abandoning}
         onConfirm={abandonExamSession}
-        onCancel={() => setAbandonOpen(false)}
+        onCancel={() => dispatch({ type: 'SET_ABANDON_OPEN', open: false })}
       />
       <ScratchpadDrawer
-        open={showScratchpad}
+        open={ui.showScratchpad}
         allowCalculator={exam.subject === 'xingce'}
         contextKey={examMaterialKey}
-        onClose={() => setShowScratchpad(false)}
+        onClose={() => dispatch({ type: 'SET_SHOW_SCRATCHPAD', open: false })}
       />
       {exam.subject === 'shenlun' && (
         <ShenlunSnippetDrawer
-          open={snippetOpen}
-          onClose={() => setSnippetOpen(false)}
+          open={ui.snippetOpen}
+          onClose={() => dispatch({ type: 'SET_SNIPPET_OPEN', open: false })}
           onInsert={(text) => {
             if (current.type === 'essay') {
-              scheduleEssaySave(`${essayText}${essayText.trim() ? '\n' : ''}${text}`)
+              scheduleEssaySave(`${ui.essayText}${ui.essayText.trim() ? '\n' : ''}${text}`)
             }
           }}
         />
