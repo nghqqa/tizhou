@@ -11,6 +11,10 @@ import {
   type OfflineKeyValueStorage,
   type PendingMutation
 } from '../src/renderer/src/services/offline-store'
+import {
+  commitOfflinePracticeAttempt,
+  type OfflineProgressSnapshot
+} from '../src/renderer/src/services/offline-practice'
 import { formatSignedInSyncStatus } from '../src/renderer/src/hooks/useOfflineSnapshot'
 
 const GUEST = {
@@ -687,5 +691,74 @@ describe('OfflineStore：断网冷启动、每身份计数与多标签页广播'
 
     stop1()
     stop2()
+  })
+
+  it('commitOfflinePracticeAttempt 落库失败时不推进本地进度，重试成功后才推进并按末题清理', async () => {
+    const savedSnapshots: OfflineProgressSnapshot[] = []
+    let cleared = 0
+    let shouldFail = true
+
+    await expect(
+      commitOfflinePracticeAttempt({
+        attempt: attempt('m-retry-1'),
+        index: 0,
+        questionCount: 2,
+        outcomes: [],
+        correct: true,
+        persistAttempt: async () => {
+          if (shouldFail) throw new Error('IndexedDB 配额不足')
+        },
+        saveProgress: (snapshot) => savedSnapshots.push(snapshot),
+        clearProgress: () => {
+          cleared += 1
+        },
+        now: () => 1_700_000_000_000
+      })
+    ).rejects.toThrow('IndexedDB 配额不足')
+
+    // 失败时绝不能提前写入下一题进度或清空断点
+    expect(savedSnapshots).toEqual([])
+    expect(cleared).toBe(0)
+
+    // 重试成功：推进到下一题
+    shouldFail = false
+    const outcomesAfterFirst = await commitOfflinePracticeAttempt({
+      attempt: attempt('m-retry-1'),
+      index: 0,
+      questionCount: 2,
+      outcomes: [],
+      correct: true,
+      persistAttempt: async () => undefined,
+      saveProgress: (snapshot) => savedSnapshots.push(snapshot),
+      clearProgress: () => {
+        cleared += 1
+      },
+      now: () => 1_700_000_001_000
+    })
+    expect(outcomesAfterFirst).toEqual([{ questionId: 'bank:q-1', correct: true }])
+    expect(savedSnapshots).toEqual([
+      {
+        index: 1,
+        outcomes: [{ questionId: 'bank:q-1', correct: true }],
+        updatedAt: 1_700_000_001_000
+      }
+    ])
+    expect(cleared).toBe(0)
+
+    // 最后一题成功：清空断点
+    const outcomesAfterLast = await commitOfflinePracticeAttempt({
+      attempt: attempt('m-retry-2'),
+      index: 1,
+      questionCount: 2,
+      outcomes: outcomesAfterFirst,
+      correct: false,
+      persistAttempt: async () => undefined,
+      saveProgress: (snapshot) => savedSnapshots.push(snapshot),
+      clearProgress: () => {
+        cleared += 1
+      }
+    })
+    expect(outcomesAfterLast).toHaveLength(2)
+    expect(cleared).toBe(1)
   })
 })

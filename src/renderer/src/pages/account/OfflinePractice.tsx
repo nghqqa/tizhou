@@ -25,19 +25,14 @@ import { useOnlineStatus } from '../../services/online-status'
 import { useAppStore } from '../../store'
 import { getCapabilities } from '../../transport'
 import { getOfflineStore } from '../../services/offline-store-client'
+import {
+  commitOfflinePracticeAttempt,
+  type OfflinePracticeOutcome as Outcome,
+  type OfflineProgressSnapshot
+} from '../../services/offline-practice'
+import { STORAGE_KEYS } from '../../services/storage-keys'
 
-interface Outcome {
-  questionId: string
-  correct: boolean
-}
-
-interface OfflineProgressSnapshot {
-  index: number
-  outcomes: Outcome[]
-  updatedAt: number
-}
-
-const OFFLINE_PROGRESS_PREFIX = 'tizhou:offline-progress:'
+const OFFLINE_PROGRESS_PREFIX = STORAGE_KEYS.offlineProgressPrefix
 
 function offlineProgressKey(packId: string): string {
   return `${OFFLINE_PROGRESS_PREFIX}${packId}`
@@ -99,13 +94,18 @@ export function OfflinePractice(props: {
   const [resumedNotice, setResumedNotice] = useState(() => Boolean(initialProgress))
   const [finished, setFinished] = useState(false)
   const [recording, setRecording] = useState(false)
+  const [submitError, setSubmitError] = useState('')
   // 题包里的图要先从 IndexedDB 读回内存，题目里的图片地址才解析得到本地缓存；读回前不渲染题目
   const [assetsReady, setAssetsReady] = useState(() => getOfflineStore() === undefined)
   const mobile = useMobileShell()
   const online = useOnlineStatus()
   const shownAt = useRef(Date.now())
+  const pendingMutationIdRef = useRef<string | null>(null)
+  const sessionGenerationRef = useRef(0)
 
   useEffect(() => {
+    sessionGenerationRef.current += 1
+    pendingMutationIdRef.current = null
     const saved = readOfflineProgress(pack.packId, questions.length)
     setIndex(saved?.index ?? 0)
     setOutcomes(saved?.outcomes ?? [])
@@ -113,10 +113,19 @@ export function OfflinePractice(props: {
     setSelected([])
     setRevealed(false)
     setFinished(false)
+    setSubmitError('')
     shownAt.current = Date.now()
   }, [pack.packId, questions.length])
 
+  useEffect(() => {
+    return () => {
+      sessionGenerationRef.current += 1
+    }
+  }, [])
+
   const restartPack = useCallback((): void => {
+    sessionGenerationRef.current += 1
+    pendingMutationIdRef.current = null
     removeLocalStorage(storageKey)
     setIndex(0)
     setOutcomes([])
@@ -124,6 +133,7 @@ export function OfflinePractice(props: {
     setRevealed(false)
     setFinished(false)
     setResumedNotice(false)
+    setSubmitError('')
     shownAt.current = Date.now()
     showToast('已重置本包练习进度，从第 1 题重新开始')
   }, [storageKey, showToast])
@@ -161,9 +171,11 @@ export function OfflinePractice(props: {
         return
       }
       shownAt.current = Date.now()
+      pendingMutationIdRef.current = null
       setIndex(nextIndex)
       setSelected([])
       setRevealed(false)
+      setSubmitError('')
       writeLocalStorageJson(storageKey, {
         index: nextIndex,
         outcomes,
@@ -175,41 +187,59 @@ export function OfflinePractice(props: {
 
   async function submit(): Promise<void> {
     if (!question || revealed || recording) return
+    const generation = sessionGenerationRef.current
     const hapticsEnabled = useAppStore.getState().data?.settings.hapticsEnabled ?? true
     void triggerHaptic('submit', hapticsEnabled)
     const correct = isAnswerCorrect(question.answer, selected, { requireNonEmpty: true })
     const durationSeconds = Math.max(1, Math.round((Date.now() - shownAt.current) / 1000))
-    const nextOutcomes = [...outcomes, { questionId: question.id, correct }]
+    const clientMutationId = pendingMutationIdRef.current ?? makeMutationId()
+    pendingMutationIdRef.current = clientMutationId
     setRecording(true)
-    setRevealed(true)
-    setOutcomes(nextOutcomes)
-    if (index + 1 >= questions.length) {
-      removeLocalStorage(storageKey)
-    } else {
-      writeLocalStorageJson(storageKey, {
-        index: index + 1,
-        outcomes: nextOutcomes,
-        updatedAt: Date.now()
-      })
-    }
+    setSubmitError('')
     try {
       const attempt = {
         questionId: question.id,
         answer: selected,
         durationSeconds,
         mode: 'practice' as const,
-        clientMutationId: makeMutationId()
+        clientMutationId
       }
-      const store = getOfflineStore()
-      // 有离线存储就入队（由它决定立刻回传还是等联网）；没有存储且在线时直接提交
-      if (store) await store.enqueueAttempt(attempt)
-      else if (getSharedNetworkBridge().isOnline())
-        await invoke({ method: 'attempt.submit', params: attempt })
-      else throw new Error('当前浏览器不支持离线存储，断网时无法记录作答')
+      const nextOutcomes = await commitOfflinePracticeAttempt({
+        attempt,
+        index,
+        questionCount: questions.length,
+        outcomes,
+        correct,
+        persistAttempt: async (payload) => {
+          const store = getOfflineStore()
+          // 有离线存储就入队（由它决定立刻回传还是等联网）；没有存储且在线时直接提交
+          if (store) await store.enqueueAttempt(payload)
+          else if (getSharedNetworkBridge().isOnline())
+            await invoke({ method: 'attempt.submit', params: payload })
+          else throw new Error('当前浏览器不支持离线存储，断网时无法记录作答')
+        },
+        saveProgress: (snapshot) => {
+          if (sessionGenerationRef.current === generation) {
+            writeLocalStorageJson(storageKey, snapshot)
+          }
+        },
+        clearProgress: () => {
+          if (sessionGenerationRef.current === generation) {
+            removeLocalStorage(storageKey)
+          }
+        }
+      })
+      if (sessionGenerationRef.current !== generation) return
+      pendingMutationIdRef.current = null
+      setOutcomes(nextOutcomes)
+      setRevealed(true)
     } catch (cause) {
-      showToast(cause instanceof Error ? cause.message : '这条作答没能记录')
+      if (sessionGenerationRef.current !== generation) return
+      const message = cause instanceof Error ? cause.message : '这条作答没能记录，请重试'
+      setSubmitError(message)
+      showToast(message)
     } finally {
-      setRecording(false)
+      if (sessionGenerationRef.current === generation) setRecording(false)
     }
   }
 
@@ -351,7 +381,9 @@ export function OfflinePractice(props: {
             correctKeys={revealed ? question.answer : undefined}
             disabled={revealed || recording}
             testIdPrefix="offline-option"
-            onSelect={(key) =>
+            onSelect={(key) => {
+              pendingMutationIdRef.current = null
+              setSubmitError('')
               setSelected((current) =>
                 question.type === 'multiple'
                   ? current.includes(key)
@@ -359,8 +391,13 @@ export function OfflinePractice(props: {
                     : [...current, key]
                   : [key]
               )
-            }
+            }}
           />
+          {submitError && !revealed && (
+            <p className="warning" role="alert" style={{ marginTop: 10 }}>
+              {submitError}（可点击下方按钮重试）
+            </p>
+          )}
           {!mobile && (
             <div className="button-row" style={{ marginTop: 16 }}>
               {!revealed ? (
